@@ -30,16 +30,22 @@ const GAME_ATTACHERS = {
 
 // 仅在对应棋类启用时加载对应 AI 引擎（纯攉龙模式零引擎开销）
 const loadedEngines = [];
+const engineRefs = {};
 if (enabledGames.includes('go')) {
   const goEngine = require('./engines/katago');
   goEngine.init();
   loadedEngines.push(goEngine);
+  engineRefs.katago = goEngine;
 }
 if (enabledGames.includes('xiangqi')) {
-  loadedEngines.push(require('./engines/pikafish'));
+  const xqEngine = require('./engines/pikafish');
+  loadedEngines.push(xqEngine);
+  engineRefs.pikafish = xqEngine;
 }
 if (enabledGames.includes('gomoku')) {
-  loadedEngines.push(require('./engines/rapfi'));
+  const gmEngine = require('./engines/rapfi');
+  loadedEngines.push(gmEngine);
+  engineRefs.rapfi = gmEngine;
 }
 
 const app = express();
@@ -395,7 +401,28 @@ app.get('/health', (req, res) => {
     onlineWs: st.onlineWs,
     memoryMB: st.memoryMB,
     enabledGames,
-    games: st.games
+    games: st.games,
+    engines: {
+      katago: engineRefs.katago
+        ? {
+            ok: !!engineRefs.katago.getStatus().ok,
+            reason: engineRefs.katago.getStatus().reason || null,
+            model: engineRefs.katago.getCurrentModel ? engineRefs.katago.getCurrentModel() : null
+          }
+        : { ok: false, reason: 'not_loaded' },
+      pikafish: engineRefs.pikafish
+        ? {
+            ok: !!engineRefs.pikafish.getStatus().ok,
+            reason: engineRefs.pikafish.getStatus().reason || null
+          }
+        : { ok: false, reason: 'not_loaded' },
+      rapfi: engineRefs.rapfi
+        ? {
+            ok: !!engineRefs.rapfi.getStatus().ok,
+            reason: engineRefs.rapfi.getStatus().reason || null
+          }
+        : { ok: false, reason: 'not_loaded' }
+    }
   });
 });
 

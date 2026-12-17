@@ -581,3 +581,14 @@
 - **动态模型识别（`app/engines/katago/index.js`）**：
   - `getAvailableModels()` 自动扫描目录内已安装的官方 `.bin`/`.bin.gz` 模型并按轻量优先排序；`setCurrentModel()` 增加单层文件名正则白名单与存在性校验，拦截任何路径穿越请求。
 - **验证与文档同步**：同步更新 `README.md`、`DEPLOY.md`；`node --check`、`npm run lint`、`npm run test:rules`、`npm run verify` 与 `node app/scripts/smart-engine-update.js --check` 实测全部通过。
+
+
+---
+
+## [阶段 45] 引擎更新安全测试删旧与自动启停项目全检
+- **健康检查增强（`app/server.js`）**：`GET /health` 新增 `engines` 字段（暴露 `katago`、`pikafish`、`rapfi` 就绪状态与当前模型名，不泄露本地绝对路径）。
+- **测试无误后自动删旧与自动启停项目验证（`app/scripts/smart-engine-update.js`、`update-engines.bat`）**：
+  - 新增三引擎真实进程冒烟测试（`smokeTestKatago` GTP 握手、`smokeTestPikafish` UCI 走子、`smokeTestRapfi` Piskvork 落子）。
+  - 更新引擎或模型/权重时先将旧文件隔离至 `_backup_old_*`，新文件经冒烟测试通过后自动删除旧文件/旧同级权重并输出清理清单（若测试失败则自动回滚恢复旧文件）。
+  - 流程末尾新增 `verifyProjectBoot()`：自动申请空闲端口与临时 SQLite 库启动 `app/server.js`，校验 `/health` 确认三引擎全部正常后优雅关闭子进程、清理临时库并打印完整汇总报告；新增 `--verify-only` 与 `--no-boot-verify` 参数，同时静默 `pikafish bench` 控制台刷屏。
+- **验证与文档同步**：同步更新 `README.md`、`DEPLOY.md`、`CHANGELOG.md`；`node --check`、`npm run lint`、`cmd /c update-engines.bat --check`、`cmd /c update-engines.bat --verify-only`、`npm run test:rules` 与 `npm run verify` 全部通过。

@@ -1,11 +1,14 @@
 /**
  * 智能引擎安装、更新与调优脚本
- * 支持新电脑 git clone 后一键下载并平铺部署 KataGo、Pikafish、Rapfi 引擎及权重模型，
- * 同时保留日常增量更新、显卡架构检测与 KataGo OpenCL 调优能力。
+ * 支持新电脑 git clone 后一键下载并平铺部署 KataGo、Pikafish、Rapfi 引擎及权重模型；
+ * 更新时先备份旧文件，新引擎/权重经真实进程测试无误后自动删除旧文件（失败自动回滚）；
+ * 并在末尾自动临时启动项目验证所有引擎正常后关闭并汇报结果。
  *
  * 使用方法:
- *   node app/scripts/smart-engine-update.js                 # 一键检查：缺则安装、旧则更新、自动补齐权重
+ *   node app/scripts/smart-engine-update.js                 # 一键安装/更新 + 冒烟测试删旧 + 启动项目验证并关闭
  *   node app/scripts/smart-engine-update.js --check         # 只读检查本地就绪状态与远端最新版本
+ *   node app/scripts/smart-engine-update.js --verify-only   # 不下载，仅执行三引擎冒烟测试 + 启动项目自检并关闭
+ *   node app/scripts/smart-engine-update.js --no-boot-verify # 跳过末尾启动项目自检
  *   node app/scripts/smart-engine-update.js --katago        # 仅处理 KataGo 引擎与权重
  *   node app/scripts/smart-engine-update.js --pikafish      # 仅处理 Pikafish 引擎与权重
  *   node app/scripts/smart-engine-update.js --rapfi         # 仅处理 Rapfi 引擎与权重
@@ -21,6 +24,8 @@
 
 const https = require('https');
 const http = require('http');
+const net = require('net');
+const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const { spawn, execSync } = require('child_process');
@@ -68,7 +73,7 @@ function checkAria2Available() {
 
 const USE_ARIA2 = process.argv.includes('--use-aria2') || checkAria2Available();
 
-// ========== 通用文件与版本辅助 ==========
+// ========== 通用文件、备份与版本辅助 ==========
 
 function walkFiles(dir, result = []) {
   if (!fs.existsSync(dir)) return result;
@@ -89,6 +94,56 @@ function cleanDirSafe(dir) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   } catch (_) {}
+}
+
+function backupFiles(dir, fileNames) {
+  const existing = (fileNames || []).filter(name => fs.existsSync(path.join(dir, name)));
+  if (existing.length === 0) return null;
+  const backupDir = path.join(dir, `_backup_old_${Date.now()}`);
+  ensureDir(backupDir);
+  const moved = [];
+  for (const name of existing) {
+    const src = path.join(dir, name);
+    const dst = path.join(backupDir, name);
+    try {
+      fs.renameSync(src, dst);
+      moved.push(name);
+    } catch (_) {
+      fs.copyFileSync(src, dst);
+      try { fs.unlinkSync(src); } catch (__) {}
+      moved.push(name);
+    }
+  }
+  return { backupDir, files: moved };
+}
+
+function restoreBackup(backup, dir, newCreatedFiles = []) {
+  for (const f of newCreatedFiles) {
+    try {
+      const p = path.join(dir, f);
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    } catch (_) {}
+  }
+  if (!backup || !fs.existsSync(backup.backupDir)) return;
+  for (const name of backup.files) {
+    const src = path.join(backup.backupDir, name);
+    const dst = path.join(dir, name);
+    if (fs.existsSync(src)) {
+      try {
+        if (fs.existsSync(dst)) fs.unlinkSync(dst);
+        fs.renameSync(src, dst);
+      } catch (_) {
+        fs.copyFileSync(src, dst);
+      }
+    }
+  }
+  cleanDirSafe(backup.backupDir);
+}
+
+function cleanupBackup(backup) {
+  if (!backup) return [];
+  cleanDirSafe(backup.backupDir);
+  return backup.files || [];
 }
 
 function normalizeSemver(v) {
@@ -139,6 +194,12 @@ function listKatagoModels() {
     return (low.endsWith('.bin') || low.endsWith('.bin.gz'))
       && !low.includes('tune')
       && !low.endsWith('.part');
+  }).sort((a, b) => {
+    try {
+      return fs.statSync(path.join(KATAGO_DIR, a)).size - fs.statSync(path.join(KATAGO_DIR, b)).size;
+    } catch (_) {
+      return 0;
+    }
   });
 }
 
@@ -191,6 +252,163 @@ function inspectEngineReadiness() {
   };
 }
 
+// ========== 三引擎真实进程冒烟测试 ==========
+
+function smokeTestKatago(modelFileName = null) {
+  return new Promise((resolve) => {
+    const katagoExe = findEngineExe(KATAGO_DIR, ['katago.exe', 'KataGo.exe']);
+    const cfgPath = path.join(KATAGO_DIR, 'default_gtp.cfg');
+    const models = listKatagoModels();
+    const chosenModel = modelFileName || models[0] || null;
+    if (!katagoExe || !chosenModel || !fs.existsSync(cfgPath)) {
+      resolve({ ok: false, reason: 'missing_files' });
+      return;
+    }
+
+    const modelPath = path.join(KATAGO_DIR, chosenModel);
+    let out = '';
+    let settled = false;
+    const proc = spawn(katagoExe, ['gtp', '-model', modelPath, '-config', cfgPath], {
+      cwd: KATAGO_DIR,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { proc.kill(); } catch (_) {}
+      resolve(res);
+    };
+
+    const timer = setTimeout(() => finish({ ok: false, reason: 'timeout' }), 35000);
+
+    proc.stdout.on('data', (chunk) => {
+      out += chunk.toString();
+      if (/=\s*KataGo/i.test(out)) {
+        finish({ ok: true, model: chosenModel });
+      }
+    });
+    proc.on('error', (err) => finish({ ok: false, reason: err.message }));
+    proc.on('exit', (code) => {
+      if (!settled) {
+        finish({ ok: false, reason: `exit_${code}` });
+      }
+    });
+
+    try {
+      proc.stdin.write('name\nversion\nquit\n');
+    } catch (e) {
+      finish({ ok: false, reason: e.message });
+    }
+  });
+}
+
+function smokeTestPikafish() {
+  return new Promise((resolve) => {
+    const pikafishExe = findEngineExe(PIKAFISH_DIR, ['Pikafish.exe', 'pikafish.exe', 'Pikafish64.exe', 'pikafish64.exe']);
+    const hasNnue = fs.existsSync(path.join(PIKAFISH_DIR, 'pikafish.nnue'));
+    if (!pikafishExe || !hasNnue) {
+      resolve({ ok: false, reason: 'missing_files' });
+      return;
+    }
+
+    let out = '';
+    let settled = false;
+    const proc = spawn(pikafishExe, [], {
+      cwd: PIKAFISH_DIR,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { proc.kill(); } catch (_) {}
+      resolve(res);
+    };
+
+    const timer = setTimeout(() => finish({ ok: false, reason: 'timeout' }), 15000);
+
+    proc.stdout.on('data', (chunk) => {
+      out += chunk.toString();
+      if (out.includes('uciok') && out.includes('readyok') && /bestmove\s+\S+/i.test(out)) {
+        finish({ ok: true, exe: path.basename(pikafishExe) });
+      }
+    });
+    proc.on('error', (err) => finish({ ok: false, reason: err.message }));
+    proc.on('exit', (code) => {
+      if (!settled) {
+        finish({ ok: false, reason: `exit_${code}` });
+      }
+    });
+
+    try {
+      proc.stdin.write('uci\nisready\nposition startpos\ngo depth 1\nquit\n');
+    } catch (e) {
+      finish({ ok: false, reason: e.message });
+    }
+  });
+}
+
+function smokeTestRapfi() {
+  return new Promise((resolve) => {
+    const exes = listRapfiExes();
+    const weights = listRapfiWeights();
+    if (exes.length === 0 || weights.length === 0) {
+      resolve({ ok: false, reason: 'missing_files' });
+      return;
+    }
+
+    const priority = ['avx2', 'sse', 'avxvnni', 'avx512'];
+    const sortedExes = [...exes].sort((a, b) => {
+      const ia = priority.findIndex(k => a.toLowerCase().includes(k));
+      const ib = priority.findIndex(k => b.toLowerCase().includes(k));
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+    const chosenExe = sortedExes[0];
+
+    let out = '';
+    let settled = false;
+    const proc = spawn(path.join(RAPFI_DIR, chosenExe), [], {
+      cwd: RAPFI_DIR,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { proc.kill(); } catch (_) {}
+      resolve(res);
+    };
+
+    const timer = setTimeout(() => finish({ ok: false, reason: 'timeout' }), 15000);
+
+    proc.stdout.on('data', (chunk) => {
+      out += chunk.toString();
+      if (/^OK\b/im.test(out) && /^\d+,\d+/m.test(out)) {
+        finish({ ok: true, exe: chosenExe });
+      }
+    });
+    proc.on('error', (err) => finish({ ok: false, reason: err.message }));
+    proc.on('exit', (code) => {
+      if (!settled) {
+        finish({ ok: false, reason: `exit_${code}` });
+      }
+    });
+
+    try {
+      proc.stdin.write('START 15\nBEGIN\nEND\n');
+    } catch (e) {
+      finish({ ok: false, reason: e.message });
+    }
+  });
+}
+
 // ========== 网络请求与多源下载 ==========
 
 function httpGet(url, redirectCount = 0) {
@@ -237,7 +455,6 @@ function buildDownloadCandidates(url) {
   if (customMirror) {
     list.push({ name: '自定义镜像', url: `${customMirror}/${url}` });
   }
-  // 优先直连官方地址，失败/超时后再切换备用镜像
   list.push({ name: 'GitHub 直连', url });
   list.push({ name: 'ghfast.top', url: url.replace('https://github.com', 'https://ghfast.top/https://github.com') });
   list.push({ name: 'gh-proxy.com', url: url.replace('https://github.com', 'https://gh-proxy.com/https://github.com') });
@@ -405,14 +622,12 @@ function extractArchive(archivePath, destDir) {
   const isZip = low.endsWith('.zip');
 
   if (process.platform === 'win32') {
-    // 1. Windows 10/11 原生 bsdtar (tar.exe)，同时支持 .zip 与 .7z
     try {
       execSync(`tar -xf "${archivePath}" -C "${destDir}"`, { stdio: 'pipe', windowsHide: true });
       logInfo('使用系统内置 tar 解压成功');
       return;
     } catch (_) {}
 
-    // 2. 7-Zip (PATH 或默认安装路径)
     const sevenZipCandidates = [
       '7z',
       'C:\\Program Files\\7-Zip\\7z.exe',
@@ -427,7 +642,6 @@ function extractArchive(archivePath, destDir) {
       } catch (_) {}
     }
 
-    // 3. Bandizip
     const bandiPaths = [
       'C:\\Program Files\\Bandizip\\bz.exe',
       'C:\\Program Files (x86)\\Bandizip\\bz.exe',
@@ -444,7 +658,6 @@ function extractArchive(archivePath, destDir) {
       }
     }
 
-    // 4. PowerShell Expand-Archive（仅限 .zip）
     if (isZip) {
       try {
         execSync(
@@ -459,7 +672,6 @@ function extractArchive(archivePath, destDir) {
     throw new Error('解压失败：请确保使用 Windows 10/11 内置 tar，或安装 7-Zip / Bandizip');
   }
 
-  // Linux / macOS
   if (isZip) {
     execSync(`unzip -o "${archivePath}" -d "${destDir}"`, { stdio: 'pipe' });
   } else {
@@ -510,7 +722,6 @@ function detectGPU() {
       if (output && !output.toLowerCase().includes('exception')) {
         const lines = output.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
         logInfo(`检测到的显卡: ${lines.join(' | ')}`);
-        // 多显卡（如核显+独显）优先按独显分类
         const best = lines.find(l => /nvidia|geforce|rtx|gtx|radeon|rx\s*\d/i.test(l)) || lines[0];
         return classifyGPU(best);
       }
@@ -618,14 +829,13 @@ async function runKatagoTuning(gpuInfo) {
   return { success: tunedCount > 0, tunedCount, totalModels: models.length };
 }
 
-// ========== KataGo 引擎与官方模型安装/更新 ==========
+// ========== KataGo 引擎与官方模型安装/更新（测试无误后删旧） ==========
 
 function selectKatagoAsset(assets, gpuInfo, opts) {
   const candidates = [];
   for (const asset of assets || []) {
     const name = asset.name.toLowerCase();
     if (!name.includes('windows') || !name.includes('x64') || !name.endsWith('.zip')) continue;
-    // 优先标准 19 路包，排除 +bs50 大体积包
     const isBs50 = name.includes('+bs50');
     candidates.push({
       name: asset.name,
@@ -642,17 +852,10 @@ function selectKatagoAsset(assets, gpuInfo, opts) {
   const pool = std.length > 0 ? std : candidates;
   if (pool.length === 0) return null;
 
-  if (opts.forceCpu) {
-    return pool.find(c => c.isEigenAvx2) || pool.find(c => c.isEigen) || null;
-  }
-  if (opts.forceCuda) {
-    return pool.find(c => c.isCuda) || pool.find(c => c.isOpenCL) || null;
-  }
-  if (opts.forceOpencl) {
-    return pool.find(c => c.isOpenCL) || null;
-  }
+  if (opts.forceCpu) return pool.find(c => c.isEigenAvx2) || pool.find(c => c.isEigen) || null;
+  if (opts.forceCuda) return pool.find(c => c.isCuda) || pool.find(c => c.isOpenCL) || null;
+  if (opts.forceOpencl) return pool.find(c => c.isOpenCL) || null;
 
-  // 默认优先 OpenCL（NVIDIA/AMD/Intel 均可开箱即用，无需 CUDA Toolkit，约 6MB）
   if (gpuInfo.type === 'nvidia' || gpuInfo.type === 'amd' || gpuInfo.type === 'intel') {
     return pool.find(c => c.isOpenCL) || pool.find(c => c.isEigenAvx2) || pool[0];
   }
@@ -676,7 +879,12 @@ async function checkKatagoUpdate(gpuInfo, opts = {}) {
     if (katagoExe && fs.existsSync(katagoExe)) {
       logInfo(`本地引擎: ${path.basename(katagoExe)}`);
       try {
-        const versionOutput = execSync(`"${katagoExe}" version`, { encoding: 'utf8', timeout: 5000, windowsHide: true });
+        const versionOutput = execSync(`"${katagoExe}" version`, {
+          encoding: 'utf8',
+          timeout: 5000,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true
+        });
         const m = versionOutput.match(/(\d+\.\d+\.\d+)/);
         if (m) currentNorm = m[1];
       } catch (_) {
@@ -709,11 +917,20 @@ async function checkKatagoUpdate(gpuInfo, opts = {}) {
 
     const tmpArchive = path.join(KATAGO_DIR, `_tmp_katago_${Date.now()}.zip`);
     const tmpExtract = path.join(KATAGO_DIR, `_tmp_extract_${Date.now()}`);
+    const oldExeAndDlls = fs.readdirSync(KATAGO_DIR).filter(f => {
+      const low = f.toLowerCase();
+      return low === 'katago.exe' || low.endsWith('.dll');
+    });
+    let backup = null;
+    const createdFiles = [];
+    let pendingBackupToClean = null;
+
     try {
       await downloadFile(chosen.url, tmpArchive, needInstall ? '安装 KataGo' : '更新 KataGo');
       extractArchive(tmpArchive, tmpExtract);
 
-      // 平铺部署：katago.exe、全部 *.dll，以及仅在缺失时补充 default_gtp.cfg
+      backup = backupFiles(KATAGO_DIR, oldExeAndDlls);
+
       const files = walkFiles(tmpExtract);
       let copiedExe = false;
       for (const file of files) {
@@ -722,9 +939,11 @@ async function checkKatagoUpdate(gpuInfo, opts = {}) {
         const low = base.toLowerCase();
         if (low === 'katago.exe') {
           fs.copyFileSync(file, path.join(KATAGO_DIR, 'katago.exe'));
+          createdFiles.push('katago.exe');
           copiedExe = true;
         } else if (low.endsWith('.dll')) {
           fs.copyFileSync(file, path.join(KATAGO_DIR, base));
+          createdFiles.push(base);
         } else if (low === 'default_gtp.cfg' && !fs.existsSync(path.join(KATAGO_DIR, 'default_gtp.cfg'))) {
           fs.copyFileSync(file, path.join(KATAGO_DIR, 'default_gtp.cfg'));
         }
@@ -732,13 +951,42 @@ async function checkKatagoUpdate(gpuInfo, opts = {}) {
       if (!copiedExe) {
         throw new Error('压缩包中未找到 katago.exe');
       }
+
+      // 若已有本地模型，立即做真实 GTP 冒烟测试，通过才删除旧版 exe/dll
+      if (listKatagoModels().length > 0 && fs.existsSync(path.join(KATAGO_DIR, 'default_gtp.cfg'))) {
+        logInfo('正在测试新版 KataGo 引擎...');
+        const smoke = await smokeTestKatago();
+        if (!smoke.ok) {
+          restoreBackup(backup, KATAGO_DIR, createdFiles);
+          throw new Error(`新版 KataGo 测试未通过 (${smoke.reason})，已自动回滚旧版本`);
+        }
+        const deletedOldFiles = cleanupBackup(backup);
+        if (deletedOldFiles.length > 0) {
+          logSuccess(`新版 KataGo 测试通过，已自动删除旧文件 ${deletedOldFiles.length} 个`);
+        }
+        backup = null;
+        return { updated: true, installed: needInstall, version: latestVersion, gpuType: gpuInfo.type, deletedOldFiles };
+      }
+
+      // 新机尚未下载模型：暂保留 backup 待模型就绪测试后再清理
+      pendingBackupToClean = backup;
+      backup = null;
+      logSuccess(`KataGo 二进制已部署完成 (${latestVersion})，待权重就绪后完成验证`);
+      return {
+        updated: true,
+        installed: needInstall,
+        version: latestVersion,
+        gpuType: gpuInfo.type,
+        pendingBackup: pendingBackupToClean,
+        createdFiles
+      };
+    } catch (err) {
+      if (backup) restoreBackup(backup, KATAGO_DIR, createdFiles);
+      throw err;
     } finally {
       try { if (fs.existsSync(tmpArchive)) fs.unlinkSync(tmpArchive); } catch (_) {}
       cleanDirSafe(tmpExtract);
     }
-
-    logSuccess(`KataGo 已部署完成 (${latestVersion})`);
-    return { updated: true, installed: needInstall, version: latestVersion, gpuType: gpuInfo.type };
   } catch (e) {
     logError(`KataGo 处理失败: ${e.message}`);
     return { updated: false, error: e.message };
@@ -749,14 +997,14 @@ async function ensureKatagoModels(opts = {}) {
   logInfo('\n检查 KataGo 权重模型...');
   const localModels = listKatagoModels();
   const hasAny = localModels.length > 0;
+  const deletedOldFiles = [];
 
   if (hasAny && !opts.forceModels && !opts.strongModel && !opts.force) {
     logSuccess(`本地已有 KataGo 权重 (${localModels.length} 个): ${localModels.join(', ')}`);
-    return { updated: false, models: localModels };
+    return { updated: false, models: localModels, deletedOldFiles };
   }
 
   try {
-    // 并行拉取轻量 b10c384/b10c512 列表与最新列表
     const [lightJson, latestJson] = await Promise.all([
       httpGet('https://katagotraining.org/api/networks/?format=json&network_size=b10c384nbt&limit=5').catch(() => '{}'),
       httpGet('https://katagotraining.org/api/networks/?format=json&limit=20')
@@ -775,17 +1023,17 @@ async function ensureKatagoModels(opts = {}) {
 
     const toDownload = [];
     if ((!hasAny || opts.forceModels || opts.force) && lightCandidate) {
-      toDownload.push({ label: '轻量快速模型', net: lightCandidate });
+      toDownload.push({ label: '轻量快速模型', tier: 'light', net: lightCandidate });
     }
     if (opts.strongModel && strongCandidate) {
       if (!toDownload.some(d => d.net.name === strongCandidate.name)) {
-        toDownload.push({ label: '最强棋力大模型', net: strongCandidate });
+        toDownload.push({ label: '最强棋力大模型', tier: 'strong', net: strongCandidate });
       }
     }
 
     if (toDownload.length === 0) {
       logWarning('未能从 katagotraining.org 获取可用模型列表');
-      return { updated: false, models: localModels };
+      return { updated: false, models: localModels, deletedOldFiles };
     }
 
     const downloaded = [];
@@ -801,25 +1049,51 @@ async function ensureKatagoModels(opts = {}) {
         logInfo(`[只读检查] 待下载 KataGo ${item.label}: ${fileName}`);
         continue;
       }
+
+      const oldSameTierModels = listKatagoModels().filter((m) => {
+        if (m === fileName) return false;
+        const isLightModel = /b10c384|b10c512|b18c384/i.test(m);
+        return item.tier === 'light' ? isLightModel : !isLightModel;
+      });
+
       const partPath = `${destPath}.part`;
       try {
         await downloadFile(fileUrl, partPath, `下载 ${item.label}`);
         fs.renameSync(partPath, destPath);
-        logSuccess(`已安装 KataGo 模型: ${fileName}`);
+
+        // 用真实 KataGo 进程测试新下载模型是否能正常加载响应
+        if (findEngineExe(KATAGO_DIR, ['katago.exe', 'KataGo.exe'])) {
+          logInfo(`正在测试新下载权重: ${fileName} ...`);
+          const smoke = await smokeTestKatago(fileName);
+          if (!smoke.ok) {
+            try { if (fs.existsSync(destPath)) fs.unlinkSync(destPath); } catch (_) {}
+            throw new Error(`新模型 ${fileName} 测试失败 (${smoke.reason})，已删除损坏文件并保留旧模型`);
+          }
+          logSuccess(`新模型 ${fileName} 测试通过！`);
+        }
+
+        // 测试通过后自动删除同级别旧权重文件
+        for (const oldM of oldSameTierModels) {
+          try {
+            fs.unlinkSync(path.join(KATAGO_DIR, oldM));
+            deletedOldFiles.push(oldM);
+            logSuccess(`已自动删除旧权重: ${oldM}`);
+          } catch (_) {}
+        }
         downloaded.push(fileName);
       } finally {
         try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch (_) {}
       }
     }
 
-    return { updated: downloaded.length > 0, downloaded, models: listKatagoModels() };
+    return { updated: downloaded.length > 0, downloaded, models: listKatagoModels(), deletedOldFiles };
   } catch (e) {
     logError(`获取 KataGo 权重失败: ${e.message}`);
-    return { updated: false, error: e.message, models: localModels };
+    return { updated: false, error: e.message, models: localModels, deletedOldFiles };
   }
 }
 
-// ========== Pikafish 安装与更新 ==========
+// ========== Pikafish 安装与更新（测试无误后删旧） ==========
 
 function pickBestPikafishExe(exeFiles) {
   const rank = (filePath) => {
@@ -855,6 +1129,7 @@ async function checkPikafishUpdate(opts = {}) {
         const versionOutput = execSync(`"${pikafishExe}" bench 1 1 1 default depth`, {
           encoding: 'utf8',
           timeout: 10000,
+          stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true
         });
         const match = versionOutput.match(/Pikafish[^\d]*(\d{4}[-_]?\d{2}[-_]?\d{2})/i);
@@ -881,16 +1156,12 @@ async function checkPikafishUpdate(opts = {}) {
     let chosen = null;
     for (const asset of release.assets || []) {
       const name = asset.name.toLowerCase();
-      if (name.endsWith('.7z') || name.endsWith('.zip')) {
-        if (name.includes('windows') || name.includes('win')) {
-          chosen = asset;
-          break;
-        }
+      if ((name.endsWith('.7z') || name.endsWith('.zip')) && (name.includes('windows') || name.includes('win'))) {
+        chosen = asset;
+        break;
       }
     }
-    if (!chosen) {
-      chosen = (release.assets || []).find(a => /\.(7z|zip)$/i.test(a.name));
-    }
+    if (!chosen) chosen = (release.assets || []).find(a => /\.(7z|zip)$/i.test(a.name));
     if (!chosen) {
       logWarning('未找到 Pikafish 下载资源');
       return { updated: false, reason: 'no_assets' };
@@ -904,6 +1175,10 @@ async function checkPikafishUpdate(opts = {}) {
     const ext = chosen.name.toLowerCase().endsWith('.7z') ? '.7z' : '.zip';
     const tmpArchive = path.join(PIKAFISH_DIR, `_tmp_pikafish_${Date.now()}${ext}`);
     const tmpExtract = path.join(PIKAFISH_DIR, `_tmp_extract_${Date.now()}`);
+    const oldFiles = fs.readdirSync(PIKAFISH_DIR).filter(f => /\.(exe|nnue)$/i.test(f));
+    let backup = null;
+    const createdFiles = [];
+
     try {
       await downloadFile(chosen.browser_download_url, tmpArchive, needRepairOrInstall ? '安装 Pikafish' : '更新 Pikafish');
       extractArchive(tmpArchive, tmpExtract);
@@ -911,34 +1186,47 @@ async function checkPikafishUpdate(opts = {}) {
       const files = walkFiles(tmpExtract);
       const exeFiles = files.filter(f => f.toLowerCase().endsWith('.exe') && !isNonWindowsPath(f));
       const nnueFiles = files.filter(f => f.toLowerCase().endsWith('.nnue'));
+      if (exeFiles.length === 0) throw new Error('压缩包中未找到 Windows pikafish.exe');
 
-      if (exeFiles.length === 0) {
-        throw new Error('压缩包中未找到 Windows pikafish.exe');
-      }
+      backup = backupFiles(PIKAFISH_DIR, oldFiles);
+
       const bestExe = pickBestPikafishExe(exeFiles);
       fs.copyFileSync(bestExe, path.join(PIKAFISH_DIR, 'pikafish.exe'));
+      createdFiles.push('pikafish.exe');
       logInfo(`已部署可执行文件: ${path.basename(bestExe)} -> pikafish.exe`);
 
       if (nnueFiles.length > 0) {
         fs.copyFileSync(nnueFiles[0], path.join(PIKAFISH_DIR, 'pikafish.nnue'));
+        createdFiles.push('pikafish.nnue');
         logInfo(`已部署权重文件: ${path.basename(nnueFiles[0])} -> pikafish.nnue`);
-      } else if (!hasNnue) {
-        logWarning('压缩包中未包含 .nnue 权重，请检查官方发布说明');
       }
+
+      logInfo('正在测试新版 Pikafish 引擎与 NNUE 权重...');
+      const smoke = await smokeTestPikafish();
+      if (!smoke.ok) {
+        restoreBackup(backup, PIKAFISH_DIR, createdFiles);
+        throw new Error(`新版 Pikafish 测试未通过 (${smoke.reason})，已自动回滚旧版本`);
+      }
+      const deletedOldFiles = cleanupBackup(backup);
+      if (deletedOldFiles.length > 0) {
+        logSuccess(`新版 Pikafish 测试通过，已自动删除旧文件: ${deletedOldFiles.join(', ')}`);
+      }
+      backup = null;
+      return { updated: true, installed: needRepairOrInstall, version: latestVersion, deletedOldFiles };
+    } catch (err) {
+      if (backup) restoreBackup(backup, PIKAFISH_DIR, createdFiles);
+      throw err;
     } finally {
       try { if (fs.existsSync(tmpArchive)) fs.unlinkSync(tmpArchive); } catch (_) {}
       cleanDirSafe(tmpExtract);
     }
-
-    logSuccess(`Pikafish 已部署完成 (${latestVersion})`);
-    return { updated: true, installed: needRepairOrInstall, version: latestVersion };
   } catch (e) {
     logError(`Pikafish 处理失败: ${e.message}`);
     return { updated: false, error: e.message };
   }
 }
 
-// ========== Rapfi 安装与更新 ==========
+// ========== Rapfi 安装与更新（测试无误后删旧） ==========
 
 async function fetchRapfiRelease() {
   try {
@@ -1011,9 +1299,15 @@ async function checkRapfiUpdate(opts = {}) {
     const ext = chosen.name.toLowerCase().endsWith('.7z') ? '.7z' : '.zip';
     const tmpArchive = path.join(RAPFI_DIR, `_tmp_rapfi_${Date.now()}${ext}`);
     const tmpExtract = path.join(RAPFI_DIR, `_tmp_extract_${Date.now()}`);
+    const oldFiles = fs.readdirSync(RAPFI_DIR).filter(f => /\.(exe|bin|lz4)$/i.test(f));
+    let backup = null;
+    const createdFiles = [];
+
     try {
       await downloadFile(chosen.browser_download_url, tmpArchive, needRepairOrInstall ? '安装 Rapfi' : '更新 Rapfi');
       extractArchive(tmpArchive, tmpExtract);
+
+      backup = backupFiles(RAPFI_DIR, oldFiles);
 
       const files = walkFiles(tmpExtract);
       let exeCopied = 0;
@@ -1024,21 +1318,23 @@ async function checkRapfiUpdate(opts = {}) {
         const low = base.toLowerCase();
         if (low.endsWith('.exe') && low.includes('windows') && low.includes('rapfi')) {
           fs.copyFileSync(file, path.join(RAPFI_DIR, base));
+          createdFiles.push(base);
           exeCopied++;
         } else if (low.endsWith('.bin.lz4') || low.endsWith('.bin')) {
           fs.copyFileSync(file, path.join(RAPFI_DIR, base));
+          createdFiles.push(base);
           weightCopied++;
         } else if (low === 'config.toml' && !fs.existsSync(path.join(RAPFI_DIR, 'config.toml'))) {
           fs.copyFileSync(file, path.join(RAPFI_DIR, 'config.toml'));
         }
       }
-      // 兜底：若 exe 文件名不含 windows 字样，复制所有 Windows pbrain exe
       if (exeCopied === 0) {
         for (const file of files) {
           if (isNonWindowsPath(file)) continue;
           const base = path.basename(file);
           if (base.toLowerCase().endsWith('.exe')) {
             fs.copyFileSync(file, path.join(RAPFI_DIR, base));
+            createdFiles.push(base);
             exeCopied++;
           }
         }
@@ -1047,16 +1343,136 @@ async function checkRapfiUpdate(opts = {}) {
         throw new Error('压缩包中未找到 Rapfi Windows 可执行文件');
       }
       logInfo(`已平铺部署 Rapfi 可执行文件 ${exeCopied} 个、权重文件 ${weightCopied} 个`);
+
+      logInfo('正在测试新版 Rapfi 引擎与权重...');
+      const smoke = await smokeTestRapfi();
+      if (!smoke.ok) {
+        restoreBackup(backup, RAPFI_DIR, createdFiles);
+        throw new Error(`新版 Rapfi 测试未通过 (${smoke.reason})，已自动回滚旧版本`);
+      }
+      const deletedOldFiles = cleanupBackup(backup);
+      if (deletedOldFiles.length > 0) {
+        logSuccess(`新版 Rapfi 测试通过，已自动删除旧文件 ${deletedOldFiles.length} 个`);
+      }
+      backup = null;
+      return { updated: true, installed: needRepairOrInstall, version: latestVersion, deletedOldFiles };
+    } catch (err) {
+      if (backup) restoreBackup(backup, RAPFI_DIR, createdFiles);
+      throw err;
     } finally {
       try { if (fs.existsSync(tmpArchive)) fs.unlinkSync(tmpArchive); } catch (_) {}
       cleanDirSafe(tmpExtract);
     }
-
-    logSuccess(`Rapfi 已部署完成 (${latestVersion})`);
-    return { updated: true, installed: needRepairOrInstall, version: latestVersion };
   } catch (e) {
     logError(`Rapfi 处理失败: ${e.message}`);
     return { updated: false, error: e.message };
+  }
+}
+
+// ========== 自动启动项目验证全引擎，正常后自动关闭 ==========
+
+function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = addr && addr.port;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function verifyProjectBoot() {
+  logInfo('\n========================================');
+  logInfo('启动项目验证所有引擎就绪状态...');
+  logInfo('========================================');
+
+  const port = await findFreePort();
+  const tempDb = path.join(os.tmpdir(), `huolong-engine-verify-${Date.now()}.db`);
+  const serverEntry = path.join(ROOT_DIR, 'app', 'server.js');
+  let child = null;
+  let logs = '';
+
+  const stopChild = async () => {
+    if (!child || child.killed || child.exitCode !== null) return;
+    await new Promise((resolve) => {
+      const forceTimer = setTimeout(() => {
+        try { child.kill(); } catch (_) {}
+        resolve();
+      }, 3000);
+      child.once('exit', () => {
+        clearTimeout(forceTimer);
+        resolve();
+      });
+      try { child.kill('SIGTERM'); } catch (_) {}
+    });
+  };
+
+  try {
+    child = spawn(process.execPath, [serverEntry], {
+      cwd: ROOT_DIR,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        DB_FILE: tempDb,
+        ENABLED_GAMES: 'huolong,gomoku,xiangqi,go',
+        KATAGO_ENABLED: '1',
+        PIKAFISH_ENABLED: '1',
+        RAPFI_ENABLED: '1',
+        LOG_LEVEL: 'warn'
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+
+    child.stdout.on('data', d => { logs += d.toString(); });
+    child.stderr.on('data', d => { logs += d.toString(); });
+
+    const deadline = Date.now() + 18000;
+    let health = null;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) {
+        throw new Error(`项目进程意外退出 (code=${child.exitCode}): ${logs.slice(-300)}`);
+      }
+      try {
+        const raw = await httpGet(`http://127.0.0.1:${port}/health`);
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.ok) {
+          health = parsed;
+          break;
+        }
+      } catch (_) {}
+      await new Promise(r => setTimeout(r, 350));
+    }
+
+    if (!health) {
+      throw new Error(`项目启动超时 (18s): ${logs.slice(-300)}`);
+    }
+
+    const eng = health.engines || {};
+    const katagoOk = !!(eng.katago && eng.katago.ok);
+    const pikafishOk = !!(eng.pikafish && eng.pikafish.ok);
+    const rapfiOk = !!(eng.rapfi && eng.rapfi.ok);
+    const allOk = katagoOk && pikafishOk && rapfiOk;
+
+    logInfo(`项目已启动于临时端口 ${port}，健康检查结果:`);
+    logInfo(`  - KataGo   : ${katagoOk ? `✅ 正常 (模型: ${eng.katago.model || '已加载'})` : `❌ 异常 (${eng.katago?.reason || 'unknown'})`}`);
+    logInfo(`  - Pikafish : ${pikafishOk ? '✅ 正常' : `❌ 异常 (${eng.pikafish?.reason || 'unknown'})`}`);
+    logInfo(`  - Rapfi    : ${rapfiOk ? '✅ 正常' : `❌ 异常 (${eng.rapfi?.reason || 'unknown'})`}`);
+
+    await stopChild();
+    logInfo('验证完成，已自动关闭临时项目进程');
+    return { ok: allOk, katagoOk, pikafishOk, rapfiOk, health };
+  } catch (err) {
+    await stopChild();
+    return { ok: false, error: err.message };
+  } finally {
+    await new Promise(r => setTimeout(r, 300));
+    [tempDb, `${tempDb}-wal`, `${tempDb}-shm`].forEach((f) => {
+      try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch (_) {}
+    });
   }
 }
 
@@ -1064,7 +1480,7 @@ async function checkRapfiUpdate(opts = {}) {
 
 async function main() {
   console.log('\n════════════════════════════════════════════');
-  console.log('       🏁 智能引擎安装、更新与调优脚本');
+  console.log('       🏁 智能引擎安装、更新与验证脚本');
   console.log('════════════════════════════════════════════\n');
 
   writeLog('========================================');
@@ -1073,6 +1489,8 @@ async function main() {
 
   const args = process.argv.slice(2);
   const checkOnly = args.includes('--check');
+  const verifyOnly = args.includes('--verify-only');
+  const noBootVerify = args.includes('--no-boot-verify');
   const tuneOnly = args.includes('--tune');
   const noTune = args.includes('--no-tune');
   const force = args.includes('--force');
@@ -1109,41 +1527,100 @@ async function main() {
   }
 
   const results = {};
+  const allDeletedOldFiles = [];
 
-  if (doKatago) {
-    if (!forceModels && !strongModel || args.includes('--katago') || !hasEngineFilter) {
-      results.katago = await checkKatagoUpdate(gpuInfo, { checkOnly, force, forceCuda, forceCpu, forceOpencl });
-    }
-    results.katagoModels = await ensureKatagoModels({ checkOnly, forceModels, strongModel, force });
+  if (!verifyOnly) {
+    if (doKatago) {
+      if ((!forceModels && !strongModel) || args.includes('--katago') || !hasEngineFilter) {
+        results.katago = await checkKatagoUpdate(gpuInfo, { checkOnly, force, forceCuda, forceCpu, forceOpencl });
+        if (results.katago?.deletedOldFiles) allDeletedOldFiles.push(...results.katago.deletedOldFiles);
+      }
+      results.katagoModels = await ensureKatagoModels({ checkOnly, forceModels, strongModel, force });
+      if (results.katagoModels?.deletedOldFiles) allDeletedOldFiles.push(...results.katagoModels.deletedOldFiles);
 
-    if (!checkOnly && !noTune && !forceCpu) {
-      const tuningStatus = checkKatagoTuning(gpuInfo.arch);
-      if (!tuningStatus.needsTuning) {
-        logSuccess(`KataGo 已针对 ${gpuInfo.arch} 调优，无需重复调优`);
-      } else if (findEngineExe(KATAGO_DIR, ['katago.exe', 'KataGo.exe']) && listKatagoModels().length > 0) {
-        await runKatagoTuning(gpuInfo);
+      // 若之前刚安装 KataGo 二进制并暂存了旧文件，此时权重已落盘，立即执行测试与清理
+      if (results.katago?.pendingBackup) {
+        if (listKatagoModels().length > 0 && fs.existsSync(path.join(KATAGO_DIR, 'default_gtp.cfg'))) {
+          logInfo('正在测试新安装的 KataGo 引擎...');
+          const smoke = await smokeTestKatago();
+          if (smoke.ok) {
+            const cleaned = cleanupBackup(results.katago.pendingBackup);
+            allDeletedOldFiles.push(...cleaned);
+            logSuccess(`新 KataGo 测试通过，已清理旧文件 ${cleaned.length} 个`);
+          } else {
+            restoreBackup(results.katago.pendingBackup, KATAGO_DIR, results.katago.createdFiles || []);
+            results.katago.updated = false;
+            results.katago.error = `KataGo 测试未通过 (${smoke.reason})，已回滚旧版本`;
+            logError(results.katago.error);
+          }
+        }
+      }
+
+      if (!checkOnly && !noTune && !forceCpu) {
+        const tuningStatus = checkKatagoTuning(gpuInfo.arch);
+        if (!tuningStatus.needsTuning) {
+          logSuccess(`KataGo 已针对 ${gpuInfo.arch} 调优，无需重复调优`);
+        } else if (findEngineExe(KATAGO_DIR, ['katago.exe', 'KataGo.exe']) && listKatagoModels().length > 0) {
+          await runKatagoTuning(gpuInfo);
+        }
       }
     }
+
+    if (doPikafish) {
+      results.pikafish = await checkPikafishUpdate({ checkOnly, force });
+      if (results.pikafish?.deletedOldFiles) allDeletedOldFiles.push(...results.pikafish.deletedOldFiles);
+    }
+
+    if (doRapfi) {
+      results.rapfi = await checkRapfiUpdate({ checkOnly, force });
+      if (results.rapfi?.deletedOldFiles) allDeletedOldFiles.push(...results.rapfi.deletedOldFiles);
+    }
+  } else {
+    logInfo('执行三引擎独立进程冒烟测试...');
+    const [kSmoke, pSmoke, rSmoke] = await Promise.all([
+      smokeTestKatago(),
+      smokeTestPikafish(),
+      smokeTestRapfi()
+    ]);
+    logInfo(`  - KataGo   冒烟测试: ${kSmoke.ok ? `✅ 通过 (${kSmoke.model})` : `❌ 失败 (${kSmoke.reason})`}`);
+    logInfo(`  - Pikafish 冒烟测试: ${pSmoke.ok ? `✅ 通过 (${pSmoke.exe})` : `❌ 失败 (${pSmoke.reason})`}`);
+    logInfo(`  - Rapfi    冒烟测试: ${rSmoke.ok ? `✅ 通过 (${rSmoke.exe})` : `❌ 失败 (${rSmoke.reason})`}`);
+    if (!kSmoke.ok || !pSmoke.ok || !rSmoke.ok) {
+      process.exitCode = 1;
+    }
   }
 
-  if (doPikafish) {
-    results.pikafish = await checkPikafishUpdate({ checkOnly, force });
-  }
-
-  if (doRapfi) {
-    results.rapfi = await checkRapfiUpdate({ checkOnly, force });
+  let bootVerify = null;
+  if (!checkOnly && !noBootVerify) {
+    bootVerify = await verifyProjectBoot();
+    if (!bootVerify.ok) {
+      process.exitCode = 1;
+    }
   }
 
   const afterStatus = inspectEngineReadiness();
 
   console.log('\n════════════════════════════════════════════');
-  console.log('            📊 引擎状态与更新汇总');
+  console.log('            📊 引擎结果与项目验证汇总');
   console.log('════════════════════════════════════════════');
-  console.log(`KataGo   (围棋)  : ${afterStatus.katago.ready ? '✅ 就绪' : '❌ 未就绪'}${results.katago?.updated ? ` (已部署 ${results.katago.version})` : ''}`);
-  console.log(`Pikafish (象棋)  : ${afterStatus.pikafish.ready ? '✅ 就绪' : '❌ 未就绪'}${results.pikafish?.updated ? ` (已部署 ${results.pikafish.version})` : ''}`);
-  console.log(`Rapfi    (五子棋): ${afterStatus.rapfi.ready ? '✅ 就绪' : '❌ 未就绪'}${results.rapfi?.updated ? ` (已部署 ${results.rapfi.version})` : ''}`);
+  const formatAction = (res, modelsRes) => {
+    if (res?.updated) return res.installed ? `⬇ 已全新安装 ${res.version}` : `⬆ 已更新至 ${res.version}`;
+    if (modelsRes?.updated) return `⬇ 已下载权重 (${modelsRes.downloaded.join(', ')})`;
+    if (res?.pending) return `⏳ 可更新 (${res.target})`;
+    if (res?.error) return `❌ 失败 (${res.error})`;
+    return '✓ 已是最新';
+  };
+  console.log(`KataGo   (围棋)  : ${afterStatus.katago.ready ? '✅ 就绪' : '❌ 未就绪'} | ${verifyOnly ? '冒烟已测' : formatAction(results.katago, results.katagoModels)}`);
+  console.log(`Pikafish (象棋)  : ${afterStatus.pikafish.ready ? '✅ 就绪' : '❌ 未就绪'} | ${verifyOnly ? '冒烟已测' : formatAction(results.pikafish)}`);
+  console.log(`Rapfi    (五子棋): ${afterStatus.rapfi.ready ? '✅ 就绪' : '❌ 未就绪'} | ${verifyOnly ? '冒烟已测' : formatAction(results.rapfi)}`);
+  if (allDeletedOldFiles.length > 0) {
+    console.log(`旧文件清理       : 🗑 测试通过后已自动删除 ${allDeletedOldFiles.length} 个旧文件 (${allDeletedOldFiles.join(', ')})`);
+  }
+  if (bootVerify) {
+    console.log(`项目启停验证     : ${bootVerify.ok ? '✅ 项目启动正常、三引擎全绿，已自动关闭测试服务' : `❌ 未通过 (${bootVerify.error || '部分引擎异常'})`}`);
+  }
   console.log('\n日志文件: ' + UPDATE_LOG);
-  console.log('下次启动使用: start.bat');
+  console.log('正式启动项目请运行: start.bat');
   console.log('════════════════════════════════════════════\n');
 }
 

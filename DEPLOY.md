@@ -122,13 +122,15 @@ pm2 reload deploy/ecosystem.config.js --env production
 ```
 
 ### 5. 新电脑快速拉起与一键下载本地 AI 引擎（Windows）
-从 Git 拉取仓库后（仓库默认不包含大型 `.exe`/权重文件），直接运行根目录 `update-engines.bat` 即可一键完成依赖安装、显卡识别、三大引擎与权重下载平铺部署及 KataGo 调优：
+从 Git 拉取仓库后（仓库默认不包含大型 `.exe`/权重文件），直接运行根目录 `update-engines.bat` 即可一键完成依赖安装、显卡识别、三大引擎与权重下载平铺部署、真实进程测试（更新时测试无误后自动删除旧文件，失败自动回滚）以及自动临时启动项目校验三引擎正常后关闭汇报：
 ```powershell
-# 一键安装依赖 + 下载/更新全部缺失引擎与权重（推荐新机首次执行）
+# 一键安装依赖 + 下载/更新全部缺失引擎与权重 + 启动项目验证后关闭（推荐新机首次执行）
 .\update-engines.bat
 
 # 常用可选参数：
-.\update-engines.bat --check         # 只读检查本地引擎就绪状态与远端最新版本
-.\update-engines.bat --no-tune       # 跳过耗时的 KataGo OpenCL 调优
-.\update-engines.bat --strong-model  # 额外下载 KataGo 最强棋力大模型 (~200MB)
+.\update-engines.bat --check           # 只读检查本地引擎就绪状态与远端最新版本
+.\update-engines.bat --verify-only     # 不下载，仅执行三引擎冒烟测试并临时启停项目校验
+.\update-engines.bat --no-boot-verify  # 跳过末尾自动启停项目校验
+.\update-engines.bat --no-tune         # 跳过耗时的 KataGo OpenCL 调优
+.\update-engines.bat --strong-model    # 额外下载 KataGo 最强棋力大模型 (~200MB)
 ```

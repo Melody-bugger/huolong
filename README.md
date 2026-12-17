@@ -124,7 +124,7 @@
 - **VIP 机器人对战**：`vip=1` 用户可在三款棋类房内自由添加/移除 AI 机器人进行人机切磋。
 - **VIP 局内 AI 提示**：`vip=1` 用户轮到自己行棋时可点击「AI 提示」，调用对应引擎计算推荐着法并在棋盘高亮标注。
 - **管理员引擎面板**：三款棋类大厅顶部内置引擎强度预设（思考时间、搜索深度/节点数、模型切换等）与状态查看面板，仅 `superadmin` / `admin` 可见与修改，配置变更时自动优雅重启旧引擎进程池防孤儿进程；KataGo 支持自动识别目录内下载的官方模型并按体积与棋力排序切换。
-- **新设备一键引擎安装与更新（`update-engines.bat`）**：新电脑 `git clone` 后直接运行 `update-engines.bat`，可自动补齐 `node_modules`、检测显卡、从官方仓库一键下载并平铺部署 KataGo（含轻量官方权重与 OpenCL 调优）、Pikafish（含 NNUE 权重）及 Rapfi（含五子棋权重）至 `app/engines/` 对应目录，同时支持 `--check`、`--strong-model`、`--no-tune` 等参数。
+- **新设备一键引擎安装与更新（`update-engines.bat`）**：新电脑 `git clone` 后直接运行 `update-engines.bat`，可自动补齐 `node_modules`、检测显卡、从官方仓库一键下载并平铺部署 KataGo（含轻量官方权重与 OpenCL 调优）、Pikafish（含 NNUE 权重）及 Rapfi（含五子棋权重）至 `app/engines/` 对应目录；更新时先对新引擎与权重做真实进程冒烟测试，通过后自动删除旧文件（失败自动回滚），并在末尾自动临时启动项目校验全部引擎正常后关闭并汇报结果，同时支持 `--check`、`--verify-only`、`--no-boot-verify`、`--strong-model`、`--no-tune` 等参数。
 
 ---
 

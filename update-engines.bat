@@ -37,7 +37,7 @@ if not exist "app\scripts\smart-engine-update.js" (
     exit /b 1
 )
 
-echo [INFO] Checking / installing / updating AI engines...
+echo [INFO] Checking / installing / updating AI engines (auto-verify ^& cleanup)...
 echo.
 
 node app\scripts\smart-engine-update.js %*
