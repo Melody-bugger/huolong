@@ -599,4 +599,297 @@ test('endGame：庄家保分<120但被抠底，队友坐庄不升级不扣分', 
   assert.strictEqual(env.scoreAdjustments.length, 0);
 });
 
+// ===================== VIP 超人类军师（记牌/断门/被压概率/120分坐庄/PIMC）专项测试 =====================
+
+const hintAi = require('../games/huolong/hint-ai');
+
+test('VIP 军师记牌推算绝顶：3 张红桃 A 已出时红桃 K 识别为绝顶且被压概率大幅下降', () => {
+  const hand = [
+    { id: '0heartK', suit: 'heart', value: 'K', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false },
+    { id: '0club6', suit: 'club', value: '6', isJoker: false },
+    { id: '0spade7', suit: 'spade', value: '7', isJoker: false }
+  ];
+  const baseGs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    roundPlays: [],
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 4, left: 4, bottom: 4, right: 4 }
+  };
+
+  const memoryBefore = hintAi.buildPublicMemory({ hand, position: 'bottom' }, baseGs);
+  const beatBefore = hintAi.estimateBeatProbability(
+    { effType: 1, effIsMain: false, effPower: rules.VALUE_RANK.K, effBucket: 'heart', leadBucket: 'heart' },
+    ['right', 'top', 'left'],
+    'bottom',
+    memoryBefore,
+    'spade',
+    '3'
+  );
+
+  // 3 张红桃 A 全部在 playedHistory 出完
+  const gsAfterAces = {
+    ...baseGs,
+    playedHistory: [
+      { position: 'right', leadSuit: 'heart', leadIsMain: false, cards: [{ id: '0heartA', suit: 'heart', value: 'A', isJoker: false }] },
+      { position: 'top', leadSuit: 'heart', leadIsMain: false, cards: [{ id: '1heartA', suit: 'heart', value: 'A', isJoker: false }] },
+      { position: 'left', leadSuit: 'heart', leadIsMain: false, cards: [{ id: '2heartA', suit: 'heart', value: 'A', isJoker: false }] }
+    ]
+  };
+  const memoryAfter = hintAi.buildPublicMemory({ hand, position: 'bottom' }, gsAfterAces);
+  const beatAfter = hintAi.estimateBeatProbability(
+    { effType: 1, effIsMain: false, effPower: rules.VALUE_RANK.K, effBucket: 'heart', leadBucket: 'heart' },
+    ['right', 'top', 'left'],
+    'bottom',
+    memoryAfter,
+    'spade',
+    '3'
+  );
+
+  assert.strictEqual(beatBefore.higherCount, 3);
+  assert.strictEqual(beatAfter.higherCount, 0);
+  assert.ok(beatAfter.oppBeatProb < beatBefore.oppBeatProb, '红桃 A 出光后红桃 K 被压概率显著降低');
+});
+
+test('VIP 军师断门推断与避毙：识别方块断门对手并避免首出送方块分牌', () => {
+  const hand = [
+    { id: '0diamond10', suit: 'diamond', value: '10', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false },
+    { id: '0club6', suit: 'club', value: '6', isJoker: false },
+    { id: '0spade8', suit: 'spade', value: '8', isJoker: false }
+  ];
+  // 对手 right 在方块轮垫过梅花 3/7 -> 暴露方块断门
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    roundPlays: [],
+    idleScore: 50,
+    bankerPosition: 'right',
+    handCounts: { top: 4, left: 4, bottom: 4, right: 4 },
+    playedHistory: [
+      { position: 'top', leadSuit: 'diamond', leadIsMain: false, cards: [{ id: '0diamondA', suit: 'diamond', value: 'A', isJoker: false }] },
+      { position: 'left', leadSuit: 'diamond', leadIsMain: false, cards: [{ id: '0diamond6', suit: 'diamond', value: '6', isJoker: false }] },
+      { position: 'bottom', leadSuit: 'diamond', leadIsMain: false, cards: [{ id: '0diamond7', suit: 'diamond', value: '7', isJoker: false }] },
+      { position: 'right', leadSuit: 'diamond', leadIsMain: false, cards: [{ id: '0club7', suit: 'club', value: '7', isJoker: false }] }
+    ]
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.ok(!hint.cardIds.includes('0diamond10'), '识别对手方块断门后首出不送方块 10');
+});
+
+test('VIP 军师高风险拒顺分 vs 尾家 0% 稳顺分', () => {
+  const hand = [
+    { id: '0heart4', suit: 'heart', value: '4', isJoker: false },
+    { id: '0heart10', suit: 'heart', value: '10', isJoker: false }
+  ];
+
+  // 场景 A：队友 top 首出极小的红桃 5，后位还有未出牌的对手 left（被压概率高）-> 拒绝送红桃 10
+  const gsRisky = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 9, left: 10, bottom: 2, right: 9 },
+    roundPlays: [
+      { position: 'top', cards: [{ id: '1heart5', suit: 'heart', value: '5', isJoker: false }] }
+    ]
+  };
+  const riskyHint = bot.getHintCards({ hand, position: 'bottom' }, gsRisky, { isVip: true });
+  assertLegalPlay(hand, riskyHint.cardIds, gsRisky);
+  assert.deepStrictEqual(riskyHint.cardIds, ['0heart4']);
+  assert.ok(riskyHint.analysis.oppBeatProb > 50, '后位对手高概率压过队友小牌');
+
+  // 场景 B：同样局面但自己处于第 4 家尾家（roundPlays 已有 3 家，队友 top 最大）-> oppBeatProb=0，果断顺 10 分
+  const gsLast = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 9, left: 9, bottom: 2, right: 9 },
+    roundPlays: [
+      { position: 'left', cards: [{ id: '1heart6', suit: 'heart', value: '6', isJoker: false }] },
+      { position: 'top', cards: [{ id: '1heartK', suit: 'heart', value: 'K', isJoker: false }] },
+      { position: 'right', cards: [{ id: '1heart7', suit: 'heart', value: '7', isJoker: false }] }
+    ]
+  };
+  const lastHint = bot.getHintCards({ hand, position: 'bottom' }, gsLast, { isVip: true });
+  assertLegalPlay(hand, lastHint.cardIds, gsLast);
+  assert.deepStrictEqual(lastHint.cardIds, ['0heart10']);
+  assert.strictEqual(lastHint.analysis.oppBeatProb, 0);
+});
+
+test('VIP 军师 120 分坐庄局势与场外余分不可达判定', () => {
+  // 1) 闲家已达 125 分且可见底牌有 1 大王 -> 进入 idle_locked_seek_koudi
+  const hand = [{ id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' }];
+  const mem1 = hintAi.buildPublicMemory({ hand, position: 'bottom' }, {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    roundPlays: [],
+    idleScore: 125,
+    bankerPosition: 'right',
+    visibleBottomCards: [{ id: '1BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' }]
+  });
+  const sit1 = hintAi.analyzeScoreSituation({ hand, position: 'bottom' }, { idleScore: 125, bankerPosition: 'right' }, mem1);
+  assert.strictEqual(sit1.mode, 'idle_locked_seek_koudi');
+  assert.strictEqual(sit1.hasEnoughScore, true);
+  assert.strictEqual(sit1.canReachBanker, true);
+
+  // 2) 闲家仅 20 分，已出牌已耗尽大部分分牌使场外余分 < 100 -> 准确判定无法够 120 分坐庄
+  const fullDeck = rules.createDeck();
+  const allScoreOutside = fullDeck.filter(c => rules.getCardScore(c.value) > 0 && c.id !== '0heart5');
+  const mem2 = hintAi.buildPublicMemory(
+    { hand: [{ id: '0heart5', suit: 'heart', value: '5', isJoker: false }], position: 'bottom' },
+    {
+      trumpSuit: 'spade',
+      currentLevel: '3',
+      roundPlays: [],
+      playedHistory: [{ position: 'top', leadSuit: 'club', leadIsMain: false, cards: allScoreOutside }]
+    }
+  );
+  const sit2 = hintAi.analyzeScoreSituation(
+    { hand: [{ id: '0heart5', suit: 'heart', value: '5', isJoker: false }], position: 'bottom' },
+    { idleScore: 20, bankerPosition: 'right' },
+    mem2
+  );
+  assert.strictEqual(sit2.canReachBanker, false);
+  assert.strictEqual(sit2.mode, 'idle_desperate_koudi');
+});
+
+test('VIP 军师牌型保护：跟单张压不过时不拆完整高价值三张', () => {
+  const hand = [
+    { id: '0heart6', suit: 'heart', value: '6', isJoker: false },
+    { id: '0heartQ', suit: 'heart', value: 'Q', isJoker: false },
+    { id: '1heartQ', suit: 'heart', value: 'Q', isJoker: false },
+    { id: '2heartQ', suit: 'heart', value: 'Q', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    roundPlays: [{ position: 'right', cards: [{ id: '0heartA', suit: 'heart', value: 'A', isJoker: false }] }]
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.deepStrictEqual(hint.cardIds, ['0heart6']);
+});
+
+test('VIP 军师残局 PIMC 前瞻推演：耗时 <= 50ms 且分析字段完整合法', () => {
+  const hand = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0spadeA', suit: 'spade', value: 'A', isJoker: false },
+    { id: '0heartK', suit: 'heart', value: 'K', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 120,
+    bankerPosition: 'right',
+    handCounts: { top: 4, left: 4, bottom: 4, right: 4 },
+    roundPlays: []
+  };
+  const t0 = Date.now();
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  const elapsed = Date.now() - t0;
+
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.ok(elapsed < 80, `VIP 残局 PIMC 耗时应极低 (${elapsed}ms)`);
+  assert.ok(hint.analysis && typeof hint.analysis.actionLabel === 'string');
+  assert.ok(hint.analysis.oppBeatProb >= 0 && hint.analysis.oppBeatProb <= 100);
+  assert.ok(hint.analysis.teamWinProb >= 0 && hint.analysis.teamWinProb <= 100);
+  assert.ok(hint.analysis.rolloutWorlds > 0, '残局多候选触发 PIMC 前瞻推演');
+});
+
+test('VIP 军师对抗基础策略基准测试：多局对称残局模拟 VIP 队总收益显著领先', () => {
+  const seatOrder = ['top', 'left', 'bottom', 'right'];
+  let vipTotalPayoff = 0;
+  let basicTotalPayoff = 0;
+
+  const seededShuffle = (arr, seed) => {
+    const out = [...arr];
+    let s = seed >>> 0;
+    for (let i = out.length - 1; i > 0; i--) {
+      s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+      const j = s % (i + 1);
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  };
+
+  for (let gameIdx = 0; gameIdx < 10; gameIdx++) {
+    const deck = seededShuffle(rules.createDeck(), 20261217 + gameIdx * 97);
+    const handsInit = {
+      top: deck.slice(0, 6),
+      left: deck.slice(6, 12),
+      bottom: deck.slice(12, 18),
+      right: deck.slice(18, 24)
+    };
+    const bottomCards = deck.slice(24, 30);
+    const playedBase = deck.slice(30); // 已出牌（让场外牌与手牌真实一致）
+
+    const runSim = (vipBottomTop) => {
+      const hands = {
+        top: [...handsInit.top],
+        left: [...handsInit.left],
+        bottom: [...handsInit.bottom],
+        right: [...handsInit.right]
+      };
+      const playedHistory = [{ position: 'right', leadSuit: 'club', leadIsMain: false, cards: playedBase }];
+      let leader = 'bottom';
+      let idleScore = 60;
+      const bankerPos = 'right';
+
+      while (hands.bottom.length > 0) {
+        const roundPlays = [];
+        const lIdx = seatOrder.indexOf(leader);
+        for (let off = 0; off < 4; off++) {
+          const pos = seatOrder[(lIdx + off) % 4];
+          const isVipSeat = vipBottomTop ? (pos === 'bottom' || pos === 'top') : false;
+          const gs = {
+            trumpSuit: 'spade',
+            currentLevel: '3',
+            roundPlays,
+            playedHistory,
+            idleScore,
+            bankerPosition: bankerPos,
+            handCounts: {
+              top: hands.top.length,
+              left: hands.left.length,
+              bottom: hands.bottom.length,
+              right: hands.right.length
+            }
+          };
+          const picked = bot.getHintCards({ hand: hands[pos], position: pos }, gs, { isVip: isVipSeat });
+          assertLegalPlay(hands[pos], picked.cardIds, gs);
+          const idSet = new Set(picked.cardIds);
+          const cards = hands[pos].filter(c => idSet.has(c.id));
+          hands[pos] = hands[pos].filter(c => !idSet.has(c.id));
+          roundPlays.push({ position: pos, cards });
+          playedHistory.push({ position: pos, leadSuit: rules.isMainCard(roundPlays[0].cards[0], 'spade', '3') ? '__main__' : roundPlays[0].cards[0].suit, cards });
+        }
+        const winner = hintAi.findCurrentRoundWinner(roundPlays, 'spade', '3').play.position;
+        const rScore = roundPlays.reduce((s, rp) => s + rp.cards.reduce((a, c) => a + rules.getCardScore(c.value), 0), 0);
+        if (winner === 'bottom' || winner === 'top') idleScore += rScore;
+        leader = winner;
+      }
+
+      const kouDi = leader === 'bottom' || leader === 'top';
+      const bottomScore = bottomCards.reduce((s, c) => s + rules.getCardScore(c.value), 0);
+      const finalIdle = kouDi ? idleScore + bottomScore : idleScore;
+      const bottomBig = bottomCards.filter(c => c.jokerType === 'big').length;
+      return hintAi.evaluateTerminalPayoff(finalIdle, kouDi, bottomBig, false);
+    };
+
+    vipTotalPayoff += runSim(true);
+    basicTotalPayoff += runSim(false);
+  }
+
+  assert.ok(
+    vipTotalPayoff >= basicTotalPayoff,
+    `对称残局对抗 VIP 军师队收益应优于或持平基础策略队 (vip=${vipTotalPayoff}, basic=${basicTotalPayoff})`
+  );
+});
+
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

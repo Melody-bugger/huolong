@@ -671,3 +671,32 @@
 - **运维配置与检查清单（`deploy/.env.example`、`DEPLOY.md`）**：补充 `ALLOWED_ORIGINS`、`WS_MAX_CONN_PER_IP`、`ANTICHEAT_AUTO_KICK`、`ANTICHEAT_KICK_SCORE`、`HUOLONG_MAX_PRIVATE_ROOMS`、`AI_HINT_COOLDOWN_MS` 生产环境变量说明，并在 `DEPLOY.md` 增补「公网上线前网络安全与反外挂检查清单」。
 - **手机端深测扩充（`app/scripts/test-mobile-ui.js`）**：在真实无头 Chrome `375×812` 视口下新增 4 套全站主题切换实测（`light`/`eye`/`yellow`/`dark`）与超级管理员后台全部 5 个标签页（含「🛡️ 安全审计」）实测，**32/32 全部零溢出通过**。
 - **全文档同步与最终验收**：同步更新 `README.md` 与 `CHANGELOG.md`；`npm run lint` **0 报错**、`npm run test:rules` **50/50 通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **201/201 通过（失败 0 项）**、`npm audit --omit=dev` **0 漏洞**。
+
+---
+
+## [阶段 52] 权限矩阵收紧：管理员仅保留 VIP 开通权限，其余管理权限收归超级管理员
+- **后端收紧（`app/shared/index.js`、`app/games/board-common.js`）**：
+  - `app/shared/index.js` 新增 `requireSuperAdminApi`，将 `/api/admin/stats`、`/api/admin/security`、`/api/admin/announcement`、`/api/admin/feedbacks` 以及 `GET /api/records/:id/replay` 的他人棋谱查看权限全部收归 `superadmin`；
+  - `POST /api/admin/user` 中 `admin` 仅保留开关 `user` / 平级 VIP 权限，禁止修改积分、调整角色（含升管理员）或封禁/解封任何账号（越权均返回 `403`）；
+  - `app/games/board-common.js` 的 `requireAdminGameSession` 改为 `userIsSuperAdmin` 校验，围棋 KataGo、象棋 Pikafish、五子棋 Rapfi 全部引擎配置接口仅超级管理员可访问与修改。
+- **前端同步（`app/public/js/site-utils.js`、`app/public/go/js/home.js`）**：
+  - 管理后台弹窗仅对超级管理员展示「📊 运营概览」「📢 全站公告」「玩家反馈」「🛡️ 安全审计」4 个标签页，普通管理员仅展示「用户管理」页签并仅可勾选/保存 VIP 开关；
+  - 象棋、五子棋、围棋大厅顶部引擎配置面板改为 `getSuperAdminEnabledFromSession()` 控制展示与提交，并移除围棋大厅重复的 `DOMContentLoaded` 403 探测请求。
+- **回归测试与文档同步（`app/scripts/verify-all.js`、`AGENTS.md`、`README.md`、`DATABASE.md`、`DEPLOY.md`、`CHANGELOG.md`）**：
+  - 更新 `verify-all.js` 三级角色权限、封禁权限矩阵与他人棋谱复盘权限校验（扩充至 **204 项**）；
+  - 同步更新全套文档的三级权限层级说明。
+- **验证结果**：`npm run lint` **0 报错**、`npm run test:rules` **50/50 通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **204/204 全部通过（失败 0 项）**、`npm audit --omit=dev` **0 漏洞**。
+
+
+---
+
+## [阶段 53] 攉龙 VIP 超人类智能军师引擎上线（公共记牌 + 超几何概率 + 约束前瞻推演）
+- **核心算法引擎（`app/games/huolong/hint-ai.js`）**：
+  - **第一层（公共记牌与断门推断）**：基于 162 张 3 副牌精确扣除手牌、全历史已出牌（`gs.playedHistory`）、本墩已出牌（`gs.roundPlays`）及合法可见底牌（绝不偷看隐藏手牌与未公开底牌），实时统计场外余分与各座位暴露的断门花色。
+  - **第二层（120 分坐庄局势与终局收益函数）**：划分 `banker_blowout_hunt` / `banker_locked` / `banker_defend_120` / `banker_protect_bottom` / `idle_chase_120` / `idle_locked_seek_koudi` / `idle_desperate_koudi` 七种局势，镜像 `settlement.js` 打通（`±100`）、大王翻倍升级与 120 分换庄门槛评估期望净收益。
+  - **第三层（超几何精确被压概率）**：严格结合「同牌力先出者胜」，计算后位未出牌对手同门压制概率与断门主牌毙牌概率；识别记牌绝顶牌、高风险拒顺分、尾家 0% 风险稳顺分、牌型保护不拆高价值三张。
+  - **第四/五层（约束蒙特卡洛前瞻推演 PIMC）**：在 `18ms` 硬时间预算与确定性种子下进行最多 18 个遵守断门约束的抽样世界多墩推演（残局直达末墩抠底结算），与解析打分动态融合输出最终建议与完整战报分析。
+- **服务端接入（`app/games/huolong/bot.js`、`index.js`）**：`gameState` 新增 `playedHistory` 记录每手公开出牌；`handleRequestHint` 严格隔离私密数据仅构造公开 `hintGs`，返回 `{ cardIds, strategy, analysis }`。
+- **前端 VIP 军师战报条（`app/public/huolong/game.html`、`js/game.js`）**：新增 `#vipHintBanner` 展示动作标签、策略理由、被压概率彩色胶囊、本墩分值、推演局数与坐庄局势，适配 4 套主题与 375px 手机端且自动清理过期建议。
+- **单测、联机回归与文档（`app/scripts/test-huolong-rules.js`、`verify-all.js`、`README.md`、`CHANGELOG.md`）**：新增 7 项 VIP 超人类军师专项单测与多局对称对抗基准验证，并在 `verify-all.js` 校验 `playHint` 战报字段与普通用户 `analysis === null` 隔离。
+- **验证结果**：`npm run lint` **0 报错**、`npm run test:rules` **57/57 通过**（攉龙 29 + 棋类 14 + SQLite 7 + 安全 7）、`npm run test:mobile` **32/32 通过**、`npm run verify` **204/204 全部通过（失败 0 项）**、`npm audit --omit=dev` **0 漏洞**。

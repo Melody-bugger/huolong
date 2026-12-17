@@ -41,6 +41,7 @@ let turnCountdownTimer = null;
 let turnCountdownBaseText = '';
 let playHintCooldownUntil = 0;
 let playHintCooldownTimer = null;
+let vipHintBannerTimer = null;
 let gameEndRevealTimer = null;
 let hasShownDeclareFx = false;
 
@@ -462,6 +463,7 @@ function onMessage(msg) {
       break;
 
     case 'nextTurn':
+      hideVipHintBanner();
       setCurrentTurn(msg.currentTurn);
       break;
 
@@ -1440,10 +1442,57 @@ function requestPlayHint() {
   socket.send('requestHint', {});
 }
 
+function hideVipHintBanner() {
+  if (vipHintBannerTimer) {
+    clearTimeout(vipHintBannerTimer);
+    vipHintBannerTimer = null;
+  }
+  const el = document.getElementById('vipHintBanner');
+  if (el) {
+    el.style.display = 'none';
+    el.innerHTML = '';
+  }
+}
+
+function showVipHintBanner(analysis) {
+  const el = document.getElementById('vipHintBanner');
+  if (!el || !analysis) {
+    hideVipHintBanner();
+    return;
+  }
+  if (vipHintBannerTimer) {
+    clearTimeout(vipHintBannerTimer);
+    vipHintBannerTimer = null;
+  }
+  const beatProb = Number.isFinite(Number(analysis.oppBeatProb)) ? Number(analysis.oppBeatProb) : 0;
+  const probCls = beatProb <= 25 ? 'is-low' : (beatProb <= 55 ? 'is-mid' : 'is-high');
+  const trickScore = Number(analysis.trickScore) || 0;
+  const worlds = Number(analysis.rolloutWorlds) || 0;
+  const masterTag = analysis.isMasterCard ? '<span class="vip-hint-pill is-low">绝顶必赢</span>' : '';
+  const worldsTag = worlds > 0 ? `<span class="vip-hint-pill">推演 ${worlds} 局</span>` : '';
+  const scoreTag = trickScore > 0 ? `<span class="vip-hint-pill">本墩 ${trickScore} 分</span>` : '';
+  const sitText = analysis.situationText ? `<div class="vip-hint-sit">局势：${escapeHtml(analysis.situationText)}</div>` : '';
+
+  el.innerHTML = `
+    <span class="vip-hint-tag">🧠 ${escapeHtml(analysis.actionLabel || 'VIP 军师')}</span>
+    <span class="vip-hint-pill ${probCls}">被压概率 ${beatProb}%</span>
+    ${masterTag}${scoreTag}${worldsTag}
+    <span class="vip-hint-reason">${escapeHtml(analysis.reason || '')}</span>
+    <button type="button" class="vip-hint-close" aria-label="关闭建议" onclick="hideVipHintBanner()">×</button>
+    ${sitText}
+  `;
+  el.style.display = 'flex';
+  vipHintBannerTimer = setTimeout(() => {
+    vipHintBannerTimer = null;
+    hideVipHintBanner();
+  }, 7000);
+}
+
 function handlePlayHint(msg) {
   if (gameState.phase !== 'playing' || gameState.currentTurn !== gameState.myIndex) return;
   const cardIds = Array.isArray(msg && msg.cardIds) ? msg.cardIds : [];
   if (cardIds.length === 0) {
+    hideVipHintBanner();
     showNotification('暂无可推荐的合法出牌', 'info', 2000);
     return;
   }
@@ -1468,7 +1517,13 @@ function handlePlayHint(msg) {
   updatePlayButton();
   const isVipHint = (msg && (msg.strategy === 'vip' || msg.strategy === 'smart' || msg.strategy === 'ai'))
     || (typeof getCardCounterEnabledFromSession === 'function' && getCardCounterEnabledFromSession());
-  showNotification(isVipHint ? 'VIP 智能出牌建议' : '已选中推荐合法出牌', 'success', 2000);
+  if (isVipHint && msg && msg.analysis) {
+    showVipHintBanner(msg.analysis);
+    showNotification(`VIP 军师：${msg.analysis.actionLabel || '智能出牌建议'}`, 'success', 1800);
+  } else {
+    hideVipHintBanner();
+    showNotification(isVipHint ? 'VIP 智能出牌建议' : '已选中推荐合法出牌', 'success', 2000);
+  }
 }
 
 // ===================== 出牌 =====================
@@ -1483,6 +1538,7 @@ function playSelectedCards() {
     return;
   }
 
+  hideVipHintBanner();
   socket.send('playCards', { cardIds: Array.from(gameState.selectedCardIds) });
   gameState.selectedCardIds = new Set();
   updatePlayButton();
@@ -1584,6 +1640,7 @@ function setCurrentTurn(turnIdx) {
 }
 
 function handleRoundEnd(msg) {
+  hideVipHintBanner();
   const { winner, winnerName, roundScore, idleScore, plays, winnerIsBankerTeam, playerRoundScores, playerScoreCards } = msg;
   gameState.idleScore = idleScore;
   setScore(idleScore);
@@ -1613,6 +1670,7 @@ function handleRoundEnd(msg) {
 }
 
 function handleNewRound(msg) {
+  hideVipHintBanner();
   clearPlayedCards();
   gameState.roundLeadCount = null;
   setCurrentTurn(msg.currentTurn);
@@ -1626,6 +1684,7 @@ function handleNewRound(msg) {
 // ===================== 游戏结束 =====================
 
 function handleGameEnd(msg) {
+  hideVipHintBanner();
   clearPlayTurnCountdown();
   resetHandDragState();
   gameState.selectedCardIds = new Set();

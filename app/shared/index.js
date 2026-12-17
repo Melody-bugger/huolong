@@ -1097,7 +1097,7 @@ function registerSiteRoutes(app, auth, hooks = {}) {
       if (typeof p === 'string') return p === sess.username;
       return !!(p && !p.isBot && p.name === sess.username);
     });
-    if (!isParticipant && !users.userIsAdmin(sess.username)) {
+    if (!isParticipant && !users.userIsSuperAdmin(sess.username)) {
       return res.status(403).json({ ok: false, message: '无权查看该局棋谱' });
     }
     if (!match.replay || !Array.isArray(match.replay.moves) || match.replay.moves.length === 0) {
@@ -1106,7 +1106,7 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     res.json({ ok: true, match });
   });
 
-  // ---- 管理员轻量后台接口（仅 superadmin / admin 可用） ----
+  // ---- 管理员轻量后台接口（admin 仅保留 VIP 管理；其余管理接口仅 superadmin 可用） ----
   function requireAdminApi(req, res) {
     const sess = auth.getSession(req);
     if (!sess) {
@@ -1120,8 +1120,21 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     return sess;
   }
 
+  function requireSuperAdminApi(req, res) {
+    const sess = auth.getSession(req);
+    if (!sess) {
+      res.status(401).json({ ok: false, message: '未登录' });
+      return null;
+    }
+    if (!users.userIsSuperAdmin(sess.username)) {
+      res.status(403).json({ ok: false, message: '仅超级管理员可访问' });
+      return null;
+    }
+    return sess;
+  }
+
   app.get('/api/admin/stats', (req, res) => {
-    if (!requireAdminApi(req, res)) return;
+    if (!requireSuperAdminApi(req, res)) return;
     const runtime = typeof hooks.getStats === 'function' ? (hooks.getStats() || {}) : {};
     const dbStats = users.getAdminDbStats(new Date().toISOString().slice(0, 10));
     const secSnap = typeof hooks.getSecuritySnapshot === 'function' ? hooks.getSecuritySnapshot() : null;
@@ -1142,13 +1155,13 @@ function registerSiteRoutes(app, auth, hooks = {}) {
   });
 
   app.get('/api/admin/security', (req, res) => {
-    if (!requireAdminApi(req, res)) return;
+    if (!requireSuperAdminApi(req, res)) return;
     const security = typeof hooks.getSecuritySnapshot === 'function' ? hooks.getSecuritySnapshot() : null;
     res.json({ ok: true, security });
   });
 
   app.post('/api/admin/announcement', (req, res) => {
-    const sess = requireAdminApi(req, res);
+    const sess = requireSuperAdminApi(req, res);
     if (!sess) return;
     const { enabled, text } = req.body || {};
     const cleanText = String(text || '').trim();
@@ -1211,11 +1224,14 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     const patch = {};
     if (typeof vip === 'boolean') patch.vip = vip;
     if (typeof banned === 'boolean' && banned !== !!found.user.banned) {
+      if (actorRole !== 'superadmin') {
+        return res.status(403).json({ ok: false, message: '仅超级管理员可封禁或解封账号' });
+      }
       if (uname === sess.username) {
         return res.status(400).json({ ok: false, message: '不能封禁当前登录账号' });
       }
-      if (actorRole !== 'superadmin' && targetRole !== 'user') {
-        return res.status(403).json({ ok: false, message: '管理员不能封禁或解封其他管理员或超级管理员' });
+      if (targetRole === 'superadmin') {
+        return res.status(403).json({ ok: false, message: '不能封禁超级管理员账号' });
       }
       patch.banned = banned;
     }
@@ -1236,18 +1252,11 @@ function registerSiteRoutes(app, auth, hooks = {}) {
         return res.status(400).json({ ok: false, message: '无效角色' });
       }
       if (rawRole !== targetRole) {
+        if (actorRole !== 'superadmin') {
+          return res.status(403).json({ ok: false, message: '仅超级管理员可调整账号角色' });
+        }
         if (uname === sess.username) {
           return res.status(400).json({ ok: false, message: '不能修改当前登录账号的角色' });
-        }
-        // 超级管理员拥有所有权限（可对其他账号任意设置 user/admin/superadmin）
-        if (actorRole !== 'superadmin') {
-          // 普通管理员：仅允许把普通账号(user)提升为管理员(admin)，禁止把管理员降为普通、禁止设置超管
-          if (targetRole !== 'user') {
-            return res.status(403).json({ ok: false, message: '管理员不能调整其他管理员或超级管理员的角色' });
-          }
-          if (rawRole !== 'admin') {
-            return res.status(403).json({ ok: false, message: '管理员仅可将普通账号设为管理员' });
-          }
         }
         patch.role = rawRole;
       }
@@ -1267,7 +1276,7 @@ function registerSiteRoutes(app, auth, hooks = {}) {
   });
 
   app.get('/api/admin/feedbacks', (req, res) => {
-    if (!requireAdminApi(req, res)) return;
+    if (!requireSuperAdminApi(req, res)) return;
     const limit = parseInt(req.query.limit, 10) || 30;
     res.json({ ok: true, feedbacks: users.getRecentFeedbacks(limit) });
   });

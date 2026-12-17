@@ -1,0 +1,1243 @@
+/**
+ * 攉龙 VIP 超人类智能出牌军师引擎
+ * 三层融合：公共记牌与断门推断 + 超几何概率解析 + 约束蒙特卡洛前瞻推演 (PIMC)
+ * 严禁读取其他玩家隐藏手牌或未公开底牌，仅基于当前玩家手牌与公开牌桌信息计算。
+ */
+const {
+  SUITS,
+  OPPOSITE_POSITION,
+  VALUE_RANK,
+  createDeck,
+  isMainCard,
+  getCardScore,
+  getCardPower,
+  getPlayType,
+  getPlayPower
+} = require('./rules');
+
+const SEAT_TURN_ORDER = ['top', 'left', 'bottom', 'right'];
+const MAX_ROLLOUT_CANDIDATES = 6;
+const WORLD_COUNT = 18;
+const MAX_THINK_MS = 18;
+const LOOKAHEAD_TRICKS = 3;
+
+function clamp(min, max, val) {
+  return Math.max(min, Math.min(max, val));
+}
+
+function getBucket(card, trumpSuit, currentLevel) {
+  return isMainCard(card, trumpSuit, currentLevel) ? '__main__' : card.suit;
+}
+
+function groupIdenticalCards(cards) {
+  const groups = new Map();
+  for (const c of cards) {
+    if (!c) continue;
+    const key = `${c.suit}|${c.value}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(c);
+  }
+  return Array.from(groups.values());
+}
+
+function listSameTypeCandidates(cards, count) {
+  if (count <= 0 || cards.length < count) return [];
+  if (count === 1) {
+    const seen = new Set();
+    const out = [];
+    for (const c of cards) {
+      const k = `${c.suit}|${c.value}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push([c]);
+    }
+    return out;
+  }
+  const out = [];
+  for (const grp of groupIdenticalCards(cards)) {
+    if (grp.length >= count) {
+      out.push(grp.slice(0, count));
+    }
+  }
+  return out;
+}
+
+function isPartnerPos(posA, posB) {
+  if (!posA || !posB) return false;
+  return OPPOSITE_POSITION[posA] === posB;
+}
+
+function isPartnerPlay(play, player) {
+  return !!(play && player && isPartnerPos(player.position, play.position));
+}
+
+function findCurrentRoundWinner(roundPlays, trumpSuit, currentLevel) {
+  if (!Array.isArray(roundPlays) || roundPlays.length === 0) return null;
+  const leadCards = roundPlays[0].cards;
+  const leadCard = leadCards[0];
+  let winnerPlay = roundPlays[0];
+  let winnerType = getPlayType(leadCards);
+  let winnerIsMain = isMainCard(leadCard, trumpSuit, currentLevel);
+  let winnerPower = getPlayPower(leadCards, trumpSuit, currentLevel);
+
+  for (let i = 1; i < roundPlays.length; i++) {
+    const play = roundPlays[i];
+    if (!play || !Array.isArray(play.cards) || play.cards.length === 0) continue;
+    const c = play.cards[0];
+    const cIsMain = isMainCard(c, trumpSuit, currentLevel);
+    const cType = getPlayType(play.cards);
+    const cPower = getPlayPower(play.cards, trumpSuit, currentLevel);
+    if (cType === 0) continue;
+
+    let canCompete = false;
+    if (cIsMain) canCompete = true;
+    else if (!winnerIsMain && c.suit === leadCard.suit) canCompete = true;
+    if (!canCompete) continue;
+
+    let wins = false;
+    if (cIsMain && !winnerIsMain) wins = true;
+    else if (cType > winnerType) wins = true;
+    else if (cType === winnerType && cPower > winnerPower) wins = true;
+
+    if (wins) {
+      winnerPlay = play;
+      winnerType = cType;
+      winnerIsMain = cIsMain;
+      winnerPower = cPower;
+    }
+  }
+
+  return {
+    play: winnerPlay,
+    type: winnerType,
+    isMain: winnerIsMain,
+    power: winnerPower
+  };
+}
+
+function canBeatWinner(cards, leadCard, winnerInfo, trumpSuit, currentLevel) {
+  if (!Array.isArray(cards) || cards.length === 0 || !winnerInfo) return false;
+  const cType = getPlayType(cards);
+  if (cType === 0) return false;
+
+  const cIsMain = isMainCard(cards[0], trumpSuit, currentLevel);
+  const cPower = getPlayPower(cards, trumpSuit, currentLevel);
+
+  if (cIsMain && !winnerInfo.isMain) return true;
+  const sameArena = (cIsMain && winnerInfo.isMain) ||
+    (!cIsMain && !winnerInfo.isMain && cards[0].suit === leadCard.suit);
+  if (!sameArena) return false;
+
+  if (cType > winnerInfo.type) return true;
+  if (cType === winnerInfo.type && cPower > winnerInfo.power) return true;
+  return false;
+}
+
+function getRemainingActors(myPos, roundPlays) {
+  const acted = new Set((roundPlays || []).map(rp => rp && rp.position).filter(Boolean));
+  if (myPos) acted.add(myPos);
+  const startIdx = SEAT_TURN_ORDER.indexOf(myPos);
+  const order = startIdx >= 0
+    ? [1, 2, 3].map(off => SEAT_TURN_ORDER[(startIdx + off) % 4])
+    : SEAT_TURN_ORDER.filter(p => !acted.has(p));
+  const remainingActors = order.filter(pos => !acted.has(pos));
+  const remainingOpps = remainingActors.filter(pos => !isPartnerPos(myPos, pos));
+  const remainingPartner = remainingActors.find(pos => isPartnerPos(myPos, pos)) || null;
+  return { remainingActors, remainingOpps, remainingPartner };
+}
+
+/**
+ * 第一层：构建公共记牌记忆与断门推断
+ */
+function buildPublicMemory(player, gs) {
+  const { trumpSuit, currentLevel } = gs;
+  const hand = Array.isArray(player.hand) ? player.hand : [];
+  const roundPlays = Array.isArray(gs.roundPlays) ? gs.roundPlays : [];
+  const playedHistory = Array.isArray(gs.playedHistory) ? gs.playedHistory : [];
+  const visibleBottom = Array.isArray(gs.visibleBottomCards) ? gs.visibleBottomCards : null;
+
+  const seenIds = new Set();
+  const myHandScore = hand.reduce((sum, c) => {
+    if (c && c.id) seenIds.add(c.id);
+    return sum + getCardScore(c && c.value);
+  }, 0);
+
+  let playedScore = 0;
+  for (const h of playedHistory) {
+    for (const c of (h && Array.isArray(h.cards) ? h.cards : [])) {
+      if (c && c.id && !seenIds.has(c.id)) {
+        seenIds.add(c.id);
+        playedScore += getCardScore(c.value);
+      }
+    }
+  }
+
+  let tableScore = 0;
+  for (const rp of roundPlays) {
+    for (const c of (rp && Array.isArray(rp.cards) ? rp.cards : [])) {
+      tableScore += getCardScore(c && c.value);
+      if (c && c.id) seenIds.add(c.id);
+    }
+  }
+
+  let visibleBottomScore = 0;
+  let bottomBigJokers = Number.isFinite(Number(gs.bottomBigJokers)) ? Number(gs.bottomBigJokers) : 0;
+  if (visibleBottom) {
+    bottomBigJokers = 0;
+    for (const c of visibleBottom) {
+      if (c && c.id) seenIds.add(c.id);
+      visibleBottomScore += getCardScore(c && c.value);
+      if (c && c.jokerType === 'big') bottomBigJokers++;
+    }
+  }
+
+  const fullDeck = createDeck();
+  const unknownCards = [];
+  const unknownByBucket = { __main__: [], spade: [], heart: [], diamond: [], club: [] };
+  let remainingOutsideScore = 0;
+
+  for (const card of fullDeck) {
+    if (seenIds.has(card.id)) continue;
+    unknownCards.push(card);
+    remainingOutsideScore += getCardScore(card.value);
+    const b = getBucket(card, trumpSuit, currentLevel);
+    if (!unknownByBucket[b]) unknownByBucket[b] = [];
+    unknownByBucket[b].push(card);
+  }
+
+  // 断门推断：合并历史每墩 + 当前轮已出牌
+  const knownVoids = { top: new Set(), left: new Set(), bottom: new Set(), right: new Set() };
+  const recordVoidFromTrick = (trickPlays) => {
+    if (!Array.isArray(trickPlays) || trickPlays.length === 0) return;
+    const lead = trickPlays[0];
+    if (!lead || !Array.isArray(lead.cards) || lead.cards.length === 0) return;
+    const leadBucket = getBucket(lead.cards[0], trumpSuit, currentLevel);
+    for (let i = 1; i < trickPlays.length; i++) {
+      const p = trickPlays[i];
+      if (!p || !p.position || !Array.isArray(p.cards) || !knownVoids[p.position]) continue;
+      if (p.cards.some(c => getBucket(c, trumpSuit, currentLevel) !== leadBucket)) {
+        knownVoids[p.position].add(leadBucket);
+      }
+    }
+  };
+
+  // 将 playedHistory 按每轮（首出位置变更或满4人）分段扫描
+  for (let i = 0; i < playedHistory.length; i++) {
+    const item = playedHistory[i];
+    if (!item || !item.position || !Array.isArray(item.cards) || item.cards.length === 0) continue;
+    if (item.leadSuit || item.leadIsMain !== undefined) {
+      const leadBucket = item.leadIsMain ? '__main__' : item.leadSuit;
+      if (leadBucket && item.cards.some(c => getBucket(c, trumpSuit, currentLevel) !== leadBucket)) {
+        if (knownVoids[item.position]) knownVoids[item.position].add(leadBucket);
+      }
+    } else if (i % 4 === 0) {
+      recordVoidFromTrick(playedHistory.slice(i, i + 4));
+    }
+  }
+  recordVoidFromTrick(roundPlays);
+
+  // 公开各座位剩余张数
+  const seatHandCounts = {};
+  const actedThisRound = new Set(roundPlays.map(rp => rp && rp.position).filter(Boolean));
+  for (const pos of SEAT_TURN_ORDER) {
+    if (gs.handCounts && Number.isFinite(Number(gs.handCounts[pos]))) {
+      seatHandCounts[pos] = Math.max(0, Number(gs.handCounts[pos]));
+    } else if (pos === player.position) {
+      seatHandCounts[pos] = hand.length;
+    } else {
+      seatHandCounts[pos] = Math.max(0, hand.length - (actedThisRound.has(pos) ? 1 : 0));
+    }
+  }
+
+  return {
+    unknownCards,
+    unknownByBucket,
+    knownVoids,
+    seatHandCounts,
+    hiddenBottomCount: visibleBottom ? 0 : 6,
+    playedScore,
+    myHandScore,
+    visibleBottomScore,
+    tableScore,
+    remainingOutsideScore,
+    remainingTotalScore: myHandScore + remainingOutsideScore,
+    bottomBigJokers
+  };
+}
+
+/**
+ * 第二层：120 分坐庄、保底、抠底与打通局势评估
+ */
+function analyzeScoreSituation(player, gs, memory) {
+  const idleScore = Number(gs.idleScore) || 0;
+  const bankerPos = gs.bankerPosition || null;
+  const amBankerTeam = !!(bankerPos && (player.position === bankerPos || isPartnerPos(player.position, bankerPos)));
+  const tricksLeft = Array.isArray(player.hand) ? player.hand.length : 0;
+  const maxPossibleIdleScore = idleScore + memory.tableScore + memory.remainingTotalScore;
+  const needForBanker = Math.max(0, 120 - idleScore);
+  const canReachBanker = idleScore >= 120 || maxPossibleIdleScore >= 120;
+  const hasEnoughScore = amBankerTeam ? (maxPossibleIdleScore < 120) : (idleScore >= 120);
+
+  let mode;
+  let situationText;
+  if (amBankerTeam) {
+    if (idleScore === 0 && tricksLeft <= 12) {
+      mode = 'banker_blowout_hunt';
+      situationText = '庄家冲零封打通，严防放分';
+    } else if (maxPossibleIdleScore < 120) {
+      mode = 'banker_locked';
+      situationText = '已锁定保庄，重心留主保底升级';
+    } else if (idleScore < 120) {
+      mode = 'banker_defend_120';
+      situationText = `死守 120 分红线（闲家差 ${needForBanker} 分）`;
+    } else {
+      mode = 'banker_protect_bottom';
+      situationText = '闲家已过 120 分，重心留大主守底防抠底';
+    }
+  } else {
+    if (idleScore >= 120) {
+      mode = 'idle_locked_seek_koudi';
+      situationText = memory.bottomBigJokers > 0
+        ? `已够 120 分坐庄！底有 ${memory.bottomBigJokers} 大王，留大主冲抠底`
+        : '已够 120 分坐庄，留大主冲末墩抠底升级';
+    } else if (canReachBanker) {
+      mode = 'idle_chase_120';
+      situationText = `距 120 分坐庄差 ${needForBanker} 分（场外余 ${memory.remainingOutsideScore + memory.tableScore} 分）`;
+    } else {
+      mode = 'idle_desperate_koudi';
+      situationText = '分已不够坐庄，全力留主抢末墩抠底阻庄升级';
+    }
+  }
+
+  return {
+    amBankerTeam,
+    idleScore,
+    needForBanker,
+    maxPossibleIdleScore,
+    canReachBanker,
+    hasEnoughScore,
+    tricksLeft,
+    mode,
+    situationText
+  };
+}
+
+/**
+ * 镜像 settlement.js 的终局积分价值函数（正值代表我方有利）
+ */
+function evaluateTerminalPayoff(finalIdleScore, kouDi, bottomBigJokers, amBankerTeam) {
+  let idleVal = 0;
+  if (finalIdleScore === 0) {
+    idleVal = -110;
+  } else if (finalIdleScore >= 300) {
+    idleVal = 110;
+  } else if (kouDi && bottomBigJokers === 3 && finalIdleScore >= 120) {
+    idleVal = 110;
+  } else if (!kouDi && bottomBigJokers === 3 && finalIdleScore < 120) {
+    idleVal = -110;
+  } else if (finalIdleScore >= 120 && kouDi) {
+    const lvl = bottomBigJokers > 0 ? bottomBigJokers * 3 : 1;
+    idleVal = 12 + lvl * 12;
+  } else if (finalIdleScore < 120 && !kouDi) {
+    const lvl = bottomBigJokers > 0 ? bottomBigJokers * 3 : 1;
+    idleVal = -(12 + lvl * 12);
+  } else if (finalIdleScore >= 120 && !kouDi) {
+    idleVal = 14;
+  } else {
+    idleVal = -14;
+  }
+  return amBankerTeam ? -idleVal : idleVal;
+}
+
+/**
+ * 计算超几何无放回抽样：从总池 poolSize 中抽 drawCount 张，至少抽中 1 张目标牌（共 targetCount 张）的概率
+ */
+function hypergeomAtLeastOne(poolSize, targetCount, drawCount) {
+  if (targetCount <= 0 || drawCount <= 0 || poolSize <= 0) return 0;
+  if (drawCount > poolSize) drawCount = poolSize;
+  if (targetCount > poolSize - drawCount) return 1;
+  let probNone = 1;
+  for (let i = 0; i < drawCount; i++) {
+    probNone *= (poolSize - targetCount - i) / (poolSize - i);
+    if (probNone <= 0) return 1;
+  }
+  return clamp(0, 1, 1 - probNone);
+}
+
+function hypergeomNone(poolSize, targetCount, drawCount) {
+  return 1 - hypergeomAtLeastOne(poolSize, targetCount, drawCount);
+}
+
+/**
+ * 第三层：超几何精确被压概率估计（严格遵守“同牌力先出者胜”）
+ */
+function estimateBeatProbability({ effType, effIsMain, effPower, effBucket, leadBucket }, remainingActors, myPos, memory, trumpSuit, currentLevel) {
+  const remainingOpps = remainingActors.filter(pos => !isPartnerPos(myPos, pos));
+  const remainingPartner = remainingActors.find(pos => isPartnerPos(myPos, pos)) || null;
+
+  const knownVoidHits = [];
+  if (!effIsMain && leadBucket) {
+    for (const pos of remainingOpps) {
+      if (memory.knownVoids[pos] && memory.knownVoids[pos].has(leadBucket)) {
+        knownVoidHits.push(pos);
+      }
+    }
+  }
+
+  if (remainingOpps.length === 0) {
+    return {
+      oppBeatProb: 0,
+      sameSuitBeatProb: 0,
+      ruffProb: 0,
+      partnerBeatProb: 0,
+      higherCount: 0,
+      isMasterCard: false,
+      knownVoidHits
+    };
+  }
+
+  const bucketCards = memory.unknownByBucket[effBucket] || [];
+  let higherUnits = 0;
+  if (effType === 1) {
+    higherUnits = bucketCards.filter(c => getCardPower(c, trumpSuit, currentLevel) > effPower).length;
+  } else if (effType >= 2) {
+    for (const grp of groupIdenticalCards(bucketCards)) {
+      if (grp.length >= effType && getCardPower(grp[0], trumpSuit, currentLevel) > effPower) {
+        higherUnits++;
+      }
+    }
+  }
+
+  const totalUnknown = Math.max(1, memory.unknownCards.length);
+  const totalUnvoidSeats = remainingActors.filter(pos => !(memory.knownVoids[pos] && memory.knownVoids[pos].has(effBucket)));
+  const totalOppDraw = remainingOpps
+    .filter(pos => !(memory.knownVoids[pos] && memory.knownVoids[pos].has(effBucket)))
+    .reduce((sum, pos) => sum + (memory.seatHandCounts[pos] || 0), 0);
+
+  let sameSuitBeatProb = 0;
+  if (higherUnits > 0 && totalOppDraw > 0 && totalUnvoidSeats.length > 0) {
+    if (effType === 1) {
+      // 扣除确定在断门座位的空间占比，近似在未断门座位 + 底牌池中抽取
+      const voidCardsEstimate = remainingActors
+        .filter(pos => memory.knownVoids[pos] && memory.knownVoids[pos].has(effBucket))
+        .reduce((s, pos) => s + (memory.seatHandCounts[pos] || 0), 0);
+      const effectivePool = Math.max(totalOppDraw, totalUnknown - voidCardsEstimate);
+      sameSuitBeatProb = hypergeomAtLeastOne(effectivePool, higherUnits, totalOppDraw);
+    } else {
+      // 对子/三张：需同一组内 >= effType 张落入同一未断门对手手牌
+      const avgOppShare = clamp(0, 0.9, totalOppDraw / totalUnknown);
+      const perGroupProb = Math.pow(avgOppShare, effType) * Math.max(1, remainingOpps.length * 0.72);
+      sameSuitBeatProb = clamp(0, 0.96, 1 - Math.pow(1 - clamp(0, 0.9, perGroupProb), higherUnits));
+    }
+  }
+
+  // 副牌被对手断门主牌毙牌的概率
+  let ruffProb = 0;
+  if (!effIsMain && leadBucket) {
+    const bucketRemainCount = (memory.unknownByBucket[leadBucket] || []).length;
+    const trumpCards = memory.unknownByBucket.__main__ || [];
+    const trumpCount = trumpCards.length;
+    const trumpComboGroups = effType >= 2
+      ? groupIdenticalCards(trumpCards).filter(g => g.length >= effType).length
+      : trumpCount;
+
+    let probNoRuff = 1;
+    for (const pos of remainingOpps) {
+      if (memory.knownVoids[pos] && memory.knownVoids[pos].has('__main__')) continue;
+      const drawN = memory.seatHandCounts[pos] || 0;
+      if (drawN <= 0 || trumpComboGroups <= 0) continue;
+
+      const isKnownVoid = !!(memory.knownVoids[pos] && memory.knownVoids[pos].has(leadBucket));
+      const pVoid = isKnownVoid ? 1 : hypergeomNone(totalUnknown, bucketRemainCount, drawN);
+      if (pVoid <= 0.02) continue;
+
+      const pHasTrumpType = effType === 1
+        ? hypergeomAtLeastOne(totalUnknown, trumpCount, drawN)
+        : clamp(0, 0.92, 1 - Math.pow(1 - Math.pow(clamp(0, 0.8, drawN / totalUnknown), effType), trumpComboGroups));
+
+      probNoRuff *= (1 - pVoid * pHasTrumpType);
+    }
+    ruffProb = clamp(0, 0.98, 1 - probNoRuff);
+  }
+
+  const oppBeatProb = clamp(0, 1, 1 - (1 - sameSuitBeatProb) * (1 - ruffProb));
+
+  let partnerBeatProb = 0;
+  if (remainingPartner && higherUnits > 0 && !(memory.knownVoids[remainingPartner] && memory.knownVoids[remainingPartner].has(effBucket))) {
+    const pDraw = memory.seatHandCounts[remainingPartner] || 0;
+    partnerBeatProb = effType === 1
+      ? hypergeomAtLeastOne(totalUnknown, higherUnits, pDraw)
+      : clamp(0, 0.9, 1 - Math.pow(1 - Math.pow(clamp(0, 0.8, pDraw / totalUnknown), effType), higherUnits));
+  }
+
+  const isMasterCard = effType >= 1 && higherUnits === 0 && (effIsMain || ruffProb < 0.08);
+
+  return {
+    oppBeatProb,
+    sameSuitBeatProb,
+    ruffProb,
+    partnerBeatProb,
+    higherCount: higherUnits,
+    isMasterCard,
+    knownVoidHits
+  };
+}
+
+/**
+ * 第四层：生成合法且具战术代表性的候选出牌列表
+ */
+function generateCandidates(player, gs, memory) {
+  const { trumpSuit, currentLevel } = gs;
+  const hand = player.hand || [];
+  const roundPlays = Array.isArray(gs.roundPlays) ? gs.roundPlays : [];
+
+  if (roundPlays.length === 0) {
+    const candidates = [];
+    const seenKeys = new Set();
+    const groups = groupIdenticalCards(hand);
+    for (const grp of groups) {
+      for (let len = 1; len <= Math.min(3, grp.length); len++) {
+        const cards = grp.slice(0, len);
+        const key = cards.map(c => c.id).sort().join(',');
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          candidates.push({ cards, kind: len > 1 ? 'lead_multi' : 'lead_single' });
+        }
+      }
+    }
+    return candidates;
+  }
+
+  const leadCards = roundPlays[0].cards;
+  const needCount = Math.min(leadCards.length, hand.length);
+  const leadCard = leadCards[0];
+  const leadIsMain = isMainCard(leadCard, trumpSuit, currentLevel);
+  const leadBucket = leadIsMain ? '__main__' : leadCard.suit;
+
+  const matchCards = hand.filter(c => getBucket(c, trumpSuit, currentLevel) === leadBucket);
+  const winnerInfo = findCurrentRoundWinner(roundPlays, trumpSuit, currentLevel);
+  const partnerWinning = isPartnerPlay(winnerInfo.play, player);
+
+  const candidates = [];
+  const seenKeys = new Set();
+  const pushCand = (cards, kind) => {
+    if (!cards || cards.length !== needCount) return;
+    const key = cards.map(c => c.id).sort().join(',');
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    candidates.push({ cards, kind });
+  };
+
+  if (matchCards.length >= needCount) {
+    // 1. 合法压牌候选（最小、中段、最大防反压）
+    const beating = listSameTypeCandidates(matchCards, needCount)
+      .filter(c => canBeatWinner(c, leadCard, winnerInfo, trumpSuit, currentLevel))
+      .sort((a, b) => getPlayPower(a, trumpSuit, currentLevel) - getPlayPower(b, trumpSuit, currentLevel));
+    if (beating.length > 0) {
+      pushCand(beating[0], 'beat_min');
+      if (beating.length > 2) pushCand(beating[Math.floor(beating.length / 2)], 'beat_mid');
+      if (beating.length > 1) pushCand(beating[beating.length - 1], 'beat_top');
+    }
+
+    // 2. 顺分组合（队友领先或想送分验证）
+    const feedSorted = [...matchCards].sort((a, b) => {
+      const sDiff = getCardScore(b.value) - getCardScore(a.value);
+      if (sDiff !== 0) return sDiff;
+      return getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel);
+    });
+    pushCand(feedSorted.slice(0, needCount), 'feed_score');
+
+    // 3. 稳健垫小非分牌（尽量不拆对子/三张）
+    const grpSizes = new Map();
+    for (const grp of groupIdenticalCards(matchCards)) {
+      for (const c of grp) grpSizes.set(c.id, grp.length);
+    }
+    const dumpClean = [...matchCards].sort((a, b) => {
+      const sDiff = getCardScore(a.value) - getCardScore(b.value);
+      if (sDiff !== 0) return sDiff;
+      const gDiff = (grpSizes.get(a.id) || 1) - (grpSizes.get(b.id) || 1);
+      if (gDiff !== 0) return gDiff;
+      return getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel);
+    });
+    pushCand(dumpClean.slice(0, needCount), 'dump_small');
+
+    // 4. 按原牌力顺序垫小（保留兼容）
+    const dumpPlain = [...matchCards].sort((a, b) => {
+      const sDiff = getCardScore(a.value) - getCardScore(b.value);
+      if (sDiff !== 0) return sDiff;
+      return getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel);
+    });
+    pushCand(dumpPlain.slice(0, needCount), 'dump_small');
+
+    // 若非单张且队友未领先时也尝试出大牌保驾（仅防对手低分领先情况）
+    if (partnerWinning && needCount === 1) {
+      const nonScoreSmall = matchCards
+        .filter(c => getCardScore(c.value) === 0)
+        .sort((a, b) => getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel));
+      if (nonScoreSmall.length > 0) pushCand([nonScoreSmall[0]], 'safe_nonscore');
+    }
+    return candidates;
+  }
+
+  // 同门不足：先出完 matchCards，其余从 otherCards 补充
+  const matchIdSet = new Set(matchCards.map(c => c.id));
+  const otherCards = hand.filter(c => !matchIdSet.has(c.id));
+  const needMore = needCount - matchCards.length;
+
+  // 完全缺门副牌：可出主牌成牌型毙牌
+  if (matchCards.length === 0 && !leadIsMain) {
+    const mainOthers = otherCards.filter(c => isMainCard(c, trumpSuit, currentLevel));
+    const trumpBeating = listSameTypeCandidates(mainOthers, needCount)
+      .filter(c => canBeatWinner(c, leadCard, winnerInfo, trumpSuit, currentLevel))
+      .sort((a, b) => getPlayPower(a, trumpSuit, currentLevel) - getPlayPower(b, trumpSuit, currentLevel));
+    if (trumpBeating.length > 0) {
+      pushCand(trumpBeating[0], 'ruff_min');
+      if (trumpBeating.length > 1) pushCand(trumpBeating[trumpBeating.length - 1], 'ruff_top');
+    }
+  }
+
+  // 垫分组合
+  const padFeed = [...otherCards].sort((a, b) => {
+    const aMain = isMainCard(a, trumpSuit, currentLevel);
+    const bMain = isMainCard(b, trumpSuit, currentLevel);
+    if (aMain !== bMain) return aMain ? 1 : -1;
+    const sDiff = getCardScore(b.value) - getCardScore(a.value);
+    if (sDiff !== 0) return sDiff;
+    return getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel);
+  });
+  pushCand([...matchCards, ...padFeed.slice(0, needMore)], 'pad_score');
+
+  // 垫非主非分小牌（且顺带考虑清短门）
+  const grpSizes = new Map();
+  for (const grp of groupIdenticalCards(otherCards)) {
+    for (const c of grp) grpSizes.set(c.id, grp.length);
+  }
+  const padDump = [...otherCards].sort((a, b) => {
+    const aMain = isMainCard(a, trumpSuit, currentLevel);
+    const bMain = isMainCard(b, trumpSuit, currentLevel);
+    if (aMain !== bMain) return aMain ? 1 : -1;
+    const sDiff = getCardScore(a.value) - getCardScore(b.value);
+    if (sDiff !== 0) return sDiff;
+    const gDiff = (grpSizes.get(a.id) || 1) - (grpSizes.get(b.id) || 1);
+    if (gDiff !== 0) return gDiff;
+    return getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel);
+  });
+  pushCand([...matchCards, ...padDump.slice(0, needMore)], 'pad_small');
+
+  return candidates;
+}
+
+/**
+ * 解析战术评估：结合记牌、断门、被压概率、牌型保护与 120 分/保底/抠底局势计算候选手牌效用
+ */
+function evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors) {
+  const { trumpSuit, currentLevel } = gs;
+  const hand = player.hand || [];
+  const roundPlays = Array.isArray(gs.roundPlays) ? gs.roundPlays : [];
+  const isLead = roundPlays.length === 0;
+  const cards = cand.cards;
+  const cardScore = cards.reduce((s, c) => s + getCardScore(c.value), 0);
+
+  // 统计手牌花色与牌型结构（用于造断门、保护三张/大对子）
+  const handGroups = groupIdenticalCards(hand);
+  const cardGrpLen = Math.max(...cards.map(c => {
+    const g = handGroups.find(grp => grp.some(x => x.id === c.id));
+    return g ? g.length : 1;
+  }));
+  const splitPenalty = (cards.length === 1 && cardGrpLen >= 3) ? 24 : ((cards.length === 1 && cardGrpLen === 2 && getCardPower(cards[0], trumpSuit, currentLevel) >= VALUE_RANK.J) ? 9 : 0);
+
+  const trumpCountInHand = hand.filter(c => isMainCard(c, trumpSuit, currentLevel)).length;
+  const suitCounts = { spade: 0, heart: 0, diamond: 0, club: 0 };
+  for (const c of hand) {
+    if (!isMainCard(c, trumpSuit, currentLevel) && suitCounts[c.suit] !== undefined) {
+      suitCounts[c.suit]++;
+    }
+  }
+
+  let effWinnerIsTeam;
+  let effType;
+  let effIsMain;
+  let effPower;
+  let effBucket;
+  let leadBucket;
+  let actionLabel;
+  let reason;
+
+  if (isLead) {
+    effWinnerIsTeam = true;
+    effType = getPlayType(cards);
+    effIsMain = isMainCard(cards[0], trumpSuit, currentLevel);
+    effPower = getPlayPower(cards, trumpSuit, currentLevel);
+    effBucket = effIsMain ? '__main__' : cards[0].suit;
+    leadBucket = effBucket;
+  } else {
+    const leadCard = roundPlays[0].cards[0];
+    const leadIsMain = isMainCard(leadCard, trumpSuit, currentLevel);
+    leadBucket = leadIsMain ? '__main__' : leadCard.suit;
+    const prevWinner = findCurrentRoundWinner(roundPlays, trumpSuit, currentLevel);
+    const prevTeamWinning = isPartnerPlay(prevWinner.play, player);
+    const iBeat = canBeatWinner(cards, leadCard, prevWinner, trumpSuit, currentLevel);
+
+    if (iBeat) {
+      effWinnerIsTeam = true;
+      effType = getPlayType(cards);
+      effIsMain = isMainCard(cards[0], trumpSuit, currentLevel);
+      effPower = getPlayPower(cards, trumpSuit, currentLevel);
+      effBucket = effIsMain ? '__main__' : cards[0].suit;
+    } else {
+      effWinnerIsTeam = prevTeamWinning;
+      effType = prevWinner.type;
+      effIsMain = prevWinner.isMain;
+      effPower = prevWinner.power;
+      effBucket = effIsMain ? '__main__' : leadCard.suit;
+    }
+  }
+
+  const beatInfo = estimateBeatProbability(
+    { effType, effIsMain, effPower, effBucket, leadBucket },
+    remainingActors,
+    player.position,
+    memory,
+    trumpSuit,
+    currentLevel
+  );
+
+  // 若目前对手领先且我未压过，但我方被压视角看是 0 赢率（或由后位队友补救）
+  const myTeamLeadsNow = effWinnerIsTeam;
+  const teamWinProb = myTeamLeadsNow
+    ? clamp(0, 1, 1 - beatInfo.oppBeatProb)
+    : clamp(0, 1, beatInfo.partnerBeatProb * (1 - beatInfo.oppBeatProb * 0.5));
+
+  const totalTrickScore = memory.tableScore + cardScore;
+  const isEndgame = hand.length <= 6;
+  const needKouDiProtect = situation.mode === 'idle_locked_seek_koudi' ||
+    situation.mode === 'idle_desperate_koudi' ||
+    situation.mode === 'banker_protect_bottom' ||
+    situation.mode === 'banker_locked';
+
+  // 分值战略权重：庄家/闲家在 120 分临界线或抢分阶段更看重分牌，已锁定后降权分牌、提高留主保底权重
+  const scoreStakes = situation.mode === 'idle_chase_120' || situation.mode === 'banker_defend_120'
+    ? 1.55
+    : (situation.mode === 'banker_blowout_hunt' ? 1.45 : (needKouDiProtect ? 0.65 : 1.0));
+
+  // 主牌/大牌消耗成本
+  const cardSpendCost = cards.reduce((cost, c) => {
+    const p = getCardPower(c, trumpSuit, currentLevel);
+    if (p >= 10000) return cost + (needKouDiProtect ? 42 : 28); // 大王
+    if (p >= 9000) return cost + (needKouDiProtect ? 32 : 22);  // 小王
+    if (p >= 8000) return cost + (needKouDiProtect ? 24 : 16);  // 主级牌
+    if (p >= 7000) return cost + (needKouDiProtect ? 17 : 12);  // 副级牌
+    if (p >= 5500) return cost + (needKouDiProtect ? 12 : 8);   // 常主 2
+    if (p >= 5000) return cost + (needKouDiProtect ? 7 : 4.5);  // 主花色
+    if (c.value === 'A') return cost + 7.5;
+    if (c.value === 'K') return cost + 4.5;
+    if (c.value === 'Q') return cost + 2.5;
+    return cost + 0.4;
+  }, 0);
+
+  let utility = 0;
+  let expectedScoreGain = 0;
+
+  if (isLead) {
+    // 期望得分/控场：低被压率高价值牌领出
+    const winProb = 1 - beatInfo.oppBeatProb;
+    const expectedKeep = winProb * (cardScore * scoreStakes + 8) - (1 - winProb) * (cardScore * 1.6 * scoreStakes);
+    expectedScoreGain = expectedKeep;
+    utility += expectedKeep - splitPenalty;
+
+    if (cards.length >= 2 && !effIsMain) {
+      // 副牌大对子/大三张抢节奏（尤其绝顶/低被压率时强力推荐）
+      const leadRank = VALUE_RANK[cards[0].value] || 0;
+      if (leadRank >= VALUE_RANK.Q) utility += 16 + cards.length * 4 + (beatInfo.isMasterCard ? 12 : 0);
+      else if (cardScore === 0) utility += 7 + cards.length * 2;
+    } else if (cards.length === 1 && !effIsMain) {
+      if (beatInfo.isMasterCard) {
+        utility += 18 + (cardScore > 0 ? 4 : 6);
+      } else if (cards[0].value === 'A') {
+        utility += 15 * (1 - beatInfo.oppBeatProb);
+      } else if (cardScore === 0) {
+        // 清理短门小副牌造断门
+        const suitLen = suitCounts[cards[0].suit] || 0;
+        if (trumpCountInHand >= 8 && suitLen <= 2) utility += 6;
+        else utility += 3;
+      } else {
+        // 裸出副牌分牌（如 5/10/K）风险极大
+        utility -= 10 + beatInfo.oppBeatProb * 18;
+      }
+    } else {
+      // 主动领出主牌：长主清主 or 绝顶控场加分；其余避免白白浪费级牌/王
+      if (trumpCountInHand >= 10 && beatInfo.isMasterCard && !needKouDiProtect) utility += 11;
+      else utility -= cardSpendCost * 0.65;
+    }
+
+    // 避开已知断门的对手花色（除非自己本手已经绝对压制或主牌清主）
+    if (beatInfo.knownVoidHits.length > 0 && !effIsMain) {
+      utility -= 14 + cardScore * 1.4;
+    }
+    utility -= cardSpendCost * 0.25;
+
+    if (beatInfo.isMasterCard) {
+      actionLabel = '记牌绝顶抢攻';
+      reason = cards.length > 1 ? '场外已无更大同牌型，大牌型稳抢先手' : '记牌确认场外无更大单牌，稳拿本轮控场';
+    } else if (cards.length >= 2 && !effIsMain && (VALUE_RANK[cards[0].value] || 0) >= VALUE_RANK.Q) {
+      actionLabel = '大牌型控节奏';
+      reason = `副牌大${cards.length === 3 ? '三张' : '对子'}先手施压，对手压制概率约 ${Math.round(beatInfo.oppBeatProb * 100)}%`;
+    } else {
+      actionLabel = '稳健试探领出';
+      reason = beatInfo.knownVoidHits.length > 0
+        ? '避开对手已知断门，安全消耗小牌'
+        : '保留大主与牌型，出安全小牌探路';
+    }
+  } else {
+    // 跟牌场景
+    const prevWinner = findCurrentRoundWinner(roundPlays, trumpSuit, currentLevel);
+    const prevTeamWinning = isPartnerPlay(prevWinner.play, player);
+    const iBeat = canBeatWinner(cards, roundPlays[0].cards[0], prevWinner, trumpSuit, currentLevel);
+
+    if (iBeat) {
+      const winProb = 1 - beatInfo.oppBeatProb;
+      // 赢下这墩：拿到桌上分 + 自身分（若我方原本落后，还夺回了桌上分）
+      const swingBase = prevTeamWinning ? cardScore : (memory.tableScore * 2 + cardScore);
+      expectedScoreGain = winProb * (swingBase * scoreStakes) - (1 - winProb) * (totalTrickScore * 1.3 * scoreStakes);
+      const tempoBonus = prevTeamWinning ? 2 : (isEndgame && needKouDiProtect ? 14 : 9);
+      const conserveBonus = (cand.kind === 'beat_min' && memory.tableScore < 10) ? 4.5 : 0;
+      const wasteTopPenalty = (cand.kind === 'beat_top' && memory.tableScore === 0) ? 6 : 0;
+      utility += expectedScoreGain + winProb * tempoBonus + conserveBonus - wasteTopPenalty - cardSpendCost - splitPenalty * 0.7;
+
+      if (cand.kind === 'ruff_min' || cand.kind === 'ruff_top') {
+        if (needKouDiProtect && memory.tableScore === 0 && !isEndgame) {
+          utility -= 10; // 保底/抠底关键期不为 0 分小墩浪费主牌
+        } else {
+          utility += 8;
+        }
+        actionLabel = '缺门主牌毙牌';
+        reason = memory.tableScore > 0
+          ? `缺门用最小主牌抢夺桌面 ${memory.tableScore} 分`
+          : '副牌缺门以主牌毙牌夺取先手';
+      } else if (prevTeamWinning) {
+        actionLabel = '压牌保驾稳赢';
+        reason = `队友牌力偏危（后位被压 ${Math.round(beatInfo.oppBeatProb * 100)}%），补压稳住本墩`;
+      } else {
+        actionLabel = '精准最小压制';
+        reason = memory.tableScore > 0
+          ? `以最小代价压过对手，抢下本墩 ${totalTrickScore} 分`
+          : '以最小可赢牌抢夺先手并保留高牌';
+      }
+    } else if (prevTeamWinning) {
+      // 队友当前领先且我选择不压（顺分 or 垫安全牌）
+      const winProb = 1 - beatInfo.oppBeatProb;
+      expectedScoreGain = winProb * (cardScore * scoreStakes) - (1 - winProb) * (totalTrickScore * 1.55 * scoreStakes);
+      utility += expectedScoreGain - splitPenalty - cardSpendCost * 0.35;
+
+      // 高风险拒顺分：后位对手压过概率较高时，严格禁止顺出高分牌给对手送分
+      if (cardScore > 0 && beatInfo.oppBeatProb > 0.42) {
+        utility -= cardScore * (1.2 + beatInfo.oppBeatProb * 2.2);
+      } else if (cardScore > 0 && beatInfo.oppBeatProb <= 0.30) {
+        utility += cardScore * 0.9 * scoreStakes;
+      }
+
+      if (cardScore > 0) {
+        actionLabel = beatInfo.oppBeatProb === 0 ? '尾家稳健顺分' : '低风险顺分';
+        reason = beatInfo.oppBeatProb === 0
+          ? `后位无对手，安全顺出 ${cardScore} 分`
+          : `队友大概率稳赢（被压仅 ${Math.round(beatInfo.oppBeatProb * 100)}%），顺出 ${cardScore} 分`;
+      } else {
+        actionLabel = '保驾垫安全牌';
+        reason = beatInfo.oppBeatProb > 0.42
+          ? `后位对手有 ${Math.round(beatInfo.oppBeatProb * 100)}% 概率反压，避免送分`
+          : '无分可顺，出安全小牌保留大主与牌型';
+      }
+    } else {
+      // 对手领先且压不过：绝不送分、保护牌型与主牌
+      expectedScoreGain = -(cardScore * 1.8 * scoreStakes);
+      utility += expectedScoreGain - splitPenalty - cardSpendCost * 0.8;
+      actionLabel = '压不过避分止损';
+      reason = '本墩暂不占优，出最小非分杂牌止损并保护牌型';
+    }
+  }
+
+  return {
+    cand,
+    utility,
+    beatInfo,
+    teamWinProb,
+    cardScore,
+    totalTrickScore,
+    expectedScoreGain,
+    actionLabel,
+    reason
+  };
+}
+
+/**
+ * 确定性种子 PRNG（保证相同公开状态可复现）
+ */
+function createSeededRng(seedNum) {
+  let a = (seedNum >>> 0) || 135792468;
+  return () => {
+    a |= 0;
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hashPublicState(player, gs, memory) {
+  let h = 2166136261;
+  const feed = (str) => {
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+  };
+  feed(`${player.position || ''}|${gs.trumpSuit || ''}|${gs.currentLevel || ''}|${gs.idleScore || 0}|${memory.unknownCards.length}`);
+  for (const c of (player.hand || []).slice(0, 6)) feed(c.id || '');
+  for (const rp of (gs.roundPlays || [])) feed(`${rp.position}:${rp.cards.map(x => x.id).join(',')}`);
+  return h >>> 0;
+}
+
+/**
+ * 约束发牌：按 knownVoids 把 unknownCards 分配给其余 3 家（以及隐藏底牌）
+ */
+function sampleWorldHands(unknownCards, player, remainingActors, memory, trumpSuit, currentLevel, rng) {
+  const otherSeats = SEAT_TURN_ORDER.filter(p => p !== player.position);
+  const targets = {};
+  for (const pos of otherSeats) {
+    targets[pos] = memory.seatHandCounts[pos] || 0;
+  }
+
+  // 扣出隐藏底牌（随机抽 6 张不参与后续出牌）
+  const pool = [...unknownCards];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+
+  let simBottom = [];
+  if (memory.hiddenBottomCount > 0 && pool.length >= memory.hiddenBottomCount) {
+    simBottom = pool.splice(0, memory.hiddenBottomCount);
+  }
+
+  const hands = { top: [], left: [], bottom: [], right: [] };
+  hands[player.position] = [...(player.hand || [])];
+
+  // 先分配与断门约束有冲突风险的牌（如某桶已知有人断门，只分配给未断门座位）
+  const leftover = [];
+  for (const card of pool) {
+    const bucket = getBucket(card, trumpSuit, currentLevel);
+    const eligible = otherSeats.filter(pos =>
+      hands[pos].length < targets[pos] &&
+      !(memory.knownVoids[pos] && memory.knownVoids[pos].has(bucket))
+    );
+    if (eligible.length > 0) {
+      const pick = eligible[Math.floor(rng() * eligible.length)];
+      hands[pick].push(card);
+    } else {
+      leftover.push(card);
+    }
+  }
+
+  for (const card of leftover) {
+    const need = otherSeats.filter(pos => hands[pos].length < targets[pos]);
+    if (need.length === 0) break;
+    const pick = need[Math.floor(rng() * need.length)];
+    hands[pick].push(card);
+  }
+
+  return { hands, simBottom };
+}
+
+function fastFollowPlay(hand, roundPlays, pos, trumpSuit, currentLevel) {
+  if (!hand || hand.length === 0) return [];
+  const leadCards = roundPlays[0].cards;
+  const needCount = Math.min(leadCards.length, hand.length);
+  const leadCard = leadCards[0];
+  const leadIsMain = isMainCard(leadCard, trumpSuit, currentLevel);
+  const leadBucket = leadIsMain ? '__main__' : leadCard.suit;
+
+  const matchCards = hand.filter(c => getBucket(c, trumpSuit, currentLevel) === leadBucket);
+  const winnerInfo = findCurrentRoundWinner(roundPlays, trumpSuit, currentLevel);
+  const partnerWin = winnerInfo && isPartnerPos(pos, winnerInfo.play.position);
+
+  if (matchCards.length >= needCount) {
+    if (partnerWin) {
+      const feed = [...matchCards].sort((a, b) => getCardScore(b.value) - getCardScore(a.value) || getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel));
+      return feed.slice(0, needCount);
+    }
+    const beating = listSameTypeCandidates(matchCards, needCount)
+      .filter(c => canBeatWinner(c, leadCard, winnerInfo, trumpSuit, currentLevel))
+      .sort((a, b) => getPlayPower(a, trumpSuit, currentLevel) - getPlayPower(b, trumpSuit, currentLevel));
+    if (beating.length > 0) return beating[0];
+
+    const dump = [...matchCards].sort((a, b) => getCardScore(a.value) - getCardScore(b.value) || getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel));
+    return dump.slice(0, needCount);
+  }
+
+  const matchIdSet = new Set(matchCards.map(c => c.id));
+  const others = hand.filter(c => !matchIdSet.has(c.id));
+  if (matchCards.length === 0 && !leadIsMain && !partnerWin) {
+    const mainOthers = others.filter(c => isMainCard(c, trumpSuit, currentLevel));
+    const trumpBeat = listSameTypeCandidates(mainOthers, needCount)
+      .filter(c => canBeatWinner(c, leadCard, winnerInfo, trumpSuit, currentLevel))
+      .sort((a, b) => getPlayPower(a, trumpSuit, currentLevel) - getPlayPower(b, trumpSuit, currentLevel));
+    if (trumpBeat.length > 0) return trumpBeat[0];
+  }
+
+  const pool = [...others].sort((a, b) => {
+    const aMain = isMainCard(a, trumpSuit, currentLevel);
+    const bMain = isMainCard(b, trumpSuit, currentLevel);
+    if (aMain !== bMain) return aMain ? 1 : -1;
+    const sDiff = partnerWin
+      ? getCardScore(b.value) - getCardScore(a.value)
+      : getCardScore(a.value) - getCardScore(b.value);
+    if (sDiff !== 0) return sDiff;
+    return getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel);
+  });
+  return [...matchCards, ...pool.slice(0, needCount - matchCards.length)];
+}
+
+function fastLeadPlay(hand, trumpSuit, currentLevel) {
+  if (!hand || hand.length === 0) return [];
+  const nonMain = hand.filter(c => !isMainCard(c, trumpSuit, currentLevel));
+  const groups = groupIdenticalCards(nonMain);
+  const strongMulti = groups
+    .filter(g => g.length >= 2 && (VALUE_RANK[g[0].value] || 0) >= VALUE_RANK.Q)
+    .sort((a, b) => b.length - a.length || getCardPower(b[0], trumpSuit, currentLevel) - getCardPower(a[0], trumpSuit, currentLevel));
+  if (strongMulti.length > 0) return strongMulti[0].slice(0, Math.min(3, strongMulti[0].length));
+
+  const ace = nonMain.find(c => c.value === 'A');
+  if (ace) return [ace];
+
+  const sorted = [...hand].sort((a, b) => getCardScore(a.value) - getCardScore(b.value) || getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel));
+  return [sorted[0]];
+}
+
+function removeCardsFromHand(hand, cards) {
+  const ids = new Set(cards.map(c => c.id));
+  return hand.filter(c => !ids.has(c.id));
+}
+
+/**
+ * 第五层：约束蒙特卡洛前瞻推演（PIMC Rollout）
+ */
+function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingActors) {
+  if (topEvaluated.length <= 1 || memory.unknownCards.length === 0) {
+    return { worldsUsed: 0, scores: new Map() };
+  }
+
+  const { trumpSuit, currentLevel } = gs;
+  const rng = createSeededRng(hashPublicState(player, gs, memory));
+  const isEndgame = (player.hand || []).length <= 6;
+  const maxTricks = isEndgame ? (player.hand || []).length : LOOKAHEAD_TRICKS;
+
+  const accum = new Map();
+  for (const item of topEvaluated) {
+    accum.set(item, { totalValue: 0, trick1Wins: 0, scoreSum: 0, count: 0 });
+  }
+
+  const startMs = Date.now();
+  let worldsUsed = 0;
+
+  for (let w = 0; w < WORLD_COUNT; w++) {
+    if (w > 0 && (Date.now() - startMs) >= MAX_THINK_MS) break;
+    const world = sampleWorldHands(memory.unknownCards, player, remainingActors, memory, trumpSuit, currentLevel, rng);
+    worldsUsed++;
+
+    const visibleBottom = Array.isArray(gs.visibleBottomCards) ? gs.visibleBottomCards : world.simBottom;
+    const bottomScore = visibleBottom.reduce((s, c) => s + getCardScore(c.value), 0);
+    const bottomBigJokers = visibleBottom.filter(c => c.jokerType === 'big').length;
+
+    for (const item of topEvaluated) {
+      // 复制各家手牌
+      const simHands = {
+        top: [...world.hands.top],
+        left: [...world.hands.left],
+        bottom: [...world.hands.bottom],
+        right: [...world.hands.right]
+      };
+      let simIdleScore = situation.idleScore;
+      let myTeamScoreGain = 0;
+      let firstTrickWon = false;
+      let lastWinnerPos = player.position;
+
+      // 第一墩：从当前轮次接着模拟
+      const simRound1 = [...(gs.roundPlays || [])];
+      const chosenCards = item.cand.cards;
+      simHands[player.position] = removeCardsFromHand(simHands[player.position], chosenCards);
+      simRound1.push({ position: player.position, cards: chosenCards });
+
+      for (const pos of remainingActors) {
+        const play = fastFollowPlay(simHands[pos], simRound1, pos, trumpSuit, currentLevel);
+        simHands[pos] = removeCardsFromHand(simHands[pos], play);
+        simRound1.push({ position: pos, cards: play });
+      }
+
+      const w1 = findCurrentRoundWinner(simRound1, trumpSuit, currentLevel);
+      const r1Score = simRound1.reduce((s, rp) => s + rp.cards.reduce((a, c) => a + getCardScore(c.value), 0), 0);
+      lastWinnerPos = w1.play.position;
+      const w1IsMyTeam = lastWinnerPos === player.position || isPartnerPos(player.position, lastWinnerPos);
+      if (w1IsMyTeam) {
+        firstTrickWon = true;
+        myTeamScoreGain += r1Score;
+      } else {
+        myTeamScoreGain -= r1Score;
+      }
+      const w1IsBankerTeam = gs.bankerPosition
+        ? (lastWinnerPos === gs.bankerPosition || isPartnerPos(gs.bankerPosition, lastWinnerPos))
+        : !w1IsMyTeam;
+      if (!w1IsBankerTeam) simIdleScore += r1Score;
+
+      // 后续前瞻墩次
+      let curLeader = lastWinnerPos;
+      for (let t = 1; t < maxTricks; t++) {
+        if ((simHands[player.position] || []).length === 0) break;
+        const leadPlay = fastLeadPlay(simHands[curLeader], trumpSuit, currentLevel);
+        if (leadPlay.length === 0) break;
+        simHands[curLeader] = removeCardsFromHand(simHands[curLeader], leadPlay);
+
+        const trick = [{ position: curLeader, cards: leadPlay }];
+        const leadIdx = SEAT_TURN_ORDER.indexOf(curLeader);
+        for (let off = 1; off <= 3; off++) {
+          const pos = SEAT_TURN_ORDER[(leadIdx + off) % 4];
+          const fPlay = fastFollowPlay(simHands[pos], trick, pos, trumpSuit, currentLevel);
+          simHands[pos] = removeCardsFromHand(simHands[pos], fPlay);
+          trick.push({ position: pos, cards: fPlay });
+        }
+
+        const wt = findCurrentRoundWinner(trick, trumpSuit, currentLevel);
+        const tScore = trick.reduce((s, rp) => s + rp.cards.reduce((a, c) => a + getCardScore(c.value), 0), 0);
+        lastWinnerPos = wt.play.position;
+        const wtIsMyTeam = lastWinnerPos === player.position || isPartnerPos(player.position, lastWinnerPos);
+        if (wtIsMyTeam) myTeamScoreGain += tScore;
+        else myTeamScoreGain -= tScore;
+
+        const wtIsBankerTeam = gs.bankerPosition
+          ? (lastWinnerPos === gs.bankerPosition || isPartnerPos(gs.bankerPosition, lastWinnerPos))
+          : !wtIsMyTeam;
+        if (!wtIsBankerTeam) simIdleScore += tScore;
+        curLeader = lastWinnerPos;
+      }
+
+      let worldValue;
+      const finishedAll = (simHands[player.position] || []).length === 0;
+      if (finishedAll) {
+        const lastIsBanker = gs.bankerPosition
+          ? (lastWinnerPos === gs.bankerPosition || isPartnerPos(gs.bankerPosition, lastWinnerPos))
+          : false;
+        const kouDi = !lastIsBanker;
+        const finalIdle = kouDi ? simIdleScore + bottomScore : simIdleScore;
+        worldValue = evaluateTerminalPayoff(finalIdle, kouDi, bottomBigJokers, situation.amBankerTeam) + myTeamScoreGain * 0.35;
+      } else {
+        // 中盘估值：本阶段净分收益 + 手中剩余大主控制力 + 末墩先手价值
+        const remainMasterBonus = (simHands[player.position] || []).reduce((s, c) => {
+          const p = getCardPower(c, trumpSuit, currentLevel);
+          if (p >= 9000) return s + 6;
+          if (p >= 7000) return s + 3.5;
+          if (p >= 5000) return s + 1.5;
+          return s;
+        }, 0);
+        worldValue = myTeamScoreGain * 1.15 + remainMasterBonus + (firstTrickWon ? 4 : -2);
+      }
+
+      const stat = accum.get(item);
+      stat.totalValue += worldValue;
+      if (firstTrickWon) stat.trick1Wins++;
+      stat.scoreSum += myTeamScoreGain;
+      stat.count++;
+    }
+  }
+
+  return { worldsUsed, scores: accum };
+}
+
+/**
+ * 统一入口：计算 VIP 超人类智能出牌建议
+ */
+function computeVipHint(player, gs) {
+  const hand = (player && Array.isArray(player.hand)) ? player.hand : [];
+  if (hand.length === 0 || !gs) {
+    return { cardIds: [], strategy: 'vip', analysis: null };
+  }
+
+  const memory = buildPublicMemory(player, gs);
+  const situation = analyzeScoreSituation(player, gs, memory);
+  const { remainingActors } = getRemainingActors(player.position, gs.roundPlays);
+  const candidates = generateCandidates(player, gs, memory);
+
+  if (candidates.length === 0) {
+    return { cardIds: [hand[0].id], strategy: 'vip', analysis: null };
+  }
+
+  const evaluated = candidates.map(cand =>
+    evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors)
+  );
+  evaluated.sort((a, b) => b.utility - a.utility);
+
+  // 触发约束蒙特卡洛前瞻推演（PIMC）
+  const topForRollout = evaluated.slice(0, MAX_ROLLOUT_CANDIDATES);
+  const pimc = runPimcRollout(topForRollout, player, gs, memory, situation, remainingActors);
+
+  const isEndgame = hand.length <= 6;
+  const isConsistentEndgame = isEndgame && memory.unknownCards.length <= (hand.length * 3 + 14);
+  const rolloutWeight = pimc.worldsUsed > 0 ? (isConsistentEndgame ? 0.65 : (isEndgame ? 0.15 : 0.28)) : 0;
+
+  let best = evaluated[0];
+  let bestCombined = -Infinity;
+
+  for (const item of evaluated) {
+    let combined = item.utility;
+    const st = pimc.scores.get(item);
+    if (st && st.count > 0 && rolloutWeight > 0) {
+      const avgRollout = st.totalValue / st.count;
+      combined = item.utility * (1 - rolloutWeight) + avgRollout * rolloutWeight;
+    }
+    if (combined > bestCombined) {
+      bestCombined = combined;
+      best = item;
+    }
+  }
+
+  const stBest = pimc.scores.get(best);
+  const oppBeatPct = Math.round(clamp(0, 100, best.beatInfo.oppBeatProb * 100));
+  const simWinPct = (stBest && stBest.count > 0)
+    ? Math.round(clamp(0, 100, (stBest.trick1Wins / stBest.count) * 100))
+    : Math.round(clamp(0, 100, best.teamWinProb * 100));
+
+  const analysis = {
+    actionLabel: best.actionLabel,
+    reason: best.reason,
+    oppBeatProb: oppBeatPct,
+    teamWinProb: simWinPct,
+    trickScore: best.totalTrickScore,
+    expectedScoreGain: Math.round(best.expectedScoreGain),
+    situationMode: situation.mode,
+    situationText: situation.situationText,
+    canReachBanker: situation.canReachBanker,
+    hasEnoughScore: situation.hasEnoughScore,
+    remainingOutsideScore: memory.remainingOutsideScore,
+    knownVoidHits: best.beatInfo.knownVoidHits,
+    rolloutWorlds: pimc.worldsUsed,
+    isMasterCard: best.beatInfo.isMasterCard
+  };
+
+  return {
+    cardIds: best.cand.cards.map(c => c.id),
+    strategy: 'vip',
+    analysis
+  };
+}
+
+module.exports = {
+  SEAT_TURN_ORDER,
+  isPartnerPlay,
+  findCurrentRoundWinner,
+  canBeatWinner,
+  groupIdenticalCards,
+  listSameTypeCandidates,
+  buildPublicMemory,
+  analyzeScoreSituation,
+  evaluateTerminalPayoff,
+  estimateBeatProbability,
+  computeVipHint
+};
