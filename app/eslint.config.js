@@ -46,7 +46,7 @@ module.exports = [
       'node_modules/**',
       'data/**',
       'logs/**',
-      'pokers/**',
+      'app/pokers/**',
       'app/engines/*/*.exe',
       'app/engines/*/*.dll'
     ]

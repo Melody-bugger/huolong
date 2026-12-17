@@ -552,3 +552,15 @@
   - 修复 UX 走查发现的 4 项 P0 与 3 项 P1 细节：将级牌「主」标移至左侧可见窄条防右牌遮挡与手机撞车、将分牌橙点拆分至独立 `.card-score-dot` 避免与选中金框争夺 `::after`、消除手机端选牌间距跳动、补齐浅色系主题下图片牌选中态与牌背高对比度。
   - 新增 `preloadCardStyleAssets` 在大厅/房间/重连同步资料后按 4 并发闲时静默预加载当前风格全套牌面（含 `decoding="async"`）。
 - **验证结果**：`npm run lint` **0 报错**，`npm run test:rules` **13/13 通过**，`npm run verify` **167/167 全部通过**（含新增缩略图 ≤ 15KB、`immutable` 缓存头、`?orig=1` 原图回退与 Gzip 解压校验），`npm audit` **0 漏洞**。
+
+
+---
+
+## [阶段 43] 整理项目根目录结构并集中文档至根目录
+- **文档集中至根目录**：`deploy/DATABASE.md` → `DATABASE.md`、`deploy/DEPLOY.md` → `DEPLOY.md`，根目录集中保留 `README.md`、`DATABASE.md`、`DEPLOY.md`、`CHANGELOG.md`、`AGENTS.md` 全部项目文档，方便统一查看；`deploy/` 仅保留运维配置模板（`.env.example`、`ecosystem.config.js`、`nginx.conf.example`）。
+- **收拢根目录杂项至 `app/`**：
+  - `scripts/smart-engine-update.js` → `app/scripts/smart-engine-update.js`（并移除空 `scripts/` 目录），同步更新内部 `ENGINES_DIR`/`LOGS_DIR` 路径及 `update-engines.bat`。
+  - `pokers/` → `app/pokers/`（`app/games/huolong/routes.js` 原生支持 `app/pokers/` 回退查找）。
+  - `eslint.config.js` → `app/eslint.config.js`，同步更新 `package.json` `lint` 命令与 `ignores` 路径。
+- **全量同步文档**：更新 `AGENTS.md`、`README.md`、`DEPLOY.md`。
+- **验证结果**：`npx eslint --config app/eslint.config.js --print-config app/server.js` 规则生效；`node --check app/scripts/smart-engine-update.js`、`npm run lint`（0 报错）、`npm run test:rules`（13/13 通过）、`npm run verify`（167/167 全部通过）。

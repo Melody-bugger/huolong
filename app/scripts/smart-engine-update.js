@@ -4,12 +4,12 @@
  * 根据显卡类型智能选择合适的版本，自动进行 KataGo 调优
  * 
  * 使用方法:
- *   node scripts/smart-engine-update.js          # 检查并更新所有引擎
- *   node scripts/smart-engine-update.js --katago   # 只更新 KataGo
- *   node scripts/smart-engine-update.js --pikafish # 只更新 Pikafish
- *   node scripts/smart-engine-update.js --rapfi   # 只更新 Rapfi
- *   node scripts/smart-engine-update.js --check    # 只检查，不下载
- *   node scripts/smart-engine-update.js --tune     # 只进行调优（不更新引擎）
+ *   node app/scripts/smart-engine-update.js          # 检查并更新所有引擎
+ *   node app/scripts/smart-engine-update.js --katago   # 只更新 KataGo
+ *   node app/scripts/smart-engine-update.js --pikafish # 只更新 Pikafish
+ *   node app/scripts/smart-engine-update.js --rapfi   # 只更新 Rapfi
+ *   node app/scripts/smart-engine-update.js --check    # 只检查，不下载
+ *   node app/scripts/smart-engine-update.js --tune     # 只进行调优（不更新引擎）
  */
 
 const https = require('https');
@@ -20,13 +20,13 @@ const { spawn, execSync } = require('child_process');
 const os = require('os');
 
 // 引擎目录
-const ENGINES_DIR = path.join(__dirname, '..', 'app', 'engines');
+const ENGINES_DIR = path.join(__dirname, '..', 'engines');
 const KATAGO_DIR = path.join(ENGINES_DIR, 'katago');
 const PIKAFISH_DIR = path.join(ENGINES_DIR, 'pikafish');
 const RAPFI_DIR = path.join(ENGINES_DIR, 'rapfi');
 
 // 日志文件路径
-const LOGS_DIR = path.join(__dirname, '..', 'logs');
+const LOGS_DIR = path.join(__dirname, '..', '..', 'logs');
 const KATAGO_LOGS_DIR = path.join(LOGS_DIR, 'katago');
 const UPDATE_LOG = path.join(LOGS_DIR, 'engine-update.log');
 

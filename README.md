@@ -193,4 +193,4 @@
   - WebSocket 单帧 64KB 限制（超限 `1009` 强制断连防 OOM）+ 高频刷包速率限制 + 未鉴权连接拦截；
   - HTTP 接口接入频率限制（`express-rate-limit`），所有依赖定期 `npm audit` 保持 0 漏洞。
 - **引擎进程池与优雅停机**：三大棋类引擎统一基于 `BaseEnginePool` 管理，支持健康状态检测、异常回收与进程退出（`SIGINT`/`SIGTERM`）时彻底释放所有子进程防止僵尸进程泄漏。
-- **健康检查与分级日志**：提供 `/health` 监控接口实时输出在线 WS 数、活跃房间数与内存占用；支持 `LOG_LEVEL` 日志分级与按需运维备份/部署（详见 `deploy/DEPLOY.md` 与 `deploy/DATABASE.md`）。
+- **健康检查与分级日志**：提供 `/health` 监控接口实时输出在线 WS 数、活跃房间数与内存占用；支持 `LOG_LEVEL` 日志分级与按需运维备份/部署（详见 `DEPLOY.md` 与 `DATABASE.md`）。

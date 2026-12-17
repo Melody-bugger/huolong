@@ -17,7 +17,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if not exist "scripts\smart-engine-update.js" (
+if not exist "app\scripts\smart-engine-update.js" (
     echo [ERROR] Script not found
     pause
     exit /b 1
@@ -26,7 +26,7 @@ if not exist "scripts\smart-engine-update.js" (
 echo [INFO] Checking engine updates...
 echo.
 
-node scripts\smart-engine-update.js
+node app\scripts\smart-engine-update.js
 
 echo.
 echo ========================================

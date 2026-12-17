@@ -7,7 +7,7 @@
 - **前置条件**：具备企业或个体工商户营业执照，在所选云厂商（阿里云 / 腾讯云）完成域名 ICP 企业备案。
 - **推荐配置**：
   - **计算节点**：国内 **4 核 8G** Linux 云服务器（Ubuntu 22.04 / 24.04），**5–10 Mbps** 固定带宽（纯 WebSocket JSON 通信足够支撑 1,000+ 人同时在线）。
-  - **静动态分离（关键省带宽）**：将 `pokers/` 牌面图片上传至阿里云 OSS / 腾讯云 COS 并绑定国内 CDN 加速域名，在环境变量配置 `CDN_BASE_URL=https://cdn.your-domain.com`，牌面下载完全不消耗游戏服务器带宽。
+  - **静动态分离（关键省带宽）**：将 `app/pokers/` 牌面图片上传至阿里云 OSS / 腾讯云 COS 并绑定国内 CDN 加速域名，在环境变量配置 `CDN_BASE_URL=https://cdn.your-domain.com`，牌面下载完全不消耗游戏服务器带宽。
   - **运行环境**：Node.js **v22.5+ / v24+ / v25+**（内置 `node:sqlite`，零编译依赖）。
 
 ### 方案一（备选/免备案）：中国香港轻量服务器 + CDN
@@ -31,7 +31,7 @@ npm ci --omit=dev
 > **精简上传建议**：若线上关闭本地重型 AI 引擎（`KATAGO_ENABLED=0` 等），上传代码时可跳过 `app/engines/*/*.exe`、`*.bin*`、`*.nnue`、`*.dll`，整包仅约 **10 MB**。
 
 ### 2. 配置静态资源 CDN（方案二动静分离）
-1. 在阿里云 OSS / 腾讯云 COS 创建公开读 Bucket，上传本地 `pokers/` 目录至 Bucket 下的 `/huolong/` 路径（保持 `/huolong/dogs/...`、`/huolong/dora2/...`、`/huolong/dora/184x272/...` 结构一致）。
+1. 在阿里云 OSS / 腾讯云 COS 创建公开读 Bucket，上传本地 `app/pokers/` 目录至 Bucket 下的 `/huolong/` 路径（保持 `/huolong/dogs/...`、`/huolong/dora2/...`、`/huolong/dora/184x272/...` 结构一致）。
 2. 为 Bucket 绑定已备案子域名（如 `cdn.your-domain.com`）并开启 HTTPS 与 7 天缓存。
 3. 在 `deploy/ecosystem.config.js` 的 `env_production` 中填入 `CDN_BASE_URL: 'https://cdn.your-domain.com'`（留空则自动回退走源站服务器）。
 

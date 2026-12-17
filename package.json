@@ -12,7 +12,7 @@
     "dev": "node app/server.js",
     "admin": "node app/scripts/admin-user.js",
     "backup": "node app/scripts/backup-db.js",
-    "lint": "eslint app",
+    "lint": "eslint --config app/eslint.config.js app",
     "test:rules": "node app/scripts/test-huolong-rules.js",
     "verify": "node app/scripts/verify-all.js"
   },
