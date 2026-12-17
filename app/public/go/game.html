@@ -12,7 +12,7 @@
       margin: 0;
       overflow: hidden;
     }
-    .game-container { width: 100vw; height: 100vh; display: flex; flex-direction: column; }
+    .game-container { width: 100%; height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
     .top-bar {
       background: rgba(12, 28, 16, 0.86);
       backdrop-filter: blur(10px);
@@ -116,6 +116,13 @@
     .draw-offer-bar .btn-draw-reject { background: rgba(152, 48, 48, 0.52); color: #ffd0d0; border: 1px solid rgba(240, 128, 128, 0.58); }
     @media (max-width: 600px) {
       .draw-offer-bar { top: auto; bottom: 16px; border-radius: 14px; padding: 8px 12px; gap: 8px; font-size: 12px; }
+      .top-bar { padding: 6px 8px; gap: 6px; justify-content: center; }
+      .top-bar button { padding: 4px 10px; font-size: 12px; margin-right: 4px !important; }
+      #statusBar { font-size: 12px; padding: 3px 10px; }
+      .turn-timer-badge { font-size: 11px; padding: 3px 9px; }
+      .board-container { padding: 6px; }
+      #gameEndOverlay .modal { padding: 20px 18px; }
+      #gameEndOverlay h2 { font-size: 20px; }
     }
     html[data-theme="light"] body,
     html[data-theme="eye"] body,
@@ -208,7 +215,7 @@
       font-weight: bold;
       box-shadow: 0 3px 12px rgba(22, 163, 74, 0.28);
     }
-    .board-container { flex: 1; display: flex; align-items: center; justify-content: center; padding: 12px; }
+    .board-container { flex: 1; min-height: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; padding: 12px; }
     #board {
       max-width: 100%;
       max-height: 100%;
@@ -235,6 +242,8 @@
       border: 1.5px solid rgba(168, 232, 168, 0.65);
       border-radius: 16px;
       padding: 30px 42px;
+      max-width: 92vw;
+      box-sizing: border-box;
       text-align: center;
       box-shadow: 0 24px 60px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(210, 255, 215, 0.16);
     }
@@ -281,7 +290,7 @@
     <div class="modal">
       <h2 id="gameEndWinner">游戏结束</h2>
       <div id="gameScore"></div>
-      <div style="display:flex;gap:12px;justify-content:center;">
+      <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;">
         <button id="rematchBtn">再来一局</button>
         <button id="exitRoomBtn">返回大厅</button>
       </div>

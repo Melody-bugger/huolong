@@ -138,62 +138,6 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 });
 
-// ===================== 背景设置（与账号绑定） =====================
-
-function getSelectedThemeMode() {
-  const nodes = document.querySelectorAll('input[name="hlThemeMode"]');
-  for (const n of nodes) {
-    if (n && n.checked) return String(n.value || '').trim();
-  }
-  return '';
-}
-
-function setSelectedThemeMode(mode) {
-  const m = (typeof normalizeThemeMode === 'function') ? normalizeThemeMode(mode) : (mode || 'dark');
-  const nodes = document.querySelectorAll('input[name="hlThemeMode"]');
-  nodes.forEach(n => { n.checked = (String(n.value) === m); });
-}
-
-async function saveThemeMode() {
-  const mode = getSelectedThemeMode();
-  const m = (typeof normalizeThemeMode === 'function') ? normalizeThemeMode(mode) : 'dark';
-  try {
-    const res = await authFetch('/api/huolong/theme', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: m })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data || data.ok !== true) {
-      throw new Error((data && data.message) || '保存失败');
-    }
-
-    // 更新本地登录信息并立即应用（同步 sessionStorage + localStorage）
-    try {
-      const info = (typeof getSiteUser === 'function' ? getSiteUser() : null)
-        || JSON.parse(sessionStorage.getItem('site_user') || '{}');
-      info.theme = data.theme || m;
-      if (typeof setSiteUser === 'function') setSiteUser(info);
-      else sessionStorage.setItem('site_user', JSON.stringify(info));
-    } catch (_) {}
-    try { applyThemeFromUser(); } catch (_) {}
-
-    showNotification('背景设置已保存', 'success', 1800);
-    const overlay = document.getElementById('themeOverlay');
-    if (overlay) overlay.classList.remove('show');
-  } catch (e) {
-    showNotification(e && e.message ? e.message : '保存失败', 'error', 2500);
-  }
-}
-
-function openThemeOverlay() {
-  // 打开时按当前用户设置预选
-  try { setSelectedThemeMode(getUserThemeMode()); } catch (_) { setSelectedThemeMode('dark'); }
-}
-
-window.openThemeOverlay = openThemeOverlay;
-window.saveThemeMode = saveThemeMode;
-
 // ===================== 卡牌风格（与账号绑定） =====================
 
 function getSelectedCardStyleMode() {
@@ -420,6 +364,19 @@ window.loadRulesIntoOverlay = loadRulesOnce;
 
 // ===================== 房间列表渲染 =====================
 
+let hlOnlyJoinable = false;
+
+function toggleHuolongRoomFilter() {
+  hlOnlyJoinable = !hlOnlyJoinable;
+  const btn = document.getElementById('hlJoinableFilterBtn');
+  if (btn) {
+    btn.textContent = hlOnlyJoinable ? '📋 显示全部房间' : '🔍 仅看可加入';
+    btn.style.background = hlOnlyJoinable ? 'rgba(200,168,75,0.28)' : '';
+  }
+  renderRoomList(rooms);
+}
+window.toggleHuolongRoomFilter = toggleHuolongRoomFilter;
+
 function renderRoomList(roomList) {
   if (!Array.isArray(roomList)) return;
   rooms = roomList;
@@ -427,7 +384,21 @@ function renderRoomList(roomList) {
   if (!grid) return;
   grid.innerHTML = '';
 
-  roomList.forEach(room => {
+  const myName = getPlayerName();
+  const displayList = hlOnlyJoinable
+    ? roomList.filter(room => {
+        const players = room.players || [];
+        const amInRoom = !!myName && players.some(p => p && p.name === myName);
+        return amInRoom || (room.status !== 'playing' && (room.playerCount || 0) < 4);
+      })
+    : roomList;
+
+  if (displayList.length === 0) {
+    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--text-dim);padding:26px 12px;font-size:13px;">暂无可加入的空闲房间，点击上方按钮可切回全部房间</div>';
+    return;
+  }
+
+  displayList.forEach(room => {
     const card = document.createElement('div');
     const isFull = room.playerCount >= 4;
     const isPlaying = room.status === 'playing';

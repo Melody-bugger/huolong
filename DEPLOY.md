@@ -134,3 +134,9 @@ pm2 reload deploy/ecosystem.config.js --env production
 .\update-engines.bat --no-tune         # 跳过耗时的 KataGo OpenCL 调优
 .\update-engines.bat --strong-model    # 额外下载 KataGo 最强棋力大模型 (~200MB)
 ```
+
+### 6. 公网上线前网络安全与反外挂检查清单
+- **反代与 HTTPS**：Nginx 开启 HTTPS 并配置 `proxy_set_header X-Forwarded-For` / `Upgrade`；`.env` 设置 `NODE_ENV=production`、`TRUST_PROXY=1`、`COOKIE_SECURE=1`。
+- **防跨站 WS 劫持（CSWSH）**：在 `.env` 配置 `ALLOWED_ORIGINS=https://你的域名`，避免伪造 `Origin` 恶意连入游戏 WebSocket。
+- **防刷与反外挂阈值**：确认 `WS_MAX_CONN_PER_IP`（默认 `30`）、`ANTICHEAT_AUTO_KICK=1`、`ANTICHEAT_KICK_SCORE=100` 与 `AI_HINT_COOLDOWN_MS=3000`；上线后可在管理后台「🛡️ 安全审计」实时巡检高风险账号与拦截流水。
+- **账号与数据库安全**：保持 `DISABLE_DIRECT_EMAIL_RESET=1`；定期运行 `npm run backup`（或配置 `crontab`）生成 SQLite WAL 快照，发版前执行 `npm audit --omit=dev` 保持 0 漏洞。

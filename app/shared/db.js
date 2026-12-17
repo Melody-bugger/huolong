@@ -276,10 +276,18 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
   `);
   const stmtRecordById = db.prepare('SELECT * FROM match_records WHERE id = ?');
   const stmtRecentRecords = db.prepare('SELECT * FROM match_records ORDER BY id DESC LIMIT ?');
+  const stmtRecentRecordsByGame = db.prepare('SELECT * FROM match_records WHERE game = ? ORDER BY id DESC LIMIT ?');
   const stmtRecentRecordsByUser = db.prepare(`
     SELECT m.* FROM match_records m
     INNER JOIN match_players mp ON mp.match_id = m.id
     WHERE mp.username = ?
+    ORDER BY m.id DESC
+    LIMIT ?
+  `);
+  const stmtRecentRecordsByUserAndGame = db.prepare(`
+    SELECT m.* FROM match_records m
+    INNER JOIN match_players mp ON mp.match_id = m.id
+    WHERE mp.username = ? AND m.game = ?
     ORDER BY m.id DESC
     LIMIT ?
   `);
@@ -597,10 +605,21 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
         replay
       };
     },
-    getRecentRecordsForUser(username, limit = 30) {
+    getRecentRecordsForUser(username, limit = 30, game = '') {
       const uname = String(username || '').trim();
       const lim = Math.max(1, Math.min(100, Number(limit) || 30));
-      const rows = uname ? stmtRecentRecordsByUser.all(uname, lim) : stmtRecentRecords.all(lim);
+      const g = String(game || '').trim().toLowerCase();
+      const validGame = ['huolong', 'go', 'xiangqi', 'gomoku'].includes(g) ? g : '';
+      let rows;
+      if (uname) {
+        rows = validGame
+          ? stmtRecentRecordsByUserAndGame.all(uname, validGame, lim)
+          : stmtRecentRecordsByUser.all(uname, lim);
+      } else {
+        rows = validGame
+          ? stmtRecentRecordsByGame.all(validGame, lim)
+          : stmtRecentRecords.all(lim);
+      }
       return rows.map(r => {
         let players = [];
         let scoreChanges = {};

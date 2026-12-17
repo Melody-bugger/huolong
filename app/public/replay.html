@@ -15,6 +15,7 @@
       align-items: center;
       box-sizing: border-box;
       overflow-y: auto;
+      overflow-x: hidden;
       background: var(--bg-deep);
       background-image:
         radial-gradient(ellipse at 20% 25%, var(--bg-glow-1) 0%, transparent 60%),
@@ -27,7 +28,9 @@
       background-image: none;
     }
     .replay-shell {
-      width: min(920px, 98vw);
+      width: 100%;
+      max-width: 920px;
+      box-sizing: border-box;
       display: flex;
       flex-direction: column;
       gap: 12px;

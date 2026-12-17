@@ -5,6 +5,13 @@ const fs = require('fs');
 const zlib = require('zlib');
 const WebSocket = require('ws');
 const { createGameAuth, registerSiteRoutes, users, createStaticOptions } = require('./shared');
+const {
+  verifyImageMagicBytes,
+  isAllowedWsOrigin,
+  createIpConnLimiter,
+  createSlidingWindowLimiter,
+  createAntiCheatGuard
+} = require('./shared/security');
 
 // 统一加固 WS：关闭压缩防 RSV1 帧异常，并默认限制单帧最大 64KB 防 OOM 攻击
 const WS_MAX_PAYLOAD = Math.max(8192, Number(process.env.WS_MAX_PAYLOAD) || 64 * 1024);
@@ -64,6 +71,8 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
   next();
 });
 
@@ -277,26 +286,44 @@ app.get('/huolong/index.html', (req, res) => {
   }
 });
 
-function kickGameSessions(gameExport, username) {
+function kickGameSessions(gameExport, username, reason = '账号已经在其他地方登录') {
   const wss = gameExport && gameExport.wss;
   if (!wss) return;
   wss.clients.forEach((ws) => {
     if (ws.readyState === WebSocket.OPEN && ws.playerName === username) {
       try {
-        ws.send(JSON.stringify({ type: 'forcedLogout', reason: '账号已经在其他地方登录' }));
+        ws.send(JSON.stringify({ type: 'forcedLogout', reason }));
         ws.close();
       } catch (_) {}
     }
   });
 }
 
-const deps = { auth, users };
+const ipConnLimiter = createIpConnLimiter(Number(process.env.WS_MAX_CONN_PER_IP) || 30);
 const gamesMap = {};
+let allGames = [];
+
+const antiCheat = createAntiCheatGuard({
+  onAutoKick: (username, reason) => {
+    allGames.forEach(({ instance }) => kickGameSessions(instance, username, reason));
+  }
+});
+
+const deps = {
+  auth,
+  users,
+  security: {
+    antiCheat,
+    verifyImageMagicBytes,
+    createSlidingWindowLimiter
+  }
+};
+
 enabledGames.forEach((name) => {
   const mod = GAME_ATTACHERS[name]();
   gamesMap[name] = mod.attach(app, server, deps);
 });
-const allGames = enabledGames.map((name) => ({ name, instance: gamesMap[name] }));
+allGames = enabledGames.map((name) => ({ name, instance: gamesMap[name] }));
 
 // 其他游戏大厅：统一认证（放在 attach 之后确保覆盖静态文件中间件）
 function serveGameIndex(req, res, game, indexPath) {
@@ -318,17 +345,48 @@ function serveGameIndex(req, res, game, indexPath) {
   app.get(`/${g}/index.html`, (req, res) => serveGameIndex(req, res, g, indexPath));
 });
 
-// 统一 WebSocket 升级路由（避免多个 WSS 同时监听 upgrade 导致非本路径连接被 abort）
+// 统一 WebSocket 升级路由（含跨站 Origin 防护与单 IP 并发连接限制）
 server.on('upgrade', (req, socket, head) => {
   const pathname = (req.url || '').split('?')[0];
   const match = pathname.match(/^\/ws\/(huolong|gomoku|xiangqi|go)$/);
   const target = match && gamesMap[match[1]];
-  if (target && target.wss) {
-    return target.wss.handleUpgrade(req, socket, head, (ws) => {
-      target.wss.emit('connection', ws, req);
-    });
+  if (!target || !target.wss) {
+    socket.destroy();
+    return;
   }
-  socket.destroy();
+
+  const clientIp = ipConnLimiter.getClientIp(req);
+  if (!isAllowedWsOrigin(req)) {
+    antiCheat.recordViolation({
+      ip: clientIp,
+      game: match[1],
+      type: 'ws_origin_blocked',
+      detail: `跨站 Origin 拦截: ${String(req.headers.origin || '').slice(0, 80)}`
+    });
+    try { socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); } catch (_) {}
+    socket.destroy();
+    return;
+  }
+
+  const acq = ipConnLimiter.tryAcquire(clientIp);
+  if (!acq.ok) {
+    try { socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n'); } catch (_) {}
+    socket.destroy();
+    return;
+  }
+
+  let released = false;
+  const releaseIp = () => {
+    if (released) return;
+    released = true;
+    ipConnLimiter.release(clientIp);
+  };
+  socket.once('close', releaseIp);
+
+  target.wss.handleUpgrade(req, socket, head, (ws) => {
+    ws.once('close', releaseIp);
+    target.wss.emit('connection', ws, req);
+  });
 });
 
 function collectRuntimeStats() {
@@ -357,7 +415,8 @@ registerSiteRoutes(app, auth, {
   onResetSession: (username) => {
     allGames.forEach(({ instance }) => kickGameSessions(instance, username));
   },
-  getStats: () => collectRuntimeStats()
+  getStats: () => collectRuntimeStats(),
+  getSecuritySnapshot: () => antiCheat.getSecuritySnapshot()
 });
 
 app.get('/api/lobby/:game/rooms', (req, res) => {
@@ -424,6 +483,20 @@ app.get('/health', (req, res) => {
         : { ok: false, reason: 'not_loaded' }
     }
   });
+});
+
+// 全局安全错误兜底中间件（统一 JSON 返回，禁止向公网泄露堆栈或路径）
+app.use((err, req, res, _next) => {
+  if (res.headersSent) return _next(err);
+  if (!err) return res.status(500).json({ ok: false, message: '服务器内部错误' });
+  if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400)) {
+    return res.status(400).json({ ok: false, message: '请求 JSON 格式错误' });
+  }
+  if (err.type === 'entity.too.large' || err.status === 413) {
+    return res.status(413).json({ ok: false, message: '请求内容过大' });
+  }
+  console.error('[Express 错误]', err.message || err);
+  return res.status(500).json({ ok: false, message: '服务器内部错误' });
 });
 
 process.on('uncaughtException', (err) => {

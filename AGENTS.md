@@ -50,9 +50,11 @@
      - 高频刷包限流、超大帧断连防 OOM、强制踢线等。
 3. **标准验证命令**（在项目根目录下执行）
    - 静态代码检查：`npm run lint`
-   - 攉龙核心规则与机器人单元测试：`npm run test:rules`
-   - 全项目自动化回归测试（HTTP + WebSocket + 多人并发场景）：`npm run verify`
-   - 修改 JS 文件后补充 `node --check` 语法校验，涉及权限/存储等专项改动时补充定向脚本验证。
+   - 核心规则、数据库与安全单元测试：`npm run test:rules`（含独立 `npm run test:db`、`npm run test:security`）
+   - 真实无头 Chrome 375×812 手机端画面测试：`npm run test:mobile`
+   - 全项目自动化回归测试（HTTP + WebSocket + 多人并发 + 安全攻防场景）：`npm run verify`
+   - 依赖安全审计：`npm audit --omit=dev`
+   - 修改 JS 文件后补充 `node --check` 语法校验，**每次迭代交付前必须 100% 通过全部自动化测试套件，严禁存在任何未通过项或跳过项**。
 
 ---
 
@@ -75,11 +77,22 @@
 ## 五、换机 / 新设备快速接手参考
 
 - **运行环境要求**：Node.js `>= 22.5`（需支持内置 `node:sqlite`；Windows PowerShell 5.1 环境注意使用 `;` 而不是 `&&` 串联命令）。
+- **新设备 3 步快速接手**：
+  1. 拉取仓库：`git clone git@github.com:Melody-bugger/huolong.git`（已有仓库先执行 `git pull origin main`）。
+  2. 一键准备依赖与引擎：运行 `.\update-engines.bat`（自动安装/补齐依赖、下载并自检三大 AI 引擎与权重）。
+  3. 打开项目继续开发：使用 Antigravity 打开根目录（会自动读取本文件 `AGENTS.md`）；新设备 AI 首次开工前先阅读 `CHANGELOG.md` 最近几个阶段与 `git log -n 5` 即可衔接全部历史进度。Antigravity 客户端按需在 Settings > Models > Orchestrator Settings 配置混合模式（架构师 `Neon`，执行模型 `Hydrogen`）。
+- **收工 / 换机前必做规范**：
+  - 每次大迭代完成或准备换机前，必须执行 `git add -A` → `git commit` → `git push origin main` 推送最新代码与文档。
+  - 开发阶段私有仓库仅跟踪 `data/huolong.db` 主库（`.gitignore` 已忽略 `-wal` / `-shm` / `backups/` / `feedback_uploads/`）；提交前务必停止本地服务确保 WAL 落盘，并严格遵守「A 机 `push` → B 机 `pull` 再启动」避免二进制冲突。**正式公网上线前必须改回 `data/` 忽略并将 `data/huolong.db` 从 Git 跟踪中移出**。
 - **常用命令**：
   - 启动服务：`start.bat` 或 `npm start`
+  - 下载/更新引擎：`.\update-engines.bat`
   - 静态检查：`npm run lint`
-  - 规则单测：`npm run test:rules`
+  - 规则与单元单测：`npm run test:rules`（含独立 `npm run test:db`、`npm run test:security`）
+  - 手机端画面测试：`npm run test:mobile`
   - 全量回归：`npm run verify`
+  - 依赖安全审计：`npm audit --omit=dev`
+  - 数据库备份：`npm run backup`
   - 用户管理：`npm run admin -- list` / `set-role` / `set-vip` / `set-score`
 - **关键文档**：
   - 项目详细功能说明：`README.md`
@@ -106,6 +119,8 @@
 - **2026-12-16**：所有 AI 成员开工前必须充分理解项目全貌（`README.md`、`DATABASE.md` 与对应核心源码），绝不盲改；每轮全员完成后，必须由**系统架构师亲自做最终代码与架构把关**（核对前后端契约、权限与安全边界、并发容错、视觉一致性、测试覆盖与全量文档同步），拿出顶尖工程品质。
 - **2026-12-16**：新增「用户体验官（`ux-reviewer`）」，负责及时发现页面不合适之处（尤其 4 套主题适配），提给策划纳入下一步计划并推动修复。
 - **2026-12-17**：混合模式协作分工：日常小问题使用轻量高速模型处理；涉及修改项目的任务，架构师只负责拆解、指挥和验收抽查，具体开发/美化/测试交付执行成员并行完成。
+- **2026-12-17**：以后每次迭代都不可以有测试未通过的情况（`npm run lint`、`npm run test:rules`、`npm run test:mobile`、`npm run verify`、`npm audit --omit=dev` 必须全部 100% 通过，0 错误、0 失败、0 漏洞）。
+- **2026-12-17**：新增「网络安全与反外挂工程师（`security-engineer`）」，负责公网上线级网络安全防护（XSS/CSWSH/限流/上传魔数/越权/防 DoS）与全站外挂行为检测及安全审计。
 
 ---
 
@@ -171,3 +186,11 @@
 - **核心准则**：
   - 重点排查 4 套主题一致性（严禁弹窗/页面仅适配深色背景或出现浅色主题下黑字撞深底/白字撞浅底）、移动端遮挡溢出、交互断点与视觉割裂；
   - 及时将发现的不合适之处按 `P0/P1/P2` 整理为精准到文件与元素的改进清单，提给 `game-planner` 与系统架构师纳入下一步计划并第一时间推动修复。
+
+### 7. 网络安全与反外挂工程师（`security-engineer`）
+- **工具权限**：读写文件 + 执行命令
+- **负责范围**：`app/shared/security.js`、`app/server.js` 安全中间件与 WS 升级守卫、各游戏服务端防作弊校验、管理后台安全审计与 `deploy/` 上线安全配置
+- **核心准则**：
+  - 零信任校验一切客户端入参；杜绝牌局私有信息泄露（防透视外挂）；
+  - 封堵改包伪造牌型、越回合操作、刷 AI 算力、密码暴力破解、跨站 WS 劫持（CSWSH）与畸形文件上传；
+  - 所有安全与反外挂策略必须具备自动化攻防回归用例，且阈值合理不误伤正常玩家。

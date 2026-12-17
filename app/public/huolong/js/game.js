@@ -1958,3 +1958,53 @@ function returnToLobby() {
   socket.close();
   redirectToLobby();
 }
+
+// ===================== 对局桌面快捷键 (Enter/Space 出牌与扣底, H 提示, Esc 取消选牌) =====================
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) {
+    return;
+  }
+
+  if (e.key === 'Escape') {
+    const ccOverlay = document.getElementById('cardCounterOverlay');
+    if (ccOverlay && ccOverlay.classList.contains('show')) {
+      if (typeof toggleCardCounter === 'function') toggleCardCounter(false);
+      return;
+    }
+    const lrOverlay = document.getElementById('lastRoundOverlay');
+    if (lrOverlay && lrOverlay.classList.contains('show')) {
+      lrOverlay.classList.remove('show');
+      return;
+    }
+    if (gameState.phase === 'playing' && gameState.selectedCardIds.size > 0) {
+      gameState.selectedCardIds.clear();
+      renderHand();
+      updatePlayButton();
+    } else if (gameState.phase === 'burying' && burySelectedIds.size > 0) {
+      burySelectedIds.clear();
+      renderHand();
+      updateBuryCount();
+    }
+    return;
+  }
+
+  if (e.key === 'h' || e.key === 'H') {
+    if (gameState.phase === 'playing' && gameState.currentTurn === gameState.myIndex) {
+      e.preventDefault();
+      requestPlayHint();
+    }
+    return;
+  }
+
+  if (e.key === 'Enter' || e.key === ' ') {
+    if (gameState.phase === 'burying' && gameState.myIndex === gameState.bankerIndex && burySelectedIds.size === 6) {
+      e.preventDefault();
+      confirmBury();
+    } else if (gameState.phase === 'playing' && gameState.currentTurn === gameState.myIndex && gameState.selectedCardIds.size > 0) {
+      e.preventDefault();
+      playSelectedCards();
+    }
+  }
+});

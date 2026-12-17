@@ -92,6 +92,13 @@
     .draw-offer-bar .btn-draw-accept { background: linear-gradient(180deg, #3b8bb4, #266486); color: #fff; border: 1px solid rgba(160, 224, 250, 0.55); font-weight: bold; }
     .draw-offer-bar .btn-draw-reject { background: rgba(152, 48, 48, 0.52); color: #ffd0d0; border: 1px solid rgba(240, 128, 128, 0.58); }
     @media (max-width: 600px) {
+      body.gomoku-scroll-page { padding: 10px 8px 20px; }
+      .status-wrap { gap: 6px; margin-bottom: 10px; }
+      #statusBar { font-size: 12px; padding: 4px 12px; }
+      canvas { max-height: calc(100dvh - 150px); width: auto; max-width: 100%; }
+      .toolbar { margin-top: 12px; gap: 7px; }
+      .toolbar button { padding: 6px 12px; font-size: 12px; }
+      .game-end-box, .undo-box { padding: 20px 18px; }
       .draw-offer-bar { top: auto; bottom: 16px; border-radius: 14px; padding: 8px 12px; gap: 8px; font-size: 12px; }
     }
     html[data-theme="light"] body.gomoku-scroll-page,

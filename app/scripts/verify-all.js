@@ -273,10 +273,18 @@ async function runTests(tempDb) {
     );
     if (game === 'huolong') {
       assert(idxRes.raw.includes('/js/lobby-bridge.js'), '/huolong/index.html 注入 lobby-bridge.js');
+      assert(!idxRes.raw.includes('id="themeOverlay"') && idxRes.raw.includes('toggleHuolongRoomFilter'),
+        '/huolong/index.html 已清理旧 themeOverlay 死代码且包含房态筛选');
       const rulesRes = await request('GET', '/huolong/rules.md');
       assert(rulesRes.status === 200 && (rulesRes.raw.includes('162') || rulesRes.raw.includes('分牌')), 'GET /huolong/rules.md 正常返回规则文档');
     } else {
       assert(idxRes.raw.includes('adminEnginePanel'), `/${game}/index.html 包含大厅管理员引擎配置面板`);
+      assert(idxRes.raw.includes('quickMatchBoardRoom') && idxRes.raw.includes('setBoardRoomFilter'),
+        `/${game}/index.html 包含快速开始与房态筛选工具栏`);
+      assert(idxRes.raw.includes('openBoardRulesModal'), `/${game}/index.html 包含游戏规则弹窗按钮`);
+      const boardRulesRes = await request('GET', `/${game}/rules.md`);
+      assert(boardRulesRes.status === 200 && boardRulesRes.raw.includes('基本规则'),
+        `GET /${game}/rules.md 正常返回 200 规则文档`);
     }
 
     const raRoom = await request('POST', '/api/roomAccess', {
@@ -339,6 +347,25 @@ async function runTests(tempDb) {
   assert(
     hlUtilsRes.status === 200 && hlUtilsRes.raw.includes('preloadCardStyleAssets') && hlUtilsRes.raw.includes('card-img-corner'),
     '/huolong/js/utils.js 包含 preloadCardStyleAssets 与 card-img-corner'
+  );
+
+  const [siteUtilsTxtRes, hlGameJsRes] = await Promise.all([
+    request('GET', '/js/site-utils.js'),
+    request('GET', '/huolong/js/game.js')
+  ]);
+  assert(
+    siteUtilsTxtRes.status === 200 &&
+    siteUtilsTxtRes.raw.includes('quickMatchBoardRoom') &&
+    siteUtilsTxtRes.raw.includes('setBoardRoomFilter') &&
+    siteUtilsTxtRes.raw.includes('openBoardRulesModal') &&
+    siteUtilsTxtRes.raw.includes('adminTabSecurity') &&
+    siteUtilsTxtRes.raw.includes('renderAdminSecurity') &&
+    siteUtilsTxtRes.raw.includes('data-rec-game'),
+    '/js/site-utils.js 包含战绩筛选、棋类规则弹窗、安全审计面板与大厅快速开始/筛选逻辑'
+  );
+  assert(
+    hlGameJsRes.status === 200 && hlGameJsRes.raw.includes("addEventListener('keydown'"),
+    '/huolong/js/game.js 包含桌面键盘快捷键支持'
   );
 
   console.log('\n=== 4. 偏好设置与引擎接口 ===');
@@ -788,12 +815,24 @@ async function runTests(tempDb) {
       });
 
       const doneMsgs = await Promise.all(donePromises);
+      const noCardsLeak = doneMsgs.every(dm =>
+        !Array.isArray(dm.results) || dm.results.every(r => !Object.prototype.hasOwnProperty.call(r, 'cards'))
+      );
+      assert(noCardsLeak, '攉龙 jokerClaimDone 不泄露其他玩家补牌明牌 (防透视外挂)');
       const turnIdx = doneMsgs[0].currentTurn;
       const otherIdx = (turnIdx + 1) % 4;
       const turnSocket = sockets[turnIdx];
       const otherSocket = sockets[otherIdx];
       const turnName = names[turnIdx];
       const turnHandIds = new Set((doneMsgs[turnIdx].hand || []).map(c => c.id));
+
+      // 非法重复 cardIds 出牌拦截验证（防同牌多出作弊且不取消倒计时）
+      const firstCardId = (doneMsgs[turnIdx].hand || [])[0]?.id;
+      if (firstCardId) {
+        turnSocket.sendJson({ type: 'playCards', cardIds: [firstCardId, firstCardId] });
+        const dupPlayErr = await turnSocket.waitFor((m) => m.type === 'error' && String(m.message || '').includes('重复'), 2000, 'hl dup cardIds error');
+        assert(dupPlayErr && dupPlayErr.type === 'error', '攉龙出牌包含重复 cardIds 被服务端准确拦截');
+      }
 
       // 非当前回合玩家请求提示应被拒绝/忽略
       otherSocket.sendJson({ type: 'requestHint' });
@@ -1446,6 +1485,222 @@ async function runTests(tempDb) {
       try { wB.sendJson({ type: 'leaveRoom' }); } catch (_) {}
       try { wA.close(); } catch (_) {}
       try { wB.close(); } catch (_) {}
+    }
+  }
+
+  // 10.6 战绩按游戏筛选与参数边界回归
+  {
+    const recUnauth = await request('GET', '/api/records');
+    assert(recUnauth.status === 401, '未登录访问 GET /api/records 返回 401');
+
+    const [recGomoku, recInvalid, recBigLim] = await Promise.all([
+      request('GET', '/api/records?game=gomoku&limit=30', { headers: u1.headers }),
+      request('GET', '/api/records?game=invalid_xxx', { headers: u1.headers }),
+      request('GET', '/api/records?limit=9999', { headers: u1.headers })
+    ]);
+    assert(
+      recGomoku.status === 200 && recGomoku.json?.ok === true && recGomoku.json?.game === 'gomoku' &&
+      Array.isArray(recGomoku.json?.records) && recGomoku.json.records.length >= 1 &&
+      recGomoku.json.records.every(r => r.game === 'gomoku'),
+      'GET /api/records?game=gomoku 仅返回五子棋战绩'
+    );
+    assert(
+      recInvalid.status === 200 && recInvalid.json?.ok === true && recInvalid.json?.game === 'all' &&
+      Array.isArray(recInvalid.json?.records),
+      'GET /api/records?game=invalid_xxx 非法筛选参数安全降级返回全量战绩'
+    );
+    assert(
+      recBigLim.status === 200 && Array.isArray(recBigLim.json?.records) && recBigLim.json.records.length <= 100,
+      'GET /api/records?limit=9999 安全截断上限不超过 100'
+    );
+  }
+
+  // 10.7 棋类双人并发抢同一席位防重占验证
+  {
+    const c1 = await connectWs('/ws/gomoku', u1.token);
+    const c2 = await connectWs('/ws/gomoku', u3.token);
+    try {
+      c1.sendJson({ type: 'identify', playerId: `race_g1_${Date.now()}`, name: u1Name });
+      c2.sendJson({ type: 'identify', playerId: `race_g2_${Date.now()}`, name: u3Name });
+      await Promise.all([
+        c1.waitFor(m => m.type === 'identified'),
+        c2.waitFor(m => m.type === 'identified')
+      ]);
+
+      await Promise.all([
+        (async () => {
+          c1.sendJson({ type: 'joinRoom', roomId: 8, position: 'black' });
+        })(),
+        (async () => {
+          c2.sendJson({ type: 'joinRoom', roomId: 8, position: 'black' });
+        })()
+      ]);
+
+      const [r1, r2] = await Promise.all([
+        c1.waitFor(m => m.type === 'joinedRoom' || m.type === 'error'),
+        c2.waitFor(m => m.type === 'joinedRoom' || m.type === 'error')
+      ]);
+      const joinedCount = [r1, r2].filter(m => m.type === 'joinedRoom').length;
+      const errCount = [r1, r2].filter(m => m.type === 'error').length;
+      assert(joinedCount === 1 && errCount === 1, `五子棋并发抢黑棋同一席位仅 1 人成功占座 (成功=${joinedCount}, 拦截=${errCount})`);
+    } finally {
+      try { c1.sendJson({ type: 'leaveRoom' }); } catch (_) {}
+      try { c2.sendJson({ type: 'leaveRoom' }); } catch (_) {}
+      try { c1.close(); } catch (_) {}
+      try { c2.close(); } catch (_) {}
+    }
+  }
+
+  // 10.8 移动端 375px 画面与视口响应式规范校验
+  {
+    const [loginHtmlRes, replayHtmlRes, boardCssTxtRes] = await Promise.all([
+      request('GET', '/login.html'),
+      request('GET', '/replay.html'),
+      request('GET', '/css/board-common.css')
+    ]);
+    assert(
+      loginHtmlRes.status === 200 &&
+      loginHtmlRes.raw.includes('<meta name="viewport"') &&
+      loginHtmlRes.raw.includes('max-height: 92dvh') &&
+      loginHtmlRes.raw.includes('@media (max-width: 480px)'),
+      '/login.html 包含 viewport、92dvh 弹窗防截断与 480px 移动端适配规则'
+    );
+    assert(
+      replayHtmlRes.status === 200 &&
+      replayHtmlRes.raw.includes('<meta name="viewport"') &&
+      replayHtmlRes.raw.includes('max-width: 920px') &&
+      replayHtmlRes.raw.includes('overflow-x: hidden'),
+      '/replay.html 包含 viewport 与防 375px 水平溢出规则'
+    );
+    assert(
+      boardCssTxtRes.status === 200 &&
+      boardCssTxtRes.raw.includes('.room-wrap { padding: 14px 10px; }'),
+      '/css/board-common.css 包含 520px 移动端房间紧凑适配规则'
+    );
+    assert(
+      siteUtilsTxtRes.raw.includes('.site-stats-box { max-height:90dvh; }'),
+      '/js/site-utils.js 包含移动端弹窗 90dvh 防截断适配'
+    );
+
+    for (const g of ['huolong', 'gomoku', 'xiangqi', 'go']) {
+      const raGame = await request('POST', '/api/roomAccess', {
+        headers: u1.headers,
+        body: { game: g, roomId: 1, target: 'game' }
+      });
+      const gamePage = await request('GET', `/${g}/game.html?roomId=1&t=${encodeURIComponent(raGame.json?.token || '')}`, { headers: u1.headers });
+      assert(
+        gamePage.status === 200 &&
+        gamePage.raw.includes('<meta name="viewport"') &&
+        gamePage.raw.includes('@media') &&
+        gamePage.raw.includes('100dvh'),
+        `/${g}/game.html 包含 viewport、@media 响应式与 100dvh 移动端适配`
+      );
+    }
+  }
+
+  // 10.9 上线级网络安全与反外挂端到端回归
+  {
+    // 1) 畸形 JSON 统一返回 400 纯 JSON 且不泄露堆栈
+    const badJsonRes = await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: PORT,
+        path: '/api/login',
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': 9 }
+      }, (res) => {
+        let raw = '';
+        res.on('data', c => { raw += c; });
+        res.on('end', () => {
+          let json = null;
+          try { json = JSON.parse(raw); } catch (_) {}
+          resolve({ status: res.statusCode, raw, json });
+        });
+      });
+      req.on('error', reject);
+      req.write('{bad_json');
+      req.end();
+    });
+    assert(
+      badJsonRes.status === 400 && badJsonRes.json?.ok === false && !badJsonRes.raw.includes('SyntaxError:'),
+      `畸形 JSON 请求返回 400 纯 JSON 错误且不泄露堆栈 (status=${badJsonRes.status}, body=${badJsonRes.raw.slice(0, 80)})`
+    );
+
+    // 2) 短密码注册拦截
+    const shortPwdReg = await request('POST', '/api/register', {
+      body: { username: `sp_${Date.now().toString().slice(-6)}`, email: 'sp@test.com', password: '123' }
+    });
+    assert(shortPwdReg.status === 400, '短密码 (<6 位) 注册被服务端拒绝 (400)');
+
+    // 3) 伪造图片魔数上传拦截
+    const fakeImgRes = await request('POST', '/api/huolong/feedback', {
+      headers: u1.headers,
+      body: {
+        message: '安全测试：伪造图片魔数拦截',
+        images: [{ dataUrl: 'data:image/png;base64,PGh0bWw+PC9odG1sPg==' }]
+      }
+    });
+    assert(
+      fakeImgRes.status === 200 && fakeImgRes.json?.ok === true && fakeImgRes.json?.rejectedImages === 1,
+      '反馈接口成功拦截伪造 PNG 魔数头的恶意内容 (rejectedImages=1)'
+    );
+
+    // 4) 跨站 Origin WebSocket 劫持 (CSWSH) 403 拦截
+    const cswshBlocked = await new Promise((resolve) => {
+      const wsBad = new WebSocket(`ws://127.0.0.1:${PORT}/ws/huolong?token=${encodeURIComponent(u1.token)}`, {
+        perMessageDeflate: false,
+        headers: { Origin: 'https://evil.attacker.example' }
+      });
+      wsBad.once('unexpected-response', (_req, res) => {
+        resolve(res.statusCode === 403);
+        try { wsBad.terminate(); } catch (_) {}
+      });
+      wsBad.once('open', () => {
+        resolve(false);
+        try { wsBad.close(); } catch (_) {}
+      });
+      wsBad.once('error', () => resolve(true));
+      setTimeout(() => resolve(false), 3000);
+    });
+    assert(cswshBlocked, '跨站恶意 Origin 发起 WS 升级被 403 拦截 (防 CSWSH)');
+
+    // 5) 管理后台安全审计接口权限隔离与事件入库验证
+    const secUnauth = await request('GET', '/api/admin/security', { headers: u1.headers });
+    assert(secUnauth.status === 403, '普通用户访问 /api/admin/security 返回 403');
+    const secAdminAuth = { Authorization: `Bearer ${reLogin4.json.token}` };
+    const secAdmin = await request('GET', '/api/admin/security', { headers: secAdminAuth });
+    assert(
+      secAdmin.status === 200 && secAdmin.json?.ok === true &&
+      secAdmin.json?.security?.totalEvents >= 2 &&
+      Array.isArray(secAdmin.json?.security?.recentEvents) &&
+      secAdmin.json.security.recentEvents.some(e => e.type === 'invalid_upload_magic'),
+      '管理员 GET /api/admin/security 返回 200 且已实时记录安全/反外挂事件'
+    );
+
+    // 6) 五子棋 VIP AI 提示 3 秒冷却防刷验证
+    const gm1 = await connectWs('/ws/gomoku', u1.token);
+    const gm2 = await connectWs('/ws/gomoku', u3.token);
+    try {
+      gm1.sendJson({ type: 'identify', playerId: `sec_gm1_${Date.now()}`, name: u1Name });
+      gm2.sendJson({ type: 'identify', playerId: `sec_gm2_${Date.now()}`, name: u3Name });
+      await Promise.all([gm1.waitFor(m => m.type === 'identified'), gm2.waitFor(m => m.type === 'identified')]);
+      gm1.sendJson({ type: 'joinRoom', roomId: 9, position: 'black' });
+      gm2.sendJson({ type: 'joinRoom', roomId: 9, position: 'white' });
+      await Promise.all([gm1.waitFor(m => m.type === 'joinedRoom'), gm2.waitFor(m => m.type === 'joinedRoom')]);
+      gm1.sendJson({ type: 'ready' });
+      gm2.sendJson({ type: 'ready' });
+      await Promise.all([gm1.waitFor(m => m.type === 'gameStarted'), gm2.waitFor(m => m.type === 'gameStarted')]);
+
+      gm1.sendJson({ type: 'requestAiHint' });
+      await gm1.waitFor(m => m.type === 'aiHint', 5000);
+      gm1.sendJson({ type: 'requestAiHint' });
+      const hintSpamErr = await gm1.waitFor(m => m.type === 'error' && String(m.message || '').includes('冷却'), 2000);
+      assert(hintSpamErr && hintSpamErr.type === 'error', '棋类连续刷 AI 提示触发 3 秒防刷算力冷却拦截');
+    } finally {
+      try { gm1.sendJson({ type: 'leaveRoom' }); } catch (_) {}
+      try { gm2.sendJson({ type: 'leaveRoom' }); } catch (_) {}
+      try { gm1.close(); } catch (_) {}
+      try { gm2.close(); } catch (_) {}
     }
   }
 

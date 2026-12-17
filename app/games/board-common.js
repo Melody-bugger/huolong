@@ -81,6 +81,7 @@ function createBoardRoomInfra({
   game,
   maxRooms = 10,
   userStore,
+  antiCheat = null,
   disconnectGraceMs = 60000,
   fastDisconnectGraceMs = 5000,
   turnTimeoutSec = 0,
@@ -429,6 +430,7 @@ function createBoardRoomInfra({
       ws.on('pong', () => { ws.isAlive = true; });
       ws.on('message', raw => {
         if (!checkWsRateLimit(ws)) {
+          antiCheat?.recordViolation({ username: ws.playerName, game, type: 'ws_rate_limit', detail: `${game} WS 高频发包` });
           return sendTo(ws, { type: 'error', message: '操作过于频繁，请稍后再试' });
         }
         try {

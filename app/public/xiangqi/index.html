@@ -50,6 +50,7 @@
       <button class="btn-link" onclick="openRecordsModal()">我的战绩</button>
       <button class="btn-link" onclick="openLeaderboardModal()">积分榜</button>
       <button type="button" class="btn-link" onclick="openThemeModal()">🎨 背景设置</button>
+      <button type="button" class="btn-link" onclick="openBoardRulesModal('xiangqi')">📜 游戏规则</button>
       <button class="btn-link admin-only-btn" style="display:none;" onclick="openAdminModal()">管理后台</button>
       <button class="btn-link" onclick="logout()">退出</button>
       <a class="btn-link" href="/login.html">切换游戏</a>
@@ -84,6 +85,13 @@
     </div>
   </header>
   <main>
+    <div class="board-lobby-toolbar">
+      <button type="button" class="board-quick-btn" onclick="quickMatchBoardRoom()">⚡ 快速开始</button>
+      <div class="board-filter-group" role="group" aria-label="房间筛选">
+        <button type="button" class="board-filter-btn active" data-room-filter="all" onclick="setBoardRoomFilter('all')">全部房间</button>
+        <button type="button" class="board-filter-btn" data-room-filter="joinable" onclick="setBoardRoomFilter('joinable')">仅看可加入</button>
+      </div>
+    </div>
     <h2 style="text-align:center;color:var(--board-muted);font-size:14px;margin-bottom:8px;">— 选择房间与执子 —</h2>
     <div class="rooms-grid" id="roomsGrid"></div>
   </main>

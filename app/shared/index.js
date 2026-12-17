@@ -228,9 +228,9 @@ function getMatchRecordById(id) {
   }
 }
 
-function getRecentRecords(username, limit = 30) {
+function getRecentRecords(username, limit = 30, game = '') {
   try {
-    return sqliteStore.getRecentRecordsForUser(username, limit);
+    return sqliteStore.getRecentRecordsForUser(username, limit, game);
   } catch (e) {
     console.error('读取战绩记录失败', { error: e.message });
     return [];
@@ -730,6 +730,10 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     if (!users.isValidUsername(uname)) {
       return res.status(400).json({ ok: false, message: '用户名仅支持 1-20 位中英文、数字、下划线或短横线' });
     }
+    const pwdStr = String(password);
+    if (pwdStr.length < 6 || pwdStr.length > 128) {
+      return res.status(400).json({ ok: false, message: '密码长度需为 6-128 位' });
+    }
     const mail = String(email).trim().toLowerCase();
     const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRe.test(mail)) {
@@ -763,6 +767,9 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     const { username, password } = req.body || {};
     if (!username || !password) {
       return res.status(400).json({ ok: false, message: '请输入用户名和密码' });
+    }
+    if (String(password).length > 128) {
+      return res.status(400).json({ ok: false, message: '密码格式无效' });
     }
     const vr = users.verifyUserPassword(username, password);
     if (!vr.ok || !vr.user) {
@@ -1062,7 +1069,13 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     const sess = auth.getSession(req);
     if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
     const limit = parseInt(req.query.limit, 10) || 30;
-    res.json({ ok: true, records: users.getRecentRecords(sess.username, limit) });
+    const rawGame = String(req.query.game || '').trim().toLowerCase();
+    const gameFilter = ['huolong', 'go', 'xiangqi', 'gomoku'].includes(rawGame) ? rawGame : '';
+    res.json({
+      ok: true,
+      game: gameFilter || 'all',
+      records: users.getRecentRecords(sess.username, limit, gameFilter)
+    });
   });
 
   app.get('/api/records/:id/replay', (req, res) => {
@@ -1111,6 +1124,7 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     if (!requireAdminApi(req, res)) return;
     const runtime = typeof hooks.getStats === 'function' ? (hooks.getStats() || {}) : {};
     const dbStats = users.getAdminDbStats(new Date().toISOString().slice(0, 10));
+    const secSnap = typeof hooks.getSecuritySnapshot === 'function' ? hooks.getSecuritySnapshot() : null;
     res.json({
       ok: true,
       stats: {
@@ -1121,9 +1135,16 @@ function registerSiteRoutes(app, auth, hooks = {}) {
         bannedUsers: dbStats.bannedUsers,
         uptimeSec: Number.isFinite(Number(runtime.uptimeSec)) ? Number(runtime.uptimeSec) : Math.floor(process.uptime()),
         memoryMb: Number.isFinite(Number(runtime.memoryMb)) ? Number(runtime.memoryMb) : Math.round(process.memoryUsage().rss / 1024 / 1024),
+        securityAlerts10m: secSnap ? Number(secSnap.recentAlerts10m) || 0 : 0,
         games: runtime.games || {}
       }
     });
+  });
+
+  app.get('/api/admin/security', (req, res) => {
+    if (!requireAdminApi(req, res)) return;
+    const security = typeof hooks.getSecuritySnapshot === 'function' ? hooks.getSecuritySnapshot() : null;
+    res.json({ ok: true, security });
   });
 
   app.post('/api/admin/announcement', (req, res) => {
