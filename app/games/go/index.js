@@ -29,7 +29,9 @@ const GAME = 'go';
 const KOMI = 7.5; // 贴目
 
 function attach(app, server, deps) {
-  const { auth, users: userStore } = deps;
+  const { auth, users: userStore, security } = deps;
+  const antiCheat = security && security.antiCheat;
+  const AI_HINT_COOLDOWN_MS = Math.max(0, Number(process.env.AI_HINT_COOLDOWN_MS) || 3000);
   const PUBLIC_DIR = path.join(__dirname, '../../public/go');
   const RULES_FILE = path.join(__dirname, 'rules.md');
 
@@ -133,6 +135,7 @@ function attach(app, server, deps) {
     game: GAME,
     maxRooms: MAX_ROOMS,
     userStore,
+    antiCheat,
     disconnectGraceMs: DISCONNECT_GRACE_MS,
     fastDisconnectGraceMs: FAST_DISCONNECT_GRACE_MS,
     turnTimeoutSec: parseTurnTimeoutEnv('GO_TURN_TIMEOUT_SEC', 90),
@@ -222,6 +225,7 @@ function attach(app, server, deps) {
       return sendTo(ws, { type: 'error', message: '未在房间中' });
     }
     if (idx !== gs.currentTurnIndex) {
+      antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'board_out_of_turn', detail: '围棋非当前回合落子' });
       return sendTo(ws, { type: 'error', message: '还没轮到你' });
     }
 
@@ -258,6 +262,7 @@ function attach(app, server, deps) {
 
     if (!Number.isFinite(row) || !Number.isFinite(col) ||
         row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) {
+      antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'board_illegal_move', detail: '围棋落子坐标越界' });
       return sendTo(ws, { type: 'error', message: '落子位置无效' });
     }
 
@@ -265,6 +270,7 @@ function attach(app, server, deps) {
 
     // 检查合法性
     if (!isLegalMove(gs.board, row, col, color, gs.lastMove, gs.koPoint)) {
+      antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'board_illegal_move', detail: '围棋非法落子/打劫/自杀手' });
       return sendTo(ws, { type: 'error', message: '非法落子' });
     }
 
@@ -318,14 +324,25 @@ function attach(app, server, deps) {
       return sendTo(ws, { type: 'error', message: '还没轮到你下棋' });
     }
 
+    if (player._hintInFlight) {
+      return sendTo(ws, { type: 'error', message: 'AI 正在思考中，请稍候' });
+    }
+    const now = Date.now();
+    if (AI_HINT_COOLDOWN_MS > 0 && player._lastAiHintAt && (now - player._lastAiHintAt) < AI_HINT_COOLDOWN_MS) {
+      antiCheat?.recordViolation({ username: player.name, game: GAME, type: 'ai_hint_spam', detail: '围棋 AI 提示冷却期内高频请求' });
+      return sendTo(ws, { type: 'error', message: 'AI 提示冷却中，请稍后再试' });
+    }
+    player._lastAiHintAt = now;
+    player._hintInFlight = true;
+
     // 调用 KataGo 引擎获取最佳落子
     try {
       log.debug(`${player.name} 请求 AI 提示`);
       const result = await katago.findBestMove(gs.board, gs.currentColor, gs.moveHistory);
       
       if (!result) {
-        // KataGo 不可用，尝试使用内置 AI
-        const fallbackMove = findBestMove(gs.board, gs.currentColor);
+        // KataGo 不可用，尝试使用内置 AI（透传 moveHistory 与 koPoint 避免推荐打劫点）
+        const fallbackMove = findBestMove(gs.board, gs.currentColor, gs.moveHistory, gs.koPoint);
         if (fallbackMove) {
           return sendTo(ws, {
             type: 'aiHint',
@@ -348,6 +365,8 @@ function attach(app, server, deps) {
     } catch (error) {
       console.error('[go] AI 提示失败:', error);
       sendTo(ws, { type: 'error', message: 'AI 计算失败，请稍后再试' });
+    } finally {
+      player._hintInFlight = false;
     }
   }
 

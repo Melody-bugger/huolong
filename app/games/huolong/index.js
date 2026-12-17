@@ -60,7 +60,8 @@ const QUICK_CHAT_PHRASES = {
 };
 
 function attach(app, server, deps) {
-const { auth, users: userStore } = deps;
+const { auth, users: userStore, security } = deps;
+const antiCheat = security && security.antiCheat;
 const { normalizeDealWeight, normalizeTheme, normalizeCardStyle } = userStore;
 const GAME = 'huolong';
 const wss = new WebSocket.Server({ noServer: true, perMessageDeflate: false });
@@ -196,7 +197,11 @@ function allocateDynamicPublicRoom() {
   return null;
 }
 
+const MAX_PRIVATE_ROOMS = Math.max(50, Math.min(2000, Number(process.env.HUOLONG_MAX_PRIVATE_ROOMS) || 500));
+
 function allocatePrivateRoomId() {
+  const privateCount = Object.values(rooms).filter(r => r && r.isPrivate).length;
+  if (privateCount >= MAX_PRIVATE_ROOMS) return null;
   for (let attempt = 0; attempt < 50; attempt++) {
     const id = 100000 + Math.floor(Math.random() * 900000);
     if (!rooms[id]) return id;
@@ -216,6 +221,7 @@ registerHuolongRoutes(app, {
   GAME,
   auth,
   userStore,
+  security,
   createStaticOptions,
   normalizeCardStyle,
   normalizeTheme,
@@ -227,13 +233,13 @@ registerHuolongRoutes(app, {
 
 // 定期清理长时间空置的私人房与动态公开房（防止仅创建未进入导致的残留）
 setInterval(() => {
-  const cutoff = Date.now() - 10 * 60 * 1000;
+  const cutoff = Date.now() - 5 * 60 * 1000;
   for (const [id, r] of Object.entries(rooms)) {
     if (r && (r.isPrivate || r.isDynamicPublic) && r.players.length === 0 && (r.createdAt || 0) < cutoff) {
       delete rooms[id];
     }
   }
-}, 5 * 60 * 1000).unref?.();
+}, 60 * 1000).unref?.();
 
 // 玩家注册表：playerId -> 玩家当前状态
 const playerRegistry = new Map();
@@ -352,6 +358,7 @@ wss.on('connection', (ws, req) => {
 
   ws.on('message', (raw) => {
     if (!checkWsRateLimit(ws)) {
+      antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'ws_rate_limit', detail: '攉龙 WS 高频发包' });
       return sendTo(ws, { type: 'error', message: '操作过于频繁，请稍后再试' });
     }
     try {
@@ -2002,22 +2009,22 @@ function handleBuryCards(ws, msg) {
     return false;
   }
 
-  const { cardIds } = msg;
-  if (!cardIds || cardIds.length !== 6) {
+  const { cardIds } = msg || {};
+  if (!Array.isArray(cardIds) || cardIds.length !== 6) {
+    antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'huolong_invalid_bury', detail: '扣底张数异常' });
     sendTo(ws, { type: 'error', message: '必须选择6张底牌' });
     return false;
   }
   if (new Set(cardIds).size !== 6) {
+    antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'huolong_invalid_bury', detail: '扣底包含重复牌 ID' });
     sendTo(ws, { type: 'error', message: '底牌选择存在重复，请重新选择' });
     return false;
   }
 
-  // 扣底完成后，底牌应立即不可见
-  try { broadcastToRoom(ws.roomId, { type: 'hideBottomCards' }); } catch (_) {}
-
   const banker = room.players[playerIdx];
   const buryCards = cardIds.map(id => banker.hand.find(c => c.id === id)).filter(Boolean);
   if (buryCards.length !== 6) {
+    antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'huolong_invalid_bury', detail: '扣底牌不在手牌中' });
     sendTo(ws, { type: 'error', message: '无效的牌，请重新选择' });
     return false;
   }
@@ -2031,6 +2038,9 @@ function handleBuryCards(ws, msg) {
     sendTo(ws, { type: 'error', message: '扣底失败：手牌扣除数量异常，请重新选择' });
     return false;
   }
+
+  // 扣底确认成功后立即隐藏底牌明牌
+  try { broadcastToRoom(ws.roomId, { type: 'hideBottomCards' }); } catch (_) {}
 
   if (room.gameState._autoBuryTimer) {
     clearTimeout(room.gameState._autoBuryTimer);
@@ -2208,8 +2218,7 @@ function finalizeJokerClaimPhase(room, roomId) {
       playerName: player?.name,
       requested,
       taken: taken.length,
-      jokersToBottom: jokersToBottom.length,
-      cards: taken
+      jokersToBottom: jokersToBottom.length
     });
   }
 
@@ -2296,18 +2305,25 @@ function handlePlayCards(ws, msg) {
 
   const playerIdx = room.players.findIndex(p => p.ws === ws);
   if (playerIdx !== room.gameState.currentTurn) {
+    antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'huolong_out_of_turn', detail: '非当前回合尝试出牌' });
     return sendTo(ws, { type: 'error', message: '还没到您的回合' });
   }
 
-  const { cardIds } = msg;
-  if (!cardIds || cardIds.length === 0) return sendTo(ws, { type: 'error', message: '请选择要出的牌' });
+  const { cardIds } = msg || {};
+  if (!Array.isArray(cardIds) || cardIds.length === 0) return sendTo(ws, { type: 'error', message: '请选择要出的牌' });
+  if (new Set(cardIds).size !== cardIds.length) {
+    antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'huolong_dup_cards', detail: '出牌包含重复牌 ID' });
+    return sendTo(ws, { type: 'error', message: '出牌包含重复牌张，请重新选择' });
+  }
 
   const player = room.players[playerIdx];
   const cards = cardIds.map(id => player.hand.find(c => c.id === id)).filter(Boolean);
-  if (cards.length !== cardIds.length) return sendTo(ws, { type: 'error', message: '牌不在手中' });
+  if (cards.length !== cardIds.length) {
+    antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'huolong_card_not_in_hand', detail: '尝试打出不在手牌中的牌' });
+    return sendTo(ws, { type: 'error', message: '牌不在手中' });
+  }
 
   const gs = room.gameState;
-  clearPlayTurnTimer(gs);
 
   // 首家出牌验证：多张必须同花色同点数
   if (gs.roundPlays.length === 0 && cards.length > 1) {
@@ -2348,6 +2364,9 @@ function handlePlayCards(ws, msg) {
       }
     }
   }
+
+  // 所有合法性校验通过后再清除出牌倒计时，防止非法出牌误消计时器
+  clearPlayTurnTimer(gs);
 
   // 从手牌移除
   cardIds.forEach(id => {
@@ -2497,11 +2516,22 @@ const { endRound, endGame } = createSettlementHandlers({
 });
 
 function handleChat(ws, msg) {
-  if (!ws.roomId) return;
+  const room = rooms[ws.roomId];
+  if (!room) return;
+  const player = room.players.find(p => p.ws === ws || p.playerId === ws.playerId);
+  if (!player) return;
+
+  const text = String((msg && msg.message) || '').trim().slice(0, 80);
+  if (!text) return;
+
+  const now = Date.now();
+  if (player._lastChatAt && (now - player._lastChatAt) < 1500) return;
+  player._lastChatAt = now;
+
   broadcastToRoom(ws.roomId, {
     type: 'chat',
-    playerName: ws.playerName || '匿名',
-    message: String(msg.message || '').slice(0, 80)
+    playerName: player.name || ws.playerName || '匿名',
+    message: text
   });
 }
 
@@ -2556,16 +2586,6 @@ function handleRequestHint(ws) {
 
 // ===================== 启动服务器 =====================
 ensureAllUsersDealWeight();
-
-app.use((err, req, res, next) => {
-  console.error('HTTP 请求异常', {
-    path: req.path,
-    method: req.method,
-    error: err.message
-  });
-  if (res.headersSent) return next(err);
-  res.status(500).json({ ok: false, message: '服务器错误' });
-});
 
 function checkReconnect(username) {
     const uname = String(username || '').trim();

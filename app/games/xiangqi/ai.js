@@ -157,10 +157,10 @@ function getPieceMoves(board, row, col, piece, color) {
           }
         }
       }
-      // 将帅对面（飞将）
+      // 将帅对面（飞将）：红帅向上（r--）扫描黑将，黑将向下（r++）扫描红帅
       const enemyKing = color === 1 ? 12 : 5;
-      for (let r = Math.min(row + 1, BOARD_ROWS - 1); r >= 0 && r < BOARD_ROWS; r--) {
-        if (r === row) continue;
+      const step = color === 1 ? -1 : 1;
+      for (let r = row + step; r >= 0 && r < BOARD_ROWS; r += step) {
         if (board[r][col] === enemyKing) {
           moves.push({ fromRow: row, fromCol: col, toRow: r, toCol: col });
           break;
@@ -510,7 +510,7 @@ function searchBestMove(board, color, options = {}) {
     }
   }
 
-  return bestMove;
+  return bestMove || (moves.length > 0 ? moves[0] : null);
 }
 
 /**

@@ -9,9 +9,10 @@ node_modules/
 temp_*.txt
 *.tmp
 
-# 用户数据与本地数据库
+# 用户数据与本地数据库（开发阶段私有仓库仅跟踪主库 data/huolong.db；正式公网上线前务必改回 data/ 并移出 Git 跟踪）
 users.json
-data/
+data/*
+!data/huolong.db
 .env
 
 # 调优配置临时文件

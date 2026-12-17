@@ -23,7 +23,9 @@ const FAST_DISCONNECT_GRACE_MS = 5000;
 const GAME = 'gomoku';
 
 function attach(app, server, deps) {
-  const { auth, users: userStore } = deps;
+  const { auth, users: userStore, security } = deps;
+  const antiCheat = security && security.antiCheat;
+  const AI_HINT_COOLDOWN_MS = Math.max(0, Number(process.env.AI_HINT_COOLDOWN_MS) || 3000);
   const PUBLIC_DIR = path.join(__dirname, '../../public/gomoku');
   const RULES_FILE = path.join(__dirname, 'rules.md');
 
@@ -78,6 +80,7 @@ function attach(app, server, deps) {
     game: GAME,
     maxRooms: MAX_ROOMS,
     userStore,
+    antiCheat,
     disconnectGraceMs: DISCONNECT_GRACE_MS,
     fastDisconnectGraceMs: FAST_DISCONNECT_GRACE_MS,
     turnTimeoutSec: parseTurnTimeoutEnv('GOMOKU_TURN_TIMEOUT_SEC', 45),
@@ -86,6 +89,15 @@ function attach(app, server, deps) {
 
   function createEmptyBoard() {
     return Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(0));
+  }
+
+  function isBoardFull(board) {
+    for (let r = 0; r < BOARD_SIZE; r++) {
+      for (let c = 0; c < BOARD_SIZE; c++) {
+        if (board[r][c] === 0) return false;
+      }
+    }
+    return true;
   }
 
   function startGame(roomId) {
@@ -216,6 +228,7 @@ function attach(app, server, deps) {
       return sendTo(ws, { type: 'error', message: '未在房间中' });
     }
     if (idx !== gs.currentTurnIndex) {
+      antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'board_out_of_turn', detail: '五子棋非当前回合落子' });
       return sendTo(ws, { type: 'error', message: '还没轮到你' });
     }
 
@@ -223,6 +236,7 @@ function attach(app, server, deps) {
     const col = parseInt(msg.col, 10);
     if (!Number.isFinite(row) || !Number.isFinite(col) ||
         row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) {
+      antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'board_illegal_move', detail: '五子棋落子坐标越界' });
       return sendTo(ws, { type: 'error', message: '落子位置无效' });
     }
     if (gs.board[row][col] !== 0) {
@@ -277,6 +291,37 @@ function attach(app, server, deps) {
       return;
     }
 
+    if (isBoardFull(gs.board)) {
+      gs.winner = 0;
+      clearPendingUndo(room);
+      clearTurnTimer(room);
+      clearRoomDisconnectTimers(room);
+      resetDrawState(room);
+      const matchId = recordBoardMatch(userStore, { game: GAME, room, winnerName: 'draw', scoreChanges: {}, reason: 'board_full' });
+      const endPayload = {
+        type: 'gameEnd',
+        winner: null,
+        winnerColor: 0,
+        reason: 'board_full',
+        matchId,
+        gameState: buildPublicGameState(room)
+      };
+      room.lastFinishedState = {
+        winner: null,
+        winnerColor: 0,
+        reason: 'board_full',
+        matchId,
+        gameState: endPayload.gameState
+      };
+      broadcastToRoom(ws.roomId, endPayload);
+      room.status = 'waiting';
+      room.gameState = null;
+      clearRematchState(room);
+      room.players.forEach(p => { p.ready = !!p.isBot; });
+      broadcastToRoom(ws.roomId, { type: 'readyUpdate', roomInfo: getRoomInfo(ws.roomId) });
+      return;
+    }
+
     gs.currentTurnIndex = 1 - gs.currentTurnIndex;
     gs.currentColor = stoneColorOfIndex(room, gs.currentTurnIndex);
 
@@ -319,6 +364,17 @@ function attach(app, server, deps) {
       return sendTo(ws, { type: 'error', message: '还没轮到你下棋' });
     }
 
+    if (player._hintInFlight) {
+      return sendTo(ws, { type: 'error', message: 'AI 正在思考中，请稍候' });
+    }
+    const now = Date.now();
+    if (AI_HINT_COOLDOWN_MS > 0 && player._lastAiHintAt && (now - player._lastAiHintAt) < AI_HINT_COOLDOWN_MS) {
+      antiCheat?.recordViolation({ username: player.name, game: GAME, type: 'ai_hint_spam', detail: '五子棋 AI 提示冷却期内高频请求' });
+      return sendTo(ws, { type: 'error', message: 'AI 提示冷却中，请稍后再试' });
+    }
+    player._lastAiHintAt = now;
+    player._hintInFlight = true;
+
     // 调用 Rapfi 引擎获取最佳落子
     try {
       log.debug(`${player.name} 请求 AI 提示`);
@@ -357,6 +413,8 @@ function attach(app, server, deps) {
     } catch (error) {
       console.error('[gomoku] AI 提示失败:', error);
       sendTo(ws, { type: 'error', message: 'AI 计算失败，请稍后再试' });
+    } finally {
+      player._hintInFlight = false;
     }
   }
 

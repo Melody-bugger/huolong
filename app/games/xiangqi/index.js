@@ -27,7 +27,9 @@ const FAST_DISCONNECT_GRACE_MS = 5000;
 const GAME = 'xiangqi';
 
 function attach(app, server, deps) {
-  const { auth, users: userStore } = deps;
+  const { auth, users: userStore, security } = deps;
+  const antiCheat = security && security.antiCheat;
+  const AI_HINT_COOLDOWN_MS = Math.max(0, Number(process.env.AI_HINT_COOLDOWN_MS) || 3000);
   const PUBLIC_DIR = path.join(__dirname, '../../public/xiangqi');
   const RULES_FILE = path.join(__dirname, 'rules.md');
 
@@ -83,6 +85,7 @@ function attach(app, server, deps) {
     game: GAME,
     maxRooms: MAX_ROOMS,
     userStore,
+    antiCheat,
     disconnectGraceMs: DISCONNECT_GRACE_MS,
     fastDisconnectGraceMs: FAST_DISCONNECT_GRACE_MS,
     turnTimeoutSec: parseTurnTimeoutEnv('XIANGQI_TURN_TIMEOUT_SEC', 90),
@@ -206,6 +209,7 @@ function attach(app, server, deps) {
       return sendTo(ws, { type: 'error', message: '未在房间中' });
     }
     if (idx !== gs.currentTurnIndex) {
+      antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'board_out_of_turn', detail: '象棋非当前回合走子' });
       return sendTo(ws, { type: 'error', message: '还没轮到你' });
     }
 
@@ -237,6 +241,7 @@ function attach(app, server, deps) {
     );
 
     if (!isLegal) {
+      antiCheat?.recordViolation({ username: ws.playerName, game: GAME, type: 'board_illegal_move', detail: '象棋非法走法' });
       return sendTo(ws, { type: 'error', message: '非法的走法' });
     }
 
@@ -331,6 +336,17 @@ function attach(app, server, deps) {
       return sendTo(ws, { type: 'error', message: '还没轮到你' });
     }
 
+    if (player._hintInFlight) {
+      return sendTo(ws, { type: 'error', message: 'AI 正在思考中，请稍候' });
+    }
+    const now = Date.now();
+    if (AI_HINT_COOLDOWN_MS > 0 && player._lastAiHintAt && (now - player._lastAiHintAt) < AI_HINT_COOLDOWN_MS) {
+      antiCheat?.recordViolation({ username: player.name, game: GAME, type: 'ai_hint_spam', detail: '象棋 AI 提示冷却期内高频请求' });
+      return sendTo(ws, { type: 'error', message: 'AI 提示冷却中，请稍后再试' });
+    }
+    player._lastAiHintAt = now;
+    player._hintInFlight = true;
+
     const color = stoneColorOfPlayer(player);
 
     // 优先使用 Pikafish 引擎，不可用时回退内置轻量 AI
@@ -355,6 +371,8 @@ function attach(app, server, deps) {
       } catch (err) {
         console.error('[xiangqi] AI 提示失败:', err);
         sendTo(ws, { type: 'error', message: 'AI 提示失败' });
+      } finally {
+        player._hintInFlight = false;
       }
     })();
   }

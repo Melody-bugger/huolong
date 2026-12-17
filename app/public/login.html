@@ -179,9 +179,12 @@
       padding: 28px 24px 24px;
       max-width: 460px;
       width: 100%;
+      max-height: 92dvh;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
       text-align: center;
       box-shadow: 0 26px 70px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 240, 192, 0.16);
-      overflow: hidden;
+      overflow-x: hidden;
     }
     .picker-box h2 {
       color: var(--gold-light);
@@ -429,6 +432,19 @@
       background: rgba(0, 0, 0, 0.05);
       border-color: rgba(0, 0, 0, 0.2);
       color: #222222;
+    }
+    @media (max-width: 480px) {
+      .auth-page { padding: 14px 12px; }
+      .auth-box { padding: 22px 18px 18px; border-radius: 14px; }
+      .auth-title { font-size: 22px; letter-spacing: 5px; }
+      .game-picker { padding: 10px; }
+      .picker-box { padding: 18px 14px 16px; border-radius: 14px; }
+      .picker-box h2 { font-size: 19px; letter-spacing: 4px; }
+      .picker-cards { gap: 10px; }
+      .picker-card { padding: 14px 10px; }
+      .picker-card.huolong { padding: 16px 12px; }
+      .picker-card h3 { font-size: 16px; letter-spacing: 2px; }
+      .picker-card.huolong h3 { font-size: 19px; letter-spacing: 4px; }
     }
   </style>
 </head>

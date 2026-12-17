@@ -679,12 +679,31 @@ function initBoardGameHome({ game, prefix, cap, socketName, seats, selectErrorMs
     return myPos === position;
   }
 
+  let latestRooms = [];
+  let roomFilter = 'all';
+
   function renderRooms(rooms) {
     const grid = document.getElementById('roomsGrid');
     if (!grid || !Array.isArray(rooms)) return;
+    latestRooms = rooms;
     const myName = getPName();
 
-    grid.innerHTML = rooms.map(r => {
+    const filtered = roomFilter === 'joinable'
+      ? rooms.filter(r => {
+          const players = r.players || [];
+          const amInRoom = !!myName && players.some(p => p && p.name === myName);
+          return amInRoom || (r.status !== 'playing' && (r.playerCount || 0) < 2);
+        })
+      : rooms;
+
+    if (filtered.length === 0) {
+      grid.innerHTML = `<div class="board-empty-rooms">暂无可加入的空闲房间
+        <button type="button" class="board-filter-btn" onclick="setBoardRoomFilter('all')">查看全部房间</button>
+      </div>`;
+      return;
+    }
+
+    grid.innerHTML = filtered.map(r => {
       const playing = r.status === 'playing';
       const amInRoom = !!myName && (r.players || []).some(p => p && p.name === myName);
       const statusText = playing ? '对局中' : `${r.playerCount || 0}/2 人`;
@@ -708,6 +727,46 @@ function initBoardGameHome({ game, prefix, cap, socketName, seats, selectErrorMs
         <div class="room-seats">${seatBtns}</div>
       </div>`;
     }).join('');
+  }
+
+  function setBoardRoomFilter(mode) {
+    roomFilter = mode === 'joinable' ? 'joinable' : 'all';
+    document.querySelectorAll('.board-filter-btn[data-room-filter]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.roomFilter === roomFilter);
+    });
+    if (latestRooms.length > 0) renderRooms(latestRooms);
+  }
+
+  function quickMatchBoardRoom() {
+    if (!Array.isArray(latestRooms) || latestRooms.length === 0) {
+      notify('正在加载房间列表，请稍候...', 'info');
+      return;
+    }
+    const myName = getPName();
+    if (myName) {
+      const myRoom = latestRooms.find(r => (r.players || []).some(p => p && p.name === myName));
+      if (myRoom) {
+        const me = (myRoom.players || []).find(p => p && p.name === myName);
+        enterRoom(myRoom.id, (me && me.position) || seats[0].pos);
+        return;
+      }
+    }
+    const oneWaiting = latestRooms.find(r => r.status !== 'playing' && (r.playerCount || 0) === 1);
+    if (oneWaiting) {
+      const taken = new Set((oneWaiting.players || []).map(p => p && p.position));
+      const freeSeat = seats.find(s => !taken.has(s.pos));
+      if (freeSeat) {
+        enterRoom(oneWaiting.id, freeSeat.pos);
+        return;
+      }
+    }
+    const emptyRoom = latestRooms.find(r => r.status !== 'playing' && (r.playerCount || 0) === 0);
+    if (emptyRoom) {
+      const redSeat = seats.find(s => s.pos === 'red');
+      enterRoom(emptyRoom.id, (redSeat || seats[0]).pos);
+      return;
+    }
+    notify('当前暂无空闲房间，请稍后再试', 'info');
   }
 
   async function loadRoomsFallback() {
@@ -836,6 +895,8 @@ function initBoardGameHome({ game, prefix, cap, socketName, seats, selectErrorMs
 
   window.enterRoom = enterRoom;
   window.logout = logout;
+  window.setBoardRoomFilter = setBoardRoomFilter;
+  window.quickMatchBoardRoom = quickMatchBoardRoom;
   if (engineConfig) {
     window.saveHomeEngineConfig = () => saveHomeEngineConfig();
     window.applyHomeEnginePreset = applyHomeEnginePreset;
@@ -1071,7 +1132,7 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
       const style = document.createElement('style');
       style.id = 'siteStatsModalStyle';
       style.textContent = `
-        #siteStatsOverlay, #siteCheckinOverlay, #siteAdminOverlay, #siteThemeOverlay {
+        #siteStatsOverlay, #siteCheckinOverlay, #siteAdminOverlay, #siteThemeOverlay, #siteRulesOverlay {
           display:none; position:fixed; inset:0; background:var(--panel-overlay, rgba(0,0,0,0.72));
           backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px);
           align-items:center; justify-content:center; padding:14px;
@@ -1079,8 +1140,9 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
         #siteStatsOverlay { z-index:10050; }
         #siteCheckinOverlay { z-index:10055; }
         #siteAdminOverlay { z-index:10060; }
+        #siteRulesOverlay { z-index:10062; }
         #siteThemeOverlay { z-index:10065; }
-        #siteStatsOverlay.show, #siteCheckinOverlay.show, #siteAdminOverlay.show, #siteThemeOverlay.show { display:flex; }
+        #siteStatsOverlay.show, #siteCheckinOverlay.show, #siteAdminOverlay.show, #siteThemeOverlay.show, #siteRulesOverlay.show { display:flex; }
         .site-stats-box {
           width:560px; max-width:96vw; max-height:84vh; display:flex; flex-direction:column;
           background:var(--panel-bg, #0d1b2a); color:var(--panel-text, #eee);
@@ -1176,6 +1238,13 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
         .site-theme-name { font-size:14px; font-weight:700; color:var(--panel-title); }
         .site-theme-desc { font-size:11px; color:var(--panel-dim); }
         @media (max-width: 600px) {
+          .site-stats-box { max-height:90dvh; }
+          .site-stats-head { padding:10px 12px; }
+          .site-stats-body { padding:10px 12px; font-size:12px; }
+          .site-stats-foot { padding:8px 12px; gap:6px; flex-wrap:wrap; }
+          .checkin-box { max-height:90dvh; display:flex; flex-direction:column; }
+          .site-theme-grid { gap:8px; }
+          .site-theme-card { padding:10px; }
           .checkin-grid { grid-template-columns:repeat(2, minmax(0,1fr)); }
           .checkin-day.day-7 { grid-column:span 2; }
           .admin-stats-grid { grid-template-columns:repeat(2, minmax(0,1fr)); }
@@ -1215,6 +1284,8 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
         const curTab = overlay.dataset.tab || 'records';
         if (curTab === 'leaderboard') {
           openStatsModal('leaderboard', overlay.dataset.lbRange || 'all');
+        } else if (curTab === 'records') {
+          renderRecords(document.getElementById('siteStatsBody'), overlay.dataset.recGame || 'all');
         } else {
           openStatsModal(curTab);
         }
@@ -1231,18 +1302,43 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
     return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
-  async function renderRecords(body) {
-    body.innerHTML = '<div class="site-stats-empty">正在加载战绩...</div>';
+  async function renderRecords(body, gameFilter = 'all') {
+    const gMode = ['huolong', 'gomoku', 'xiangqi', 'go'].includes(gameFilter) ? gameFilter : 'all';
+    const overlay = document.getElementById('siteStatsOverlay');
+    if (overlay) overlay.dataset.recGame = gMode;
+
+    const filterTabsHtml = `<div class="site-subtabs">
+      <button type="button" class="site-subtab${gMode === 'all' ? ' active' : ''}" data-rec-game="all">全部</button>
+      <button type="button" class="site-subtab${gMode === 'huolong' ? ' active' : ''}" data-rec-game="huolong">🎴 攉龙</button>
+      <button type="button" class="site-subtab${gMode === 'gomoku' ? ' active' : ''}" data-rec-game="gomoku">⚫ 五子棋</button>
+      <button type="button" class="site-subtab${gMode === 'xiangqi' ? ' active' : ''}" data-rec-game="xiangqi">♟️ 中国象棋</button>
+      <button type="button" class="site-subtab${gMode === 'go' ? ' active' : ''}" data-rec-game="go">⚪ 围棋</button>
+    </div>`;
+
+    const bindFilterEvents = () => {
+      body.querySelectorAll('[data-rec-game]').forEach(btn => {
+        btn.onclick = () => renderRecords(body, btn.dataset.recGame);
+      });
+    };
+
+    body.innerHTML = `${filterTabsHtml}<div class="site-stats-empty">正在加载战绩...</div>`;
+    bindFilterEvents();
     try {
-      const res = await authFetch('/api/records?limit=30');
+      const apiUrl = gMode !== 'all'
+        ? `/api/records?limit=30&game=${encodeURIComponent(gMode)}`
+        : '/api/records?limit=30';
+      const res = await authFetch(apiUrl);
       const data = await res.json();
       if (!data.ok) {
-        body.innerHTML = `<div class="site-stats-empty">${escapeHtml(data.message || '加载失败')}</div>`;
+        body.innerHTML = `${filterTabsHtml}<div class="site-stats-empty">${escapeHtml(data.message || '加载失败')}</div>`;
+        bindFilterEvents();
         return;
       }
       const list = Array.isArray(data.records) ? data.records : [];
       if (!list.length) {
-        body.innerHTML = '<div class="site-stats-empty">暂无完局战绩，快去开一局吧！</div>';
+        const emptyLabel = gMode === 'all' ? '暂无完局战绩，快去开一局吧！' : `暂无${escapeHtml(GAME_LABELS[gMode] || gMode)}完局战绩`;
+        body.innerHTML = `${filterTabsHtml}<div class="site-stats-empty">${emptyLabel}</div>`;
+        bindFilterEvents();
         return;
       }
       const me = getSiteUser()?.username || '';
@@ -1281,7 +1377,7 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
       }).join('');
       const winRate = Math.round((wins / list.length) * 100);
       const netHtml = netScore > 0 ? `<span class="score-pos">+${netScore}</span>` : netScore < 0 ? `<span class="score-neg">${netScore}</span>` : '0';
-      body.innerHTML = `<div class="site-stats-summary">
+      body.innerHTML = `${filterTabsHtml}<div class="site-stats-summary">
         <span>近期对局：<b>${list.length}</b></span>
         <span>胜场：<b>${wins}</b></span>
         <span>胜率：<b>${winRate}%</b></span>
@@ -1290,8 +1386,10 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
         <thead><tr><th>游戏</th><th>房号</th><th>胜方</th><th>积分</th><th>参战玩家</th><th>时间</th><th style="text-align:right;">复盘</th></tr></thead>
         <tbody>${rows}</tbody>
       </table></div>`;
+      bindFilterEvents();
     } catch (_) {
-      body.innerHTML = '<div class="site-stats-empty">网络错误，请稍后重试</div>';
+      body.innerHTML = `${filterTabsHtml}<div class="site-stats-empty">网络错误，请稍后重试</div>`;
+      bindFilterEvents();
     }
   }
 
@@ -1651,6 +1749,7 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
               <button type="button" id="adminTabStats" class="site-stats-tab">📊 运营概览</button>
               <button type="button" id="adminTabAnnouncement" class="site-stats-tab">📢 全站公告</button>
               <button type="button" id="adminTabFeedbacks" class="site-stats-tab">玩家反馈</button>
+              <button type="button" id="adminTabSecurity" class="site-stats-tab">🛡️ 安全审计</button>
             </div>
             <button type="button" class="site-stats-close" id="adminCloseBtn">×</button>
           </div>
@@ -1669,6 +1768,7 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
       document.getElementById('adminTabStats').onclick = () => openAdminModal('stats');
       document.getElementById('adminTabAnnouncement').onclick = () => openAdminModal('announcement');
       document.getElementById('adminTabFeedbacks').onclick = () => openAdminModal('feedbacks');
+      document.getElementById('adminTabSecurity').onclick = () => openAdminModal('security');
       document.getElementById('adminRefreshBtn').onclick = () => {
         const curTab = overlay.dataset.tab || 'users';
         if (curTab === 'users') window.adminSearchUsers();
@@ -2046,6 +2146,69 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
     }
   }
 
+  async function renderAdminSecurity(body) {
+    body.innerHTML = '<div class="site-stats-empty">正在加载安全审计数据...</div>';
+    try {
+      const res = await authFetch('/api/admin/security');
+      const data = await res.json().catch(() => ({}));
+      if (!data.ok || !data.security) {
+        body.innerHTML = `<div class="site-stats-empty">${escapeHtml(data.message || '暂无安全审计数据')}</div>`;
+        return;
+      }
+      const s = data.security;
+      const highList = Array.isArray(s.highRiskUsers) ? s.highRiskUsers : [];
+      const events = Array.isArray(s.recentEvents) ? s.recentEvents : [];
+
+      const highRiskHtml = highList.length
+        ? `<div class="site-stats-summary" style="margin-bottom:8px;"><b>高风险账号（近 ${Number(s.windowMinutes) || 10} 分钟风险分 ≥ 20）</b></div>
+          <div class="admin-table-wrap" style="margin-bottom:14px;"><table class="site-stats-table">
+            <thead><tr><th>账号</th><th>风险分</th><th>触发次数</th><th>最近类型</th><th>最近时间</th></tr></thead>
+            <tbody>${highList.map(u => `<tr>
+              <td>${escapeHtml(u.username)}</td>
+              <td class="score-neg">${Number(u.score) || 0}</td>
+              <td>${Number(u.hits) || 0}</td>
+              <td>${escapeHtml(u.lastType || '-')}</td>
+              <td class="site-stats-dim">${escapeHtml(formatTime(u.lastAt))}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>`
+        : '';
+
+      const eventsHtml = events.length
+        ? `<div class="admin-table-wrap"><table class="site-stats-table">
+            <thead><tr><th>时间</th><th>账号</th><th>游戏</th><th>事件类型</th><th>详情</th><th>分值</th></tr></thead>
+            <tbody>${events.map(ev => `<tr>
+              <td class="site-stats-dim" style="white-space:nowrap;">${escapeHtml(formatTime(ev.ts))}</td>
+              <td>${escapeHtml(ev.username || '-')}</td>
+              <td>${escapeHtml(GAME_LABELS[ev.game] || ev.game || '-')}</td>
+              <td><code>${escapeHtml(ev.type || '-')}</code></td>
+              <td title="${escapeHtml(ev.detail || '')}" style="max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(ev.detail || '-')}</td>
+              <td class="score-neg">+${Number(ev.weight) || 0}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>`
+        : '<div class="site-stats-empty">近 10 分钟内无异常或作弊拦截记录，系统运行正常</div>';
+
+      body.innerHTML = `<div class="admin-stats-grid">
+        <div class="admin-stat-card">
+          <div class="admin-stat-label">近${Number(s.windowMinutes) || 10}分钟拦截</div>
+          <div class="admin-stat-val ${s.recentAlerts10m > 0 ? 'is-neg' : 'is-pos'}">${Number(s.recentAlerts10m) || 0}</div>
+          <div class="admin-stat-sub">累计记录 ${Number(s.totalEvents) || 0} 次</div>
+        </div>
+        <div class="admin-stat-card">
+          <div class="admin-stat-label">高风险账号数</div>
+          <div class="admin-stat-val ${highList.length > 0 ? 'is-accent' : ''}">${highList.length}</div>
+          <div class="admin-stat-sub">强踢阈值 ${Number(s.kickThreshold) || 100} 分</div>
+        </div>
+        <div class="admin-stat-card">
+          <div class="admin-stat-label">自动强踢次数</div>
+          <div class="admin-stat-val ${s.kickedCount > 0 ? 'is-neg' : ''}">${Number(s.kickedCount) || 0}</div>
+          <div class="admin-stat-sub">${s.autoKick ? '自动风控已开启' : '仅记录不强踢'}</div>
+        </div>
+      </div>${highRiskHtml}${eventsHtml}`;
+    } catch (_) {
+      body.innerHTML = '<div class="site-stats-empty">加载安全审计数据失败</div>';
+    }
+  }
+
   function openAdminModal(tab = 'users') {
     if (!getAdminEnabledFromSession()) {
       showNotification('仅管理员可访问', 'error');
@@ -2058,16 +2221,21 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
     document.getElementById('adminTabStats').classList.toggle('active', tab === 'stats');
     document.getElementById('adminTabAnnouncement').classList.toggle('active', tab === 'announcement');
     document.getElementById('adminTabFeedbacks').classList.toggle('active', tab === 'feedbacks');
+    const secTabBtn = document.getElementById('adminTabSecurity');
+    if (secTabBtn) secTabBtn.classList.toggle('active', tab === 'security');
     const hint = document.getElementById('adminFootHint');
     if (hint) {
       hint.textContent = tab === 'users'
         ? '提示：修改积分、VIP、角色或封禁状态后，点击右侧「保存」生效'
-        : (tab === 'announcement' ? '提示：公告保存后立即在登录页与四大游戏大厅顶部生效' : '');
+        : (tab === 'announcement'
+          ? '提示：公告保存后立即在登录页与四大游戏大厅顶部生效'
+          : (tab === 'security' ? '提示：实时监控高频发包、跨站 WS、伪造牌型、AI 刷算力与图片魔数校验' : ''));
     }
     const body = document.getElementById('adminModalBody');
     if (tab === 'stats') renderAdminStats(body);
     else if (tab === 'announcement') renderAdminAnnouncement(body);
     else if (tab === 'feedbacks') renderAdminFeedbacks(body);
+    else if (tab === 'security') renderAdminSecurity(body);
     else renderAdminUsers(body);
   }
 
@@ -2176,10 +2344,115 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
 
   window.openThemeModal = openThemeModal;
 
+  // ===================== 棋类游戏规则弹窗（动态加载 rules.md） =====================
+  const _boardRulesCache = {};
+  const BOARD_RULES_TITLES = {
+    gomoku: '📜 五子棋游戏规则',
+    xiangqi: '📜 中国象棋游戏规则',
+    go: '📜 围棋游戏规则'
+  };
+
+  function formatSafeRulesMarkdown(md) {
+    const lines = String(md || '').split(/\r?\n/);
+    const out = [];
+    let inList = false;
+    const closeList = () => {
+      if (inList) {
+        out.push('</ul>');
+        inList = false;
+      }
+    };
+    const inlineFmt = (raw) => escapeHtml(raw)
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/`([^`]+)`/g, '<code style="padding:1px 5px;border-radius:4px;background:var(--panel-field-bg,rgba(128,128,128,0.16));font-size:12px;">$1</code>');
+
+    for (const line of lines) {
+      const t = line.trim();
+      if (!t) {
+        closeList();
+        continue;
+      }
+      if (t.startsWith('### ')) {
+        closeList();
+        out.push(`<h4 style="margin:12px 0 6px;color:var(--panel-title);font-size:14px;">${inlineFmt(t.slice(4))}</h4>`);
+      } else if (t.startsWith('## ')) {
+        closeList();
+        out.push(`<h3 style="margin:14px 0 6px;color:var(--panel-title);font-size:15px;">${inlineFmt(t.slice(3))}</h3>`);
+      } else if (t.startsWith('# ')) {
+        closeList();
+      } else if (t.startsWith('- ')) {
+        if (!inList) {
+          out.push('<ul style="margin:6px 0;padding-left:20px;line-height:1.7;">');
+          inList = true;
+        }
+        out.push(`<li>${inlineFmt(t.slice(2))}</li>`);
+      } else {
+        closeList();
+        out.push(`<p style="margin:6px 0;line-height:1.65;">${inlineFmt(t)}</p>`);
+      }
+    }
+    closeList();
+    return out.join('');
+  }
+
+  function ensureBoardRulesModalDom() {
+    ensureStatsModalDom();
+    let overlay = document.getElementById('siteRulesOverlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'siteRulesOverlay';
+      overlay.innerHTML = `
+        <div class="site-stats-box" style="width:540px;max-width:96vw;" onclick="event.stopPropagation()">
+          <div class="site-stats-head">
+            <div class="site-stats-title" id="siteRulesTitle">📜 游戏规则</div>
+            <button type="button" class="site-stats-close" id="siteRulesCloseBtn">×</button>
+          </div>
+          <div class="site-stats-body" id="siteRulesBody" style="font-size:13px;"></div>
+          <div class="site-stats-foot">
+            <span class="site-stats-foot-hint">按 Esc 或点击遮罩关闭</span>
+            <button type="button" class="site-stats-btn" id="siteRulesCloseFootBtn">关闭</button>
+          </div>
+        </div>`;
+      overlay.addEventListener('click', () => overlay.classList.remove('show'));
+      document.body.appendChild(overlay);
+      document.getElementById('siteRulesCloseBtn').onclick = () => overlay.classList.remove('show');
+      document.getElementById('siteRulesCloseFootBtn').onclick = () => overlay.classList.remove('show');
+    }
+    return overlay;
+  }
+
+  async function openBoardRulesModal(game) {
+    const g = String(game || '').trim().toLowerCase();
+    if (!BOARD_RULES_TITLES[g]) return;
+    const overlay = ensureBoardRulesModalDom();
+    const titleEl = document.getElementById('siteRulesTitle');
+    const bodyEl = document.getElementById('siteRulesBody');
+    if (titleEl) titleEl.textContent = BOARD_RULES_TITLES[g];
+    overlay.classList.add('show');
+
+    if (_boardRulesCache[g]) {
+      if (bodyEl) bodyEl.innerHTML = _boardRulesCache[g];
+      return;
+    }
+    if (bodyEl) bodyEl.innerHTML = '<div class="site-stats-empty">正在加载规则说明...</div>';
+    try {
+      const res = await fetch(`/${g}/rules.md`, { credentials: 'include' });
+      if (!res.ok) throw new Error('加载失败');
+      const md = await res.text();
+      const html = formatSafeRulesMarkdown(md) || '<div class="site-stats-empty">暂无规则说明</div>';
+      _boardRulesCache[g] = html;
+      if (bodyEl) bodyEl.innerHTML = html;
+    } catch (_) {
+      if (bodyEl) bodyEl.innerHTML = '<div class="site-stats-empty">规则加载失败，请稍后重试</div>';
+    }
+  }
+
+  window.openBoardRulesModal = openBoardRulesModal;
+
   // Esc 键统一关闭全局弹窗
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    ['siteThemeOverlay', 'siteAdminOverlay', 'siteCheckinOverlay', 'siteStatsOverlay'].forEach(id => {
+    ['siteThemeOverlay', 'siteRulesOverlay', 'siteAdminOverlay', 'siteCheckinOverlay', 'siteStatsOverlay'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.classList.remove('show');
     });

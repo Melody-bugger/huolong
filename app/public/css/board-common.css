@@ -319,3 +319,79 @@ html[data-theme="yellow"] #reconnectOverlay {
   background: rgba(0, 0, 0, 0.45);
   color: #ffffff;
 }
+
+/* 棋类大厅工具栏（快速开始 + 房态筛选，复用 --board-* 主题变量） */
+.board-lobby-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 auto 12px;
+  padding: 0 12px;
+}
+.board-quick-btn {
+  padding: 7px 18px;
+  border-radius: 999px;
+  border: 1px solid var(--board-border-strong);
+  background: var(--board-btn-bg);
+  color: var(--board-accent);
+  font-size: 13px;
+  font-weight: bold;
+  cursor: pointer;
+  transition: transform 0.16s ease, background 0.2s ease, border-color 0.2s ease;
+}
+.board-quick-btn:hover {
+  border-color: var(--board-accent);
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+}
+.board-filter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--board-border);
+  background: var(--board-panel-bg);
+}
+.board-filter-btn {
+  padding: 5px 13px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--board-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.board-filter-btn:hover {
+  color: var(--board-accent);
+}
+.board-filter-btn.active {
+  background: var(--board-btn-bg);
+  border-color: var(--board-border-strong);
+  color: var(--board-accent);
+  font-weight: bold;
+}
+.board-empty-rooms {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 28px 16px;
+  color: var(--board-muted);
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+@media (max-width: 520px) {
+  .board-lobby-toolbar { gap: 8px; }
+  .board-quick-btn { padding: 6px 14px; font-size: 12px; }
+  .board-filter-btn { padding: 4px 10px; font-size: 11px; }
+  .room-wrap { padding: 14px 10px; }
+  .seats { margin: 18px 0; gap: 10px; }
+  .seat-box { padding: 12px 8px; min-height: 108px; }
+  .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+  .actions button { margin: 0; padding: 8px 18px; font-size: 13px; }
+}

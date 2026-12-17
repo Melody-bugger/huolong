@@ -12,6 +12,7 @@ function registerHuolongRoutes(app, ctx) {
     GAME,
     auth,
     userStore,
+    security,
     createStaticOptions,
     normalizeCardStyle,
     normalizeTheme,
@@ -20,6 +21,15 @@ function registerHuolongRoutes(app, ctx) {
     allocatePrivateRoomId,
     allocateDynamicPublicRoom
   } = ctx;
+
+  const antiCheat = security && security.antiCheat;
+  const verifyImageMagicBytes = (security && security.verifyImageMagicBytes) || (() => true);
+  const createRoomLimiter = security && security.createSlidingWindowLimiter
+    ? security.createSlidingWindowLimiter({ windowMs: 60 * 1000, maxHits: 8 })
+    : null;
+  const pwdFailLimiter = security && security.createSlidingWindowLimiter
+    ? security.createSlidingWindowLimiter({ windowMs: 60 * 1000, maxHits: 15 })
+    : null;
 
   // 页面访问保护：未登录禁止直接访问其它 html
   app.use((req, res, next) => {
@@ -199,19 +209,39 @@ function registerHuolongRoutes(app, ctx) {
     ensureDir(FEEDBACK_DIR);
 
     const savedImages = [];
+    let rejectedImages = 0;
     const list = Array.isArray(images) ? images.slice(0, 3) : [];
     for (const it of list) {
       try {
         const dataUrl = String(it && it.dataUrl ? it.dataUrl : '');
-        if (!dataUrl.startsWith('data:image/')) continue;
+        if (!dataUrl.startsWith('data:image/')) {
+          if (dataUrl) rejectedImages++;
+          continue;
+        }
         const m = dataUrl.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i);
-        if (!m) continue;
+        if (!m) {
+          rejectedImages++;
+          continue;
+        }
         const ext = (m[1] || 'png').toLowerCase().replace('jpg', 'jpeg');
         const b64 = m[2] || '';
-        if (!b64 || b64.length > 1.5 * 1024 * 1024) continue;
+        if (!b64 || b64.length > 1.5 * 1024 * 1024) {
+          rejectedImages++;
+          continue;
+        }
 
         const buf = Buffer.from(b64, 'base64');
         const safeExt = ext === 'jpeg' ? 'jpg' : ext;
+        if (!verifyImageMagicBytes(buf, safeExt)) {
+          rejectedImages++;
+          antiCheat?.recordViolation({
+            username: sess.username,
+            game: GAME,
+            type: 'invalid_upload_magic',
+            detail: `上传伪造 ${safeExt} 图片魔数头`
+          });
+          continue;
+        }
         const fname = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}.${safeExt}`;
         const fpath = path.join(FEEDBACK_DIR, fname);
         fs.writeFileSync(fpath, buf);
@@ -230,7 +260,7 @@ function registerHuolongRoutes(app, ctx) {
       return res.status(500).json({ ok: false, message: '保存反馈失败' });
     }
 
-    return res.json({ ok: true, message: '反馈已提交，感谢！' });
+    return res.json({ ok: true, message: '反馈已提交，感谢！', rejectedImages });
   });
 
   // 更新用户偏好（卡牌风格 / 主题背景）
@@ -260,6 +290,9 @@ function registerHuolongRoutes(app, ctx) {
   app.post('/api/huolong/rooms/create', (req, res) => {
     const sess = auth.getSession(req);
     if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+    if (createRoomLimiter && !createRoomLimiter.check(sess.username).ok) {
+      return res.status(429).json({ ok: false, message: '创建房间过于频繁，请稍后再试' });
+    }
     const password = String((req.body && req.body.password) || '').trim().slice(0, 16);
     const roomId = allocatePrivateRoomId();
     if (!roomId) return res.status(503).json({ ok: false, message: '房间已满，请稍后再试' });
@@ -279,6 +312,15 @@ function registerHuolongRoutes(app, ctx) {
     const alreadyIn = room.players.some(p => p && !p.isBot && p.name === sess.username);
     if (!alreadyIn) {
       if (room.password && room.password !== password) {
+        if (pwdFailLimiter && !pwdFailLimiter.check(`${sess.username}:${roomId}`).ok) {
+          antiCheat?.recordViolation({
+            username: sess.username,
+            game: GAME,
+            type: 'room_pwd_bruteforce',
+            detail: `频繁尝试私人房 #${roomId} 密码`
+          });
+          return res.status(429).json({ ok: false, message: '密码尝试次数过多，请稍后再试' });
+        }
         return res.status(403).json({ ok: false, message: '房间密码错误' });
       }
       if (room.status === 'playing' || room.players.length >= 4) {

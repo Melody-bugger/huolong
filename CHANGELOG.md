@@ -592,3 +592,82 @@
   - 更新引擎或模型/权重时先将旧文件隔离至 `_backup_old_*`，新文件经冒烟测试通过后自动删除旧文件/旧同级权重并输出清理清单（若测试失败则自动回滚恢复旧文件）。
   - 流程末尾新增 `verifyProjectBoot()`：自动申请空闲端口与临时 SQLite 库启动 `app/server.js`，校验 `/health` 确认三引擎全部正常后优雅关闭子进程、清理临时库并打印完整汇总报告；新增 `--verify-only` 与 `--no-boot-verify` 参数，同时静默 `pikafish bench` 控制台刷屏。
 - **验证与文档同步**：同步更新 `README.md`、`DEPLOY.md`、`CHANGELOG.md`；`node --check`、`npm run lint`、`cmd /c update-engines.bat --check`、`cmd /c update-engines.bat --verify-only`、`npm run test:rules` 与 `npm run verify` 全部通过。
+
+
+---
+
+## [阶段 46] 修复中国象棋双向飞将规则、全站实用功能优化与测试全面加固
+- **修复中国象棋飞将规则 Bug（`app/games/xiangqi/ai.js`）**：
+  - 修复 `getPieceMoves` 中将/帅（`case 5`）飞将照面检测始终向 `r--`（上方）扫描且起点受 `row+1` 干扰的缺陷，改为红帅向上（`r--`）扫描黑将、黑将向下（`r++`）扫描红帅，彻底修复红黑双方移开中间阻挡子导致将帅照面未被拦截的规则漏洞。
+- **实用功能优化与死代码清理**：
+  - **我的战绩按游戏筛选（`app/shared/db.js`、`app/shared/index.js`、`app/public/js/site-utils.js`）**：`GET /api/records` 支持 `?game=huolong|gomoku|xiangqi|go` 白名单筛选（非法值安全降级全量），前端「我的战绩」弹窗新增 5 个筛选标签并随筛选实时计算近期场次/胜率/净积分。
+  - **三款棋类大厅「⚡ 快速开始」与「全部/仅看可加入」筛选（`app/public/js/site-utils.js`、`app/public/css/board-common.css`、`app/public/{gomoku,xiangqi,go}/index.html`）**：自动优先匹配 1 人等待桌或空房先手席位（若本人已在房内则直接返回），新增房态筛选工具栏并全面适配 4 套主题与 375px 手机竖屏。
+  - **攉龙大厅房态筛选、死代码清理与对局快捷键（`app/public/huolong/index.html`、`js/home.js`、`game.html`、`js/game.js`）**：新增「仅看可加入」筛选按钮；清理已废弃的旧 `#themeOverlay` DOM 与冗余主题保存代码；对局页新增 PC 键盘快捷键（`Enter` / `Space` 出牌与确认扣底、`H` 触发智能提示、`Esc` 关闭浮层或清空已选牌）。
+- **测试体系全面扩充与验证**：
+  - **攉龙单元测试（`app/scripts/test-huolong-rules.js`）**：由 13 项扩充至 **22 项**，覆盖 `endRound` 赢家判定与 `endGame` 抠底/打通/3大王/机器人不记分等全部结算分支。
+  - **棋类单元测试（新增 `app/scripts/test-board-rules.js` 并接入 `npm run test:rules`）**：新增 **14 项**单测覆盖五子棋 5 连/兜底 AI、中国象棋蹩马腿/塞象眼/炮/兵/双向飞将/应将与兜底 AI、围棋气数/提子/禁着点/打劫 Ko/数子。
+  - **全站回归测试（`app/scripts/verify-all.js`）**：由 167 项扩充至 **178 项**，新增战绩筛选/参数边界校验、前端死代码与快捷键静态校验、五子棋双人并发抢同一席位防重占验证。
+- **验证结果**：`npm run lint` **0 报错**，`npm run test:rules` **36/36 通过**（攉龙 22 项 + 棋类 14 项），`npm run verify` **178/178 全部通过（失败 0 项）**，`npm audit --omit=dev` **0 漏洞**；同步更新 `README.md`。
+
+
+---
+
+## [阶段 47] 核心防作弊与规则漏洞加固、棋类规则弹窗与数据库层单测
+- **后端防作弊与规则隐患修复**：
+  - **攉龙（`app/games/huolong/index.js`）**：`handlePlayCards` 增加 `Array.isArray` 与重复牌 `cardIds` 拦截，并将 `clearPlayTurnTimer` 延后至全部出牌合法性校验通过后执行（防止非法出牌误取消 30 秒倒计时）；`handleBuryCards` 延后 `hideBottomCards` 至庄家扣底校验成功之后。
+  - **五子棋（`app/games/gomoku/index.js`）**：新增 `isBoardFull` 满盘检测，15×15 棋盘落满未分胜负时自动按和棋结算（`reason: 'board_full'`，双方不扣分并保存棋谱）。
+  - **围棋 / 中国象棋（`app/games/go/index.js`、`app/games/xiangqi/ai.js`）**：围棋引擎不可用回退内置 AI 时透传 `moveHistory` 与 `koPoint` 防止推荐打劫点；象棋 `searchBestMove` 超时时保底返回首个合法走法而非 `null`。
+- **棋类规则文档与全站统一规则弹窗**：
+  - 新增 `app/games/gomoku/rules.md`、`app/games/xiangqi/rules.md`、`app/games/go/rules.md`（修复 `/<game>/rules.md` 404）。
+  - `app/public/js/site-utils.js` 新增安全 Markdown 渲染与 `openBoardRulesModal`（支持 4 套主题与 `Esc` 关闭），三大棋类大厅顶栏接入「📜 游戏规则」按钮。
+- **测试体系再加固**：
+  - 新增 `app/scripts/test-db-unit.js`（7 组综合用例覆盖用户原子更新、会话管理、7 日签到事务、战绩筛选、双榜封禁过滤、公告与反馈落库，并在 `package.json` 新增 `npm run test:db` 且串联进 `npm run test:rules`）。
+  - `app/scripts/verify-all.js` 扩充至 **185 项**（新增三款棋类 `rules.md` 200、大厅规则弹窗按钮、攉龙重复 `cardIds` 出牌拦截等回归校验）。
+- **验证结果**：`npm run lint` **0 报错**，`npm run test:rules` **43/43 通过**（攉龙 22 项 + 棋类 14 项 + SQLite 数据库 7 项），`npm run verify` **185/185 全部通过（失败 0 项）**，`npm audit --omit=dev` **0 漏洞**；同步更新 `README.md`。
+
+
+---
+
+## [阶段 48] 全站 375px 手机端画面优化与真实无头 Chrome 自动化测试
+- **全站 375px 手机竖屏布局加固**：
+  - `app/public/login.html`：为 `.picker-box` 增加 `max-height: 92dvh; overflow-y: auto` 防止短屏手机裁切，并补充 `@media (max-width: 480px)` 紧凑间距。
+  - `app/public/xiangqi/game.html` & `app/public/go/game.html`：改为 `100dvh` 动态视口防手机地址栏遮挡，新增 `@media (max-width: 600px)` 紧凑顶栏与终局弹窗。
+  - `app/public/gomoku/game.html` & `app/public/huolong/game.html`：补充手机端紧凑内边距、棋盘防超屏与防水平溢出保护。
+  - `app/public/css/board-common.css` & `app/public/js/site-utils.js`：补充 520px 棋类房间紧凑排布与 90dvh 弹窗防截断。
+  - **实测发现并修复 `app/public/replay.html` 375px 溢出 8px Bug**：将 `.replay-shell` 由 `width: min(920px, 98vw)` 修正为 `width: 100%; max-width: 920px; box-sizing: border-box;` 并加 `overflow-x: hidden`，消除真实手机下 `scrollWidth=383/375` 溢出。
+- **新增零依赖真实无头 Chrome 手机端测试（`app/scripts/test-mobile-ui.js`、`package.json`）**：
+  - 通过 Node 内置子进程 + 项目已有 `ws` 直连本地 Chrome CDP，在 `375×812`（`deviceScaleFactor: 2`, `mobile: true`）视口下实测全站 **24 项**（登录、选游、签到、战绩、排行榜、浅色主题切换、四大游戏大厅/规则弹窗/房间/对局、复盘页及 0 JS 异常）。
+- **回归测试扩容（`app/scripts/verify-all.js`）**：新增 8 项移动端 viewport、响应式 `@media` 与 `100dvh` 规范断言。
+- **验证结果**：`npm run lint` **0 报错**，`npm run test:rules` **43/43 通过**，`npm run test:mobile` **24/24 通过**，`npm run verify` **193/193 全部通过（失败 0 项）**，`npm audit --omit=dev` **0 漏洞**；同步更新 `README.md`。
+
+
+---
+
+## [阶段 49] 公网上线网络安全底座与反外挂检测模块
+- **团队与规范升级（`AGENTS.md`）**：新增「网络安全与反外挂工程师（`security-engineer`）」，并固化“每次迭代必须 100% 通过全部测试（0 错误/0 失败/0 漏洞）”长期记忆。
+- **核心安全与反外挂模块（`app/shared/security.js`）**：零第三方依赖实现 PNG/JPG/WebP 二进制魔数校验、WebSocket `Origin` 校验（支持 `ALLOWED_ORIGINS` 白名单防 CSWSH 跨站劫持）、单 IP 并发 WS 连接限制（`createIpConnLimiter`）、通用滑动窗口限流（`createSlidingWindowLimiter`）与 10 分钟滑动窗口反外挂风险计分/达阈值自动强踢（`createAntiCheatGuard`）。
+- **服务端接入与错误兜底（`app/server.js`、`app/shared/index.js`）**：新增 `Permissions-Policy` 与 `X-DNS-Prefetch-Control` 响应头、`upgrade` 阶段拦截 CSWSH 与单 IP 超限连接、全局 JSON 安全错误兜底中间件（禁止向公网泄露堆栈与路径）；收紧注册/登录密码长度护栏（6–128 位）；新增管理员安全审计接口 `GET /api/admin/security` 与 `stats.securityAlerts10m`。
+- **单元测试（`app/scripts/test-security-unit.js`、`package.json`）**：新增 7 项安全与反外挂核心单测，接入 `npm run test:security` 与 `npm run test:rules`。
+- **验证结果**：`npm run lint` **0 报错**，`npm run test:rules` **50/50 通过**，`npm run test:mobile` **24/24 通过**，`npm run verify` **193/193 通过**，`npm audit --omit=dev` **0 漏洞**。
+
+
+---
+
+## [阶段 50] 游戏层反外挂堵漏、算力防刷与后台「🛡️ 安全审计」面板
+- **攉龙安全与防作弊加固（`app/games/huolong/index.js`、`routes.js`）**：
+  - 移除 `jokerClaimDone` 广播中的 `cards` 明牌泄露字段，彻底封堵 WS 抓包透视外挂；
+  - 接入 `antiCheat` 上报非当前回合出牌、重复 `cardIds`、不在手牌出牌、非法扣底与 WS 高频刷包；
+  - 为 `handleChat` 补充在房校验与 1.5 秒冷却防刷屏；私人房限制上限（`HUOLONG_MAX_PRIVATE_ROOMS` 默认 500）并每分钟清理 5 分钟空置私人房；
+  - 反馈图片上传强制校验二进制魔数（拦截伪造图片返回 `rejectedImages`），私人房创建与密码错误接入滑动窗口防暴力破解；移除 `huolong/index.js` 重复的旧 500 错误中间件。
+- **三款棋类 AI 算力防刷与风控上报（`app/games/{go,xiangqi,gomoku}/index.js`、`board-common.js`）**：为 AI 提示增加 `_hintInFlight` 并发互斥锁与 3 秒冷却（`AI_HINT_COOLDOWN_MS`），越回合、非法落子/走子与 WS 限流统一上报 `antiCheat`。
+- **管理后台「🛡️ 安全审计」面板（`app/public/js/site-utils.js`）**：新增第 5 个标签页实时展示近 10 分钟拦截数、高风险账号排行、自动强踢次数与事件流水（全量 XSS 转义，适配 4 套主题与 375px 手机端）。
+- **回归扩容（`app/scripts/verify-all.js`）**：扩充至 **201 项**（新增畸形 JSON 返回 400、短密码 400、伪造 PNG 魔数拦截、CSWSH 403 拦截、`/api/admin/security` 审计校验、棋类 AI 提示冷却防刷与 `jokerClaimDone` 无明牌泄露校验）。
+- **验证结果**：`npm run lint` **0 报错**，`npm run test:rules` **50/50 通过**，`npm run test:mobile` **24/24 通过**，`npm run verify` **201/201 全部通过（失败 0 项）**，`npm audit --omit=dev` **0 漏洞**。
+
+
+---
+
+## [阶段 51] 公网上线运维加固、手机端深测扩充与全文档同步
+- **运维配置与检查清单（`deploy/.env.example`、`DEPLOY.md`）**：补充 `ALLOWED_ORIGINS`、`WS_MAX_CONN_PER_IP`、`ANTICHEAT_AUTO_KICK`、`ANTICHEAT_KICK_SCORE`、`HUOLONG_MAX_PRIVATE_ROOMS`、`AI_HINT_COOLDOWN_MS` 生产环境变量说明，并在 `DEPLOY.md` 增补「公网上线前网络安全与反外挂检查清单」。
+- **手机端深测扩充（`app/scripts/test-mobile-ui.js`）**：在真实无头 Chrome `375×812` 视口下新增 4 套全站主题切换实测（`light`/`eye`/`yellow`/`dark`）与超级管理员后台全部 5 个标签页（含「🛡️ 安全审计」）实测，**32/32 全部零溢出通过**。
+- **全文档同步与最终验收**：同步更新 `README.md` 与 `CHANGELOG.md`；`npm run lint` **0 报错**、`npm run test:rules` **50/50 通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **201/201 通过（失败 0 项）**、`npm audit --omit=dev` **0 漏洞**。
