@@ -1,0 +1,554 @@
+# 项目优化更新记录 (CHANGELOG)
+
+每次优化后均通过自动化回归测试（`npm run verify`）验证现有功能未发生变化。
+
+---
+
+## [阶段 1] 建立自动化回归测试基准
+- **新增** `app/scripts/verify-all.js`：全项目自动化回归测试套件，覆盖健康检查、账户注册/登录/修改密码/登出、页面访问令牌、静态牌面加载、偏好设置持久化、引擎配置接口，以及**攉龙 / 五子棋 / 中国象棋 / 围棋**四款游戏的 WebSocket 完整联机开局与落子同步流程。
+- **更新** `package.json`：新增 `npm run verify` 脚本命令。
+- **验证结果**：改造前基准 **63/63 全部通过**。
+
+---
+
+## [阶段 2] 安全鉴权与数据持久化加固
+- **`app/shared/index.js`**：
+  - 为 `users.json` 增加带 `mtimeMs` 校验的内存缓存，减少重复同步读盘与 JSON 解析；同时保留外部手动编辑 `users.json` 自动生效的能力。
+  - `writeUsers` 改为临时文件 + `renameSync` 原子写入（含 Windows 文件占用回退），防止并发写入损坏数据。
+  - 修复 `/api/updateUser` 修改密码时未传 `oldPassword` 可绕过原密码校验的安全漏洞，补充新密码长度（≥6 位）与邮箱冲突检查。
+- **`app/server.js`**：
+  - `/api/reconnectState` 增加登录鉴权（未登录返回 401，查询他人用户名返回 403）。
+  - 按路由收紧 `express.json` 请求体上限：仅 `/api/huolong/feedback` 保留 `20mb`（支持截图上传），其余接口统一收紧至 `1mb`。
+- **`app/games/go/index.js`、`app/games/gomoku/index.js`、`app/games/xiangqi/index.js`**：
+  - 为三大 AI 引擎的配置/模型/状态接口统一补充登录态校验（未登录返回 401）。
+- **`app/engines/katago/index.js`**：
+  - `setCurrentModel` 增加白名单校验（仅允许 `MODEL_LIST` 内声明的模型），阻止非法路径探测。
+- **验证结果**：`npm run verify` **68/68 全部通过**（含新增 5 项安全用例）。
+
+---
+
+## [阶段 3] 静态资源缓存与素材压缩优化
+- **牌面素材压缩（保留原图不覆盖）**：
+  - 生成 `pokers/dogs/optimized/`（55 张 `256×360`）：总大小由 **39.18 MB 降至 1.98 MB（-94.9%）**。
+  - 生成 `pokers/dora2/optimized/`（55 张 `256×360`）：总大小由 **29.53 MB 降至 1.65 MB（-94.4%）**。
+  - `app/games/huolong/index.js` 优先挂载 `optimized` 目录，兼容回退原始目录，前端请求路径完全不变。
+- **静态资源缓存策略**：
+  - `app/shared/index.js` 新增 `createStaticOptions`，HTML 保持 `Cache-Control: no-cache`，JS/CSS 设置 `1h` 缓存，牌面图片设置 `7d` 强缓存与 ETag。
+  - `app/server.js` 及四款游戏静态中间件统一接入缓存策略。
+- **消除 `/huolong/index.html` 重复同步读盘**：
+  - `app/server.js` 对注入 `lobby-bridge.js` 后的 HTML 增加基于 `mtimeMs` 的内存缓存。
+- **验证结果**：`npm run verify` **68/68 全部通过**（单张加载体积验证均 < 55KB 且携带 `Cache-Control`）。
+
+---
+
+## [阶段 4] 修复引擎 Bug 与优雅停机清理
+- **新增** `app/engines/base-pool.js`：统一封装可执行文件探测（`isExecutable`、`listBinaryCandidates`）与通用进程池 `BaseEnginePool`。
+  - 修复原三套引擎池 `finally { this.release(engine) }` 将已异常/被杀死的进程重新放回空闲队列的 Bug。
+  - 修复 KataGo 切换模型/二进制时对 `waiting` 回调函数数组误调用 `.kill()` 导致活跃子进程泄漏的 Bug。
+  - 跟踪所有已创建实例（空闲 + 运行中），`shutdown()` 时彻底清理全部子进程并拒绝等待队列。
+- **`app/engines/katago/index.js`**：修复环境变量名 `KATAFISH_POOL_SIZE` 拼写错误（优先读取 `KATAGO_POOL_SIZE`，兼容旧变量名）；导出 `shutdown()`。
+- **`app/engines/rapfi/index.js`**：修复 `updateConfig` 中最小思考时间被误设为 `1ms` 的 Bug（修正为 `1000ms`）；配置变更时主动关闭旧引擎池；导出 `shutdown()`。
+- **`app/engines/pikafish/index.js`**：配置变更时主动关闭旧引擎池避免孤儿进程；导出 `shutdown()`。
+- **`app/server.js`**：`shutdownServer` 增加对 KataGo / Pikafish / Rapfi 引擎池的统一释放；增强 `uncaughtException` 堆栈日志输出（支持通过 `EXIT_ON_UNCAUGHT=1` 启用异常优雅退出）。
+- **验证结果**：`BaseEnginePool` 及三大引擎单元测试全部通过，`npm run verify` **68/68 全部通过**。
+
+---
+
+## [阶段 5] 抽取棋类后端公共模块与并发场景加固
+- **新增** `app/games/board-common.js`：统一抽取五子棋、中国象棋、围棋三款棋类后端的公共基础设施：
+  - `mountBoardGameStatic`（HTML 访问令牌拦截、静态缓存与 `rules.md` 挂载）。
+  - `createBoardRoomInfra`（房间容器、WS 广播、机器人占位管理、30s 心跳、断线宽限期与扣分结算、`checkReconnect`）。
+- **`app/games/gomoku/index.js`、`app/games/xiangqi/index.js`、`app/games/go/index.js`**：接入 `board-common.js`，累计消除约 970 行重复代码，协议与行为 100% 保持不变。
+- **`app/shared/index.js`**：为 `users.json` 原子写入临时文件名增加自增序号 `_usersWriteSeq`，杜绝高并发同毫秒写入时的文件名碰撞。
+- **`app/scripts/verify-all.js`**：新增第 10 组**多人网络并发与竞争场景**回归用例（20 并发偏好写 `users.json`、3 人同时抢 2 人房、多游戏多桌同时开局、对局中强断线与重连恢复、重置会话强制踢出在线 WS）。
+- **验证结果**：`npm run verify` **76/76 全部通过**。
+
+---
+
+## [阶段 6] 攉龙核心模块拆分、死代码清理与规则单测
+- **新增** `app/games/huolong/rules.js`：抽离纯函数规则模块（牌组生成、升级与过 A 判定、物理座位分队与轮转、主牌与牌力计算、牌型等级判定、扣王与底牌补牌、加权发牌）。
+- **新增** `app/games/huolong/bot.js`：抽离机器人/托管自动扣底与自动出牌策略（`getAutoBuryCards`、`getAutoPlayCards`）。
+- **精简** `app/games/huolong/index.js`：
+  - 接入 `./rules`、`./bot` 及 `../board-common` 断线辅助函数，主文件减少约 310 行。
+  - 删除未使用的 `bcryptjs` 引入与废弃 `if (false)` 死代码分支。
+  - 修复 `handleLeaveRoom` 异常捕获中误引用未定义变量 `roomId`（应为 `rid`）的隐藏 Bug。
+- **新增** `app/scripts/test-huolong-rules.js`：补充 9 项攉龙核心规则与机器人策略单元测试。
+- **验证结果**：`test-huolong-rules.js` **9/9 通过**，`npm run verify` **76/76 全部通过**。
+
+---
+
+## [阶段 7] 服务端路由精简与前端样式/脚本去重
+- **`app/server.js`**：合并四款游戏重复的登录重定向、大厅入口、WebSocket 升级路由、`/api/lobby/:game/rooms`、`/api/reconnectState`、`/health` 与优雅停机循环，统一通过游戏注册表维护。
+- **前端样式去重（消除约 2,620 行重复 CSS）**：
+  - `app/public/huolong/css/style.css`（1309 行 → 2 行）：统一 `@import url('/css/style.css')`。
+  - `app/public/gomoku/css/style.css`（1332 行 → 15 行）：统一 `@import url('/css/style.css')`，仅保留五子棋专属 `.gomoku-scroll-page` 滚动覆盖规则。
+- **前端棋类公共脚本合并（消除约 630 行重复 JS）**：
+  - `app/public/js/site-utils.js`：新增 `initBoardGameUtils` 公共棋类工具与 WebSocket 心跳重连底座。
+  - `app/public/gomoku/js/utils.js`、`app/public/xiangqi/js/utils.js`、`app/public/go/js/utils.js`：各精简为 2 行配置调用，对外暴露的所有全局函数与 Socket 类名 100% 保持原样。
+- **`package.json`**：新增 `npm run test:rules` 脚本命令。
+- **验证结果**：
+  - 前端三款棋类 `utils.js` VM 沙箱全符号验证 **全部通过**。
+  - `npm run test:rules` **9/9 通过**。
+  - `npm run verify` **76/76 全部通过**。
+
+---
+
+## [阶段 8] 清理冗余引擎大文件与废弃脚本（释放 155.59 MB）
+- **清理 Pikafish 冗余归档（~119 MB）**：删除历史下载安装包 `app/engines/pikafish/皮卡鱼 20260131.zip`（57.76 MB）及重复解压目录 `app/engines/pikafish/pikafish/`（含冗余 CPU 版本可执行文件与重复 `pikafish.nnue`），保留运行所需的 `pikafish.exe` 与 `pikafish.nnue`。
+- **清理 KataGo 冗余文件（~36.5 MB）**：删除与 `b10c384h6nbttflrs.bin` 重复的压缩模型 `b10c384h6nbttflrs.bin.gz`（36.47 MB）、空残留目录 `katago-v1.18.1-opencl-windows-x64/`、5 个未引用的 `*_example.cfg` 示例配置与历史旧日志 `gtp_logs/`，保留 `default_gtp.cfg`、`tune_device1.cfg`、`KataGoData` 与双模型文件。
+- **清理废弃脚本**：删除一次性历史迁移脚本 `app/scripts/migrate-users.js`（用户字段补全已由 `shared/index.js` 运行时自动处理）。
+- **验证结果**：KataGo（双模型）、Pikafish、Rapfi 引擎状态检测全部正常，`npm run verify` **76/76 全部通过**。
+
+---
+
+## [阶段 9] 清理后端死代码与继续抽取棋类公共 WS 处理器
+- **`app/games/huolong/index.js`**：
+  - 删除零引用的遗留路由 `/api/huolong/resetSession`（已由统一 `/api/resetSession` 替代）、删除未使用的 `express-rate-limit` 引入与重复 `authRateLimiter`。
+  - 合并 `/api/huolong/cardStyle` 与 `/api/huolong/theme` 重复代码为 `registerUserPrefRoute`。
+- **`app/games/board-common.js`**：新增 `createBoardHandlers`，统一抽取五子棋、中国象棋、围棋三套后端完全一致的 `replyRoomPresence`、`handleLeaveRoom`、`handleAddBotToSeat`、`handleRemoveBot`、`handleReady`、`handleIdentify`。
+- **`app/games/gomoku/index.js`、`app/games/xiangqi/index.js`、`app/games/go/index.js`**：接入 `createBoardHandlers`，再消除约 **700 行**重复后端代码。
+- **验证结果**：`npm run test:rules` **9/9 通过**，`npm run verify` **76/76 全部通过**。
+
+---
+
+## [阶段 10] 前端棋类大厅/房间脚本合并与冗余样式精简
+- **`app/public/js/site-utils.js`**：新增 `initBoardGameHome` 与 `initBoardGameRoom` 两个公共棋类页面底座，统一处理登录态恢复、房间列表渲染、断线 60 秒倒计时、准备/机器人占位与引擎配置弹窗。
+- **前端棋类大厅精简**：
+  - `app/public/gomoku/js/home.js`（201 行 → 12 行）
+  - `app/public/xiangqi/js/home.js`（201 行 → 12 行）
+  - `app/public/go/js/home.js`（366 行 → 156 行，仅保留围棋独有的 KataGo 模型/预设/状态轮询逻辑）
+- **前端棋类房间精简**：
+  - `app/public/gomoku/js/room.js`（250 行 → 17 行）
+  - `app/public/xiangqi/js/room.js`（252 行 → 18 行）
+  - `app/public/go/js/room.js`（260 行 → 18 行，同时修复原保存配置时误调用不存在函数 `showGoNotification` 的隐藏 Bug）
+- **样式精简**：`app/public/go/css/style.css` 与 `app/public/xiangqi/css/style.css` 移除与全局 `/css/style.css` 重复的 `.notification` 基础定位和 `@keyframes slideDown` 动画，仅保留滚动与配色覆盖。
+- **验证结果**：
+  - `app/` 与 `scripts/` 全部 JS 文件 `node --check` 0 报错。
+  - 五子棋 / 象棋 / 围棋前端 `utils.js` + `home.js` + `room.js` VM 沙箱全符号验证 **全部通过**。
+  - `npm run test:rules` **9/9 通过**，`npm run verify` **76/76 全部通过**。
+
+---
+
+## [阶段 11] 游戏按需加载开关与 VIP 专属权限体系
+- **`app/shared/index.js`**：
+  - 新增 `ENABLED_GAMES`（按需启用游戏列表，默认全启用）与 `VIP_ONLY_GAMES`（VIP 专属游戏列表，默认空）环境变量解析。
+  - 用户模型新增 `vip`（布尔）与 `allowedGames`（单游戏白名单数组）字段；`publicUserPayload` 同步返回 `vip`、`allowedGames`、`enabledGames`、`vipOnlyGames`、`accessibleGames`。
+  - `/api/roomAccess` 接入游戏启用状态与 VIP 权限校验（无权限返回 403）。
+- **`app/server.js`**：
+  - 仅加载并挂载 `ENABLED_GAMES` 中启用的游戏模块与对应 AI 引擎（例如纯攉龙模式 `ENABLED_GAMES=huolong` 不预热 KataGo，零引擎内存占用）。
+  - `/api/lobby/:game/rooms` 接入 VIP 权限校验；`/health` 返回 `enabledGames` 与 `vipOnlyGames`。
+- **`app/games/board-common.js`、`go/index.js`、`gomoku/index.js`、`xiangqi/index.js`**：
+  - 新增 `requireGameSession`，为棋类 WebSocket `identify` 与三大 AI 引擎配置接口补充 VIP 权限全链路拦截。
+- **`app/public/login.html`、`app/public/js/site-utils.js`**：
+  - 游戏选择器根据服务端权限动态隐藏未启用游戏、为 VIP 游戏展示「VIP 专属 / VIP 已解锁」角标并拦截无权限点击。
+- **验证结果**：默认全量回归 `npm run verify` **76/76 全部通过**；VIP 与 `ENABLED_GAMES` 全链路专项验证（普通用户/VIP/单游戏白名单 + HTTP/WS 拦截）全部通过。
+
+---
+
+## [阶段 12] SQLite 持久化存储、重启免掉线会话、战绩排行榜与手机端登录稳固
+- **新增** `app/shared/db.js`：基于 Node.js 原生 `node:sqlite`（WAL 模式、零原生编译依赖），建表 `users`、`sessions`、`match_records`；首次启动自动从旧 `users.json` 无损导入，支持通过 `STORAGE_MODE=json` 回退。
+- **`app/shared/index.js`**：
+  - 用户读写与积分变更接入 SQLite（`adjustUserScore` 升级为 SQL 原子加减，彻底消除并发结算竞态）。
+  - 登录会话双写内存热缓存与 SQLite `sessions` 表，**服务器重启后已登录用户免掉线**。
+  - 新增 `GET /api/leaderboard`（积分排行榜）与 `GET /api/records`（个人近期战绩）。
+- **`app/games/huolong/index.js`**：完局结算 `endGame` 自动将对局胜负与积分明细写入 `match_records`。
+- **`app/server.js`**：`/health` 返回当前 `storage` 类型；优雅停机保留持久化会话（可通过 `CLEAR_SESSIONS_ON_SHUTDOWN=1` 强制清理）并安全关闭数据库连接。
+- **`app/public/js/site-utils.js`**：保留多标签 `sessionStorage` 隔离的同时增加 `localStorage` 兜底恢复，解决手机浏览器/微信切后台丢失登录态的问题。
+- **新增** `app/scripts/admin-user.js`：命令行用户管理工具（支持 `list`、`set-vip`、`set-games`、`set-bot`、`set-score`）。
+- **验证结果**：`npm run verify` **77/77 全部通过**（使用独立临时 DB 隔离测试）；服务器重启会话保持 + `admin-user.js set-vip` 专项验证全部通过。
+
+---
+
+## [阶段 13] 攉龙熟人密码房、一键快速匹配、断线自动托管与公网风控
+- **`app/games/huolong/index.js`**：
+  - 新增 `POST /api/huolong/rooms/create`（创建 6 位随机房号熟人房，支持可选密码、不展示在公开大厅、全员离开或空置超时自动回收）。
+  - 新增 `POST /api/huolong/rooms/join`（按房号校验密码后签发房间令牌）。
+  - 新增 `POST /api/huolong/rooms/quickMatch`（一键匹配当前最接近开局的公开桌）。
+  - 新增 `FAIR_DEAL_PUBLIC=1` 开关（开启后强制纯随机公平发牌，屏蔽权重加成）。
+  - 新增对局中断线 15 秒自动托管代打（重连立即自动解除托管，可通过 `HUOLONG_AUTO_TRUSTEE=0` 关闭）。
+- **`app/shared/index.js`、`app/games/board-common.js`**：
+  - `/api/roomAccess` 支持攉龙 6 位私人房号（`100000~999999`）。
+  - 新增 `checkWsRateLimit`（单连接滑动窗口防刷包限流），统一接入攉龙与三款棋类 WebSocket 入口。
+  - 新增 `DISABLE_DIRECT_EMAIL_RESET=1` 开关，公网部署可一键关闭裸邮箱直接重置密码。
+- **`app/public/huolong/index.html`、`app/public/huolong/js/home.js`**：大厅新增「快速开始 / 熟人开房 / 房号加入」入口与密码弹窗。
+- **验证结果**：`npm run test:rules` **9/9 通过**，`npm run verify` **85/85 全部通过**（含密码房创建/错密拦截/空房自动销毁、快速匹配、WS 高频限流验证）。
+
+---
+
+## [阶段 14] 补齐 Linux 云服务器一键部署套件
+- **新增** `ecosystem.config.js`：PM2 生产守护配置（单实例防状态分裂、512M 内存上限自动重启、日志合并与生产环境变量预设）。
+- **新增** `.env.example`：全量环境变量说明模板（游戏按需开关、VIP 游戏配置、公平发牌、托管、存储模式、AI 引擎开关）。
+- **新增** `deploy/nginx.conf.example`：Nginx HTTPS + WebSocket WSS 反向代理与 Gzip 压缩配置模板。
+- **新增** `deploy/DEPLOY.md`：Linux 云服务器部署、免费 SSL 证书、VIP 用户命令行管理与 SQLite 定时备份操作指南。
+- **验证结果**：`ecosystem.config.js` 及全量 JS 语法检查 0 报错，`npm run test:rules` **9/9 通过**，`npm run verify` **85/85 全部通过**。
+
+---
+
+## [阶段 15] 千人在线核心优化、方案二部署归整与全目录深度清理（再释放 65.16 MB）
+- **千人在线核心优化（1–3 项）**：
+  - **动态公开房扩容与回收**：`app/games/huolong/index.js` 保留 1–10 号常驻公开桌，满员时「快速开始」自动动态创建 `11~500` 号公开桌（上限由 `HUOLONG_MAX_PUBLIC_ROOMS` 控制，最高支撑 500 桌 / 2,000 人同时在线），空闲无人后自动回收销毁；`app/shared/index.js` 同步放宽攉龙 `/api/roomAccess` 公开房号上限至 500。
+  - **大厅列表广播节流防风暴**：`app/games/huolong/index.js` 与 `app/games/board-common.js` 的 `broadcastRoomList()` 升级为可配置间隔（`LOBBY_BROADCAST_INTERVAL_MS`，默认 400ms）的合并推送 + 单次 JSON 序列化，避免千人进出引发广播风暴。
+  - **动静分离 CDN 前缀**：`app/shared/index.js` 新增 `CDN_BASE_URL` 配置与 `GET /api/site-config` 接口并在 `publicUserPayload` 下发；`app/public/huolong/js/utils.js` 合并三套重复牌面/卡背渲染函数并统一接入 `getCdnAssetUrl()`，配置 OSS/CDN 域名后牌面图片直连 CDN，不配置则保持本地加载不变。
+- **方案二部署文档与目录归整**：
+  - 更新 `deploy/DEPLOY.md` 将「方案二：国内云服务器（企业/个体主体备案）+ OSS/COS + 国内 CDN」设为首选主方案，并补充完整动静分离与上线步骤。
+  - 将根目录 `.env.example` 与 `ecosystem.config.js` 统一收纳进 `deploy/` 目录并补充千人在线参数。
+- **根目录与全子目录深度清理（再释放 65.16 MB）**：
+  - 将 `pokers/dogs/optimized/`、`pokers/dora2/optimized/` 归位合并至 `pokers/dogs/`（1.98 MB）与 `pokers/dora2/`（1.65 MB）并删除 `optimized/` 子目录，直接释放约 **65.1 MB**（现 `pokers/` 全套总计仅 ~6.3 MB，方便直接同步 OSS/CDN）。
+  - 删除 `.cursor/`、`.vscode/`、`app/engines/katago/README.txt`、`app/engines/rapfi/.gitignore`、旧冒烟脚本 `app/scripts/smoke-api.js`、历史调参脚本 `app/scripts/simulateDealWeights.js`，并清理旧日志文件。
+  - 精简 `package.json` 脚本，保留 `start`、`dev`、`admin`、`test:rules`、`verify`。
+- **验证结果**：
+  - `app/`、`scripts/`、`deploy/` 全量 JS `node --check` **0 报错**。
+  - 攉龙前端 `CDN_BASE_URL` 路径拼接 VM 沙箱验证 **全部通过**。
+  - `npm run test:rules` **9/9 通过**，`npm run verify` **86/86 全部通过**。
+
+---
+
+## [阶段 16] 清理已迁移废弃的 `users.json`
+- **确认迁移完成**：核验 `data/huolong.db` 已完整保留原 10 个老用户数据，默认 SQLite 模式下不再依赖旧 JSON 文件。
+- **清理冗余文件**：删除根目录旧用户数据文件 `users.json`。
+- **验证结果**：删除后重新执行 `npm run test:rules`（**9/9 通过**）与 `npm run verify`（**86/86 全部通过**），服务与测试均零异常。
+
+---
+
+## [阶段 17] 新增根目录跨设备协作规范 `AGENTS.md`
+- **新增** `AGENTS.md`：汇总沉淀项目负责人对 AI 助手的全部长期要求（基础命令直接执行、长期记忆触发约定、每改必记 `CHANGELOG.md`、稳定性优先、代码精简去重与根目录整洁、每改必测并覆盖多人网络并发场景、公网联机与 VIP 权限方向、方案二千人在线部署选型、SQLite 与 CLI 用户管理及新设备快速接手说明）。
+- **跨设备自动生效**：采用 Antigravity 及主流 AI 工具通用的根目录 `AGENTS.md` 标准文件名，项目同步到其他设备后即可自动加载。
+- **验证结果**：校验 `AGENTS.md` 大小合规（< 24 KB 规则上限），执行 `npm run test:rules`（**9/9 通过**）与 `npm run verify`（**86/86 全部通过**）。
+
+---
+
+## [阶段 18] 新增数据库表结构与字段说明文档
+- **新增** `deploy/DATABASE.md`：完整记录 `data/huolong.db`（SQLite WAL 模式）的 3 张数据表（`users`、`sessions`、`match_records`）、索引及全部字段的类型、默认值、代码属性映射、业务用途与手动改库注意事项（放在 `deploy/` 下既保持根目录整洁又避免被 `.gitignore` 忽略 `data/` 导致无法随代码同步）。
+- **更新** `AGENTS.md`：在「关键文档」索引中补充 `deploy/DATABASE.md` 入口。
+- **验证结果**：`npm run test:rules` **9/9 通过**，`npm run verify` **86/86 全部通过**。
+
+---
+
+## [阶段 19] 重构 VIP 权限为棋类机器人专属并清理冗余 `allowed_games`
+- **移除冗余 `allowed_games` 与游戏入口拦截**：
+  - **`app/shared/db.js`**：从 `users` 表结构中移除冗余字段 `allowed_games`，并在启动时对存量数据库（`data/huolong.db`）自动执行 `ALTER TABLE users DROP COLUMN allowed_games` 平滑迁移（存量 10 个用户数据零丢失）。
+  - **`app/shared/index.js`、`app/server.js`、`app/scripts/admin-user.js`**：清理 `allowedGames`、`VIP_ONLY_GAMES`、`vipOnlyGames`、`accessibleGames`、`canUserAccessGame` 及 `admin-user.js set-games` 子命令；新增 `userIsVip` 辅助函数；所有已启用游戏（`ENABLED_GAMES`）对全体登录用户开放进入与真人对战。
+- **限制中国象棋、围棋、五子棋机器人仅限 VIP 使用**：
+  - **`app/games/board-common.js`、`app/games/gomoku/index.js`**：移除棋类大厅/进房 VIP 拦截；在 `handleAddBotToSeat`、`handleRemoveBot` 及五子棋人机再来一局逻辑中增加 `userIsVip` 校验（非 VIP 返回错误提示「仅 VIP 用户可使用棋类机器人」）。
+  - **`app/public/js/site-utils.js`、`app/public/login.html`**：移除登录选择页卡片灰显锁与旧角标样式；棋类房间空位仅对 VIP 用户渲染「加机器人 / 移除」按钮（非 VIP 显示「VIP 可加机器人」提示，并在 `syncProfile` 后即时刷新状态）。
+- **文档、部署配置与长期记忆同步**：
+  - 同步更新 `deploy/DATABASE.md`、`deploy/DEPLOY.md`、`deploy/.env.example`、`deploy/ecosystem.config.js` 与 `AGENTS.md`（含追加「以后的执行逻辑统一使用中文」长期记忆）。
+- **测试验证**：
+  - **`app/scripts/verify-all.js`**：新增五子棋、中国象棋、围棋三款棋类的非 VIP 机器人拦截验证、CLI 在线开通 VIP 即时生效验证及 VIP 添加/移除机器人全流程回归用例。
+  - 全量修改 JS 文件 `node --check` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **97/97 全部通过**。
+
+---
+
+## [阶段 20] 合并 `ai_help` 至 `vip` 并统一三款棋类 AI 提示权限
+- **合并并清理 `ai_help` 字段**：
+  - **`app/shared/db.js`、`app/shared/index.js`、`app/scripts/admin-user.js`**：启动时自动将存量数据库 `users.ai_help = 1` 的用户无损合并为 `vip = 1` 并删除冗余列 `ai_help`；同步从用户模型、注册默认值与 CLI 列表中清理 `aiHelp`。
+- **统一棋类（围棋、中国象棋、五子棋）AI 提示 VIP 鉴权与代码复用**：
+  - **`app/games/go/index.js`、`app/games/gomoku/index.js`、`app/games/xiangqi/index.js`**：三款棋类对局 AI 提示接口统一改为 `userStore.userIsVip(player.name)` 校验，非 VIP 用户请求一律拦截提示「仅 VIP 用户可使用棋类 AI 提示」。
+  - **修复隐藏 Bug**（`app/games/xiangqi/index.js`）：新增 `normalizeXiangqiMove` 统一兼容 Pikafish（`{from, to}`）与内置 JS AI（`{fromRow, fromCol, toRow, toCol}`）两种返回格式，修复关闭本地 Pikafish 引擎时象棋机器人走棋与 AI 提示报 `TypeError` 的问题。
+  - **`app/public/js/site-utils.js`、`app/public/go/js/game.js`、`app/public/gomoku/js/game.js`、`app/public/xiangqi/game.html`、`app/public/xiangqi/js/game.js`**：提取公共 `refreshBoardVipAccess` 函数（消除重复拉取资料代码），三款棋类统一仅在 VIP 用户且轮到本人行棋时显示「AI 提示」按钮。
+- **文档与长期记忆同步**：
+  - 同步更新 `deploy/DATABASE.md`、`deploy/DEPLOY.md` 与 `AGENTS.md`（追加记录“棋类以后统一指代围棋、中国象棋、五子棋”）。
+- **测试验证**：
+  - **`app/scripts/verify-all.js`**：新增非 VIP 请求三款棋类 AI 提示拦截验证，以及 VIP 在三款棋类人机对局中获取 AI 提示的端到端回归测试。
+  - 全量修改 JS 文件 `node --check` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **102/102 全部通过**。
+
+---
+
+## [阶段 21] 新增根目录优化计划文档 `OPTIMIZATION_PLAN.md` 并固化生成物路径约定
+- **新增** `OPTIMIZATION_PLAN.md`：在项目根目录统一存放项目优化空间评估报告与分批实施计划，方便随时查阅、按需保留或删除。
+- **更新** `AGENTS.md`：在根目录规范、关键文档索引及「用户长期记忆追加区」中固化约定——以后 AI 生成的评估报告、分析、优化计划等文件统一直接放在项目根目录，由项目负责人自行决定保留或删除。
+- **验证结果**：`npm run test:rules` **9/9 通过**，`npm run verify` **102/102 全部通过**。
+
+---
+
+## [阶段 22] 完成第一批安全加固与核心性能改造（管理员角色 + 单行读写 + XSS/限流防护）
+- **管理员角色与 AI 引擎配置隔离**：
+  - **`app/shared/db.js`、`app/shared/index.js`、`app/scripts/admin-user.js`**：`users` 表新增 `role` 字段（默认 `'user'`，管理员为 `'admin'`，存量 `data/huolong.db` 自动平滑迁移新增该列）；`publicUserPayload` 下发 `role` 与 `isAdmin`；CLI 新增 `npm run admin -- set-role <用户名> admin|user`。
+  - **`app/games/board-common.js`、`go/index.js`、`gomoku/index.js`、`xiangqi/index.js`**：新增 `requireAdminGameSession`，三大 AI 引擎配置/模型/状态接口统一限制仅管理员访问（普通用户返回 `403`）。
+  - **`app/public/js/site-utils.js`、`go/room.html`、`gomoku/room.html`、`xiangqi/room.html`、`go/index.html`、`go/js/home.js`**：三款棋类房间「引擎配置」按钮及围棋大厅 KataGo 面板默认隐藏，仅管理员登录可见。
+- **用户读写升级为单行读 + 按列原子更新**：
+  - **`app/shared/db.js`、`app/shared/index.js`、`app/games/huolong/index.js`、`app/scripts/admin-user.js`**：新增 `idx_users_email_lower` 索引、`getUserByEmail`、`updateUserFields`；登录、注册、修改资料、修改主题/牌面、CLI 管理命令全部改为单行主键读写与按列 `UPDATE`，彻底消除全表重写瓶颈与跨进程覆盖积分风险。
+- **XSS、反馈限流与公网密码重置加固**：
+  - **`app/shared/index.js`**：`/api/register` 增加用户名白名单校验（1–20 位中英文、数字、下划线或短横线）。
+  - **`app/public/js/site-utils.js`**：新增公共 `escapeHtml`，棋类大厅与房间所有用户名渲染全部转义。
+  - **`app/games/huolong/index.js`**：`/api/huolong/feedback` 新增按用户限流（每小时 5 次），图片上限收紧为最多 3 张、单张 base64 ≤ 1.5MB。
+  - **`deploy/.env.example`、`deploy/ecosystem.config.js`**：生产环境默认将 `DISABLE_DIRECT_EMAIL_RESET` 设为 `1`（关闭裸邮箱直接重置密码）。
+- **文档与测试验证**：
+  - 同步更新 `deploy/DATABASE.md`、`deploy/DEPLOY.md` 与 `OPTIMIZATION_PLAN.md`（从待办计划中移除已完成的第一批优化项），并在 `AGENTS.md` 固化「已完成的优化需及时从 `OPTIMIZATION_PLAN.md` 删除」约定。
+  - **`app/scripts/verify-all.js`**：新增非法 XSS 用户名注册拦截、非管理员访问三大引擎接口 `403`、CLI 在线设置管理员生效、反馈高频限流 `429` 回归用例。
+  - 全量修改 JS 文件 `node --check` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **106/106 全部通过**。
+
+---
+
+## [阶段 23] 棋类引擎配置统一移至大厅、修复认输与战绩索引、补齐安全头与热备份
+- **五子棋与象棋引擎配置统一移至游戏大厅（参考围棋大厅位置，仅管理员可见）**：
+  - **`app/public/js/site-utils.js`**：在 `initBoardGameHome` 中抽取公共大厅引擎配置底座（支持强度预设与自定义配置保存，仅管理员加载显示），并清理房间页重复弹窗逻辑。
+  - **`app/public/gomoku/index.html`、`gomoku/js/home.js`、`xiangqi/index.html`、`xiangqi/js/home.js`**：在各自大厅页顶部用户信息下方加入 `#adminEnginePanel`（默认隐藏、仅管理员可见）。
+  - **`app/public/gomoku/room.html`、`xiangqi/room.html`、`go/room.html` 及对应 `room.js`**：移除房间页重复的「引擎配置」按钮与弹窗，三款棋类统一在大厅管理引擎配置。
+- **修复功能缺陷并接入三款棋类战绩**：
+  - **`app/games/xiangqi/index.js`**：修复 `handleResign` 误用 `opponent.username` 导致胜者显示 `undefined` 的 Bug，补齐认输 +10/-10 积分结算与战绩写入；同步修复 `scheduleBotMove` 字段误用并精简日志。
+  - **`app/games/go/index.js`**：完善 `resign` 认输逻辑，返回真实胜者用户名、结算 +10/-10 积分、保存 `lastFinishedState`、重置准备状态并广播 `readyUpdate`，同步写入战绩。
+  - **`app/games/board-common.js`、`gomoku/index.js`**：新增公共 `recordBoardMatch`，三款棋类完局与认输全部自动写入 `match_records`。
+- **数据库索引、安全响应头、监控、热备份与废弃代码清理**：
+  - **`app/shared/db.js`**：新增排行榜索引 `idx_users_score`、战绩玩家关联表 `match_players` 与索引 `idx_match_players_user`（含存量自动回填），`getRecentRecordsForUser` 改为 `JOIN` 精准查询。
+  - **`app/server.js`**：新增基础安全响应头中间件（`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`）；`/health` 新增 `onlineWs`、`memoryMB` 与各游戏 `activeRooms` 监控字段。
+  - **`app/scripts/backup-db.js`、`package.json`、`deploy/DEPLOY.md`**：新增 SQLite WAL 原生 `VACUUM INTO` 安全热备份脚本 `npm run backup`（自动清理 14 天前旧备份）；`package.json` 补充 `"engines": { "node": ">=22.5.0" }`。
+  - **`app/shared/index.js`、`app/shared/db.js`、`app/public/xiangqi/js/game.js`、`app/scripts/verify-all.js`**：彻底移除废弃的 `users.json` 回退分支与象棋前端 18 处刷屏调试日志（净精简约 140 行冗余代码）。
+- **文档与测试验证**：
+  - 更新 `deploy/DATABASE.md`、`deploy/DEPLOY.md`，并从 `OPTIMIZATION_PLAN.md` 删除本次所有已完成优化条目。
+  - **`app/scripts/verify-all.js`**：新增安全头与监控字段验证、三款棋类大厅引擎配置面板验证、象棋/围棋认输胜者名与战绩精准查询验证及 SQLite 运行期热备份验证。
+  - 全量修改 JS 文件 `node --check` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **114/114 全部通过**。
+
+---
+
+## [阶段 24] 新增全站「我的战绩 / 积分排行榜」前端弹窗并完成剩余高优优化项
+- **全站「我的战绩 / 积分排行榜」前端弹窗**：
+  - **`app/public/js/site-utils.js`**：封装全站复用的 `openRecordsModal()` 与 `openLeaderboardModal()`（动态模态框，支持标签切换、一键刷新、胜负/红绿积分变动展示、VIP 标识与本人高亮、全量 `escapeHtml` 转义）。
+  - **`app/public/login.html`、`huolong/index.html`、`gomoku/index.html`、`xiangqi/index.html`、`go/index.html`**：在游戏选择页与四大游戏大厅顶部统一挂载「我的战绩」「积分榜」入口。
+- **继续推进优化计划**：
+  - **去除 URL 中的登录 token**（`app/public/js/site-utils.js`）：`enterGame` 跳转不再拼接 `&st=` 参数，直接依赖同源持久化恢复，杜绝 token 泄露到 Nginx 日志与浏览器历史。
+  - **后端轻量日志分级**（新增 `app/shared/logger.js`，接入 `app/games/gomoku/index.js`，同步 `deploy/.env.example` / `deploy/ecosystem.config.js`）：支持 `LOG_LEVEL=debug|info|warn|error`，生产默认 `warn` 消除高频刷屏。
+  - **棋类房间动态扩容与空闲回收**（`app/games/board-common.js`、`app/shared/index.js`）：保留 1–10 号常驻房，满房时自动扩容至 `BOARD_MAX_ROOMS`（默认 100 桌），空闲无人后自动回收多余动态房。
+  - **启动脚本、环境变量与日志轮转**（`start.bat`、`package.json`、`deploy/DEPLOY.md`）：`start.bat` 不再盲目覆盖 PATH 或强杀 3000 端口任意进程，并自动检测加载 `.env`；`package.json` 新增 `npm run start:env`；`deploy/DEPLOY.md` 补充 `pm2-logrotate` 与 KataGo 日志定期清理方案。
+- **文档与测试验证**：
+  - 从 `OPTIMIZATION_PLAN.md` 删除本次所有已完成优化项（安全、性能、功能缺陷与运维高优项均已清零，仅余 3 项低优先级可选重构）。
+  - **`app/scripts/verify-all.js`**：新增全站战绩/积分榜入口验证、URL 脱敏验证及棋类动态扩容房号令牌签发验证。
+  - 全量修改 JS 文件 `node --check` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **116/116 全部通过**。
+
+---
+
+## [阶段 25] 第三方依赖漏洞清零、WS/HTTP 安全加固、棋类公共样式抽离与引擎日志分级
+- **第三方依赖安全清零（`package.json` / `package-lock.json`）**：
+  - 执行 `npm audit fix` 升级 `express`、`ws`、`body-parser`、`proxy-addr`、`path-to-regexp` 等安全补丁版本，并在 `package.json` 通过官方 `overrides` 将 `qs` 锁定至 `^6.16.3`，生产依赖由 **7 个漏洞（含 2 个严重、3 个高危）清零至 0 vulnerabilities**。
+- **WebSocket 与 HTTP 安全边界加固（`app/server.js`）**：
+  - `WebSocket.Server` 统一增加单帧上限 `maxPayload`（默认 `64KB`，可通过 `WS_MAX_PAYLOAD` 调整），阻断恶意超大帧 OOM 攻击。
+  - 禁用 `X-Powered-By` 框架指纹头，配置 `headersTimeout`（15s）、`requestTimeout`（30s）、`keepAliveTimeout`（65s）防护慢速 HTTP 连接耗尽。
+- **棋类公共样式去重（`app/public/css/board-common.css`）**：
+  - 抽离围棋、中国象棋、五子棋大厅与房间的公共布局、选座卡片、引擎配置面板与移动端响应式样式，采用 CSS 变量区分三款棋主题色，精简 6 个 HTML 文件约 **153 行重复内联 CSS**。
+- **后端引擎日志分级收口**：
+  - **`app/games/go/index.js`、`app/engines/pikafish/index.js`、`app/engines/rapfi/index.js`**：将高频每步落子与思考结果日志接入 `app/shared/logger.js`（`log.debug` / `log.warn`），受 `LOG_LEVEL` 统一控制。
+- **长期记忆、文档与测试验证**：
+  - **`AGENTS.md`**：追加长期记忆「不管改什么代码或配置，都必须执行测试验证，且采用安全的方法与安全可靠的第三方包」。
+  - **`OPTIMIZATION_PLAN.md`**：删除已完成的「棋类页面公共样式去重」条目。
+  - **`app/scripts/verify-all.js`**：新增 `X-Powered-By` 隐藏验证、`/css/board-common.css` 加载验证及 WebSocket 超大帧（>64KB）触发 `1009` 断连防 OOM 验证。
+  - 全量修改 JS 文件 `node --check` **0 报错**，`npm audit --omit=dev` **0 漏洞**，`npm run test:rules` **9/9 通过**，`npm run verify` **118/118 全部通过**。
+
+---
+
+## [阶段 26] 会话续期、攉龙托管修复与防卡桌、棋类局内对齐、管理后台及文档重排
+- **会话与反馈升级**：
+  - **`app/shared/index.js`、`app/games/board-common.js`、`app/games/huolong/index.js`**：默认会话有效期延至 7 天（`SESSION_TTL_MS` 可调），WS 心跳 `clientPing` 自动续期，解决长对局 30 分钟后被踢回登录页问题。
+  - **`app/shared/db.js`、`app/games/huolong/index.js`**：新增 `feedbacks` 表与 `data/feedback_uploads/`，玩家反馈不再写入项目根目录。
+- **攉龙 4 人玩法优化**：
+  - **`app/games/huolong/index.js`**：修复断线 15 秒自动托管误写 `currentTurnIndex`（应为 `currentTurn`）导致未生效的 Bug；新增公开房每手 30 秒出牌倒计时（`HUOLONG_TURN_TIMEOUT_SEC`），超时自动托管出牌防恶意卡桌（私人房不限时）。
+  - **`app/public/huolong/room.html`、`huolong/js/room.js`、`app/public/js/auth.js`**：攉龙房间新增「邀请好友」一键复制邀请链接（`?invite=huolong:<roomId>`），好友点开登录后直达进房。
+- **棋类局内功能对齐**：
+  - **`app/games/gomoku/index.js`、`gomoku/game.html`、`gomoku/js/game.js`**：补齐五子棋「认输」前后端（含积分与战绩）。
+  - **`app/games/board-common.js`、`xiangqi/index.js`、`go/index.js` 及前端 `game.html` / `game.js`**：补齐象棋与围棋「再来一局」前后端，无需退回大厅即可续局。
+- **手机端管理后台、战绩胜率与 Nginx 分流**：
+  - **`app/shared/index.js`、`app/public/login.html`、`app/public/js/site-utils.js`**：新增仅管理员可用的 `/api/admin/users`、`/api/admin/user`、`/api/admin/feedbacks` 与手机端「管理后台」弹窗；战绩弹窗顶部新增总场次/胜场/胜率/净积分总览。
+  - **`deploy/nginx.conf.example`**：补充 `/css/`、`/js/` Nginx 静态直出分流配置。
+- **文档与测试验证**：
+  - 重排精简 `deploy/DATABASE.md`；新增全项目功能总览 `deploy/FEATURES.md`；更新 `AGENTS.md`（追加简洁不赘述与功能更新必记录长期记忆）。
+  - 全量修改 JS 文件 `node --check` **0 报错**，`npm audit --omit=dev` **0 漏洞**，`npm run test:rules` **9/9 通过**，`npm run verify` **124/124 全部通过**。
+
+---
+
+## [阶段 27] 强化多人网络与复杂掉线重连自动化回归测试
+- **`AGENTS.md`**：细化测试规范，明确必须覆盖 4 人局单人断线重连、多人并发断线分批重连、连续抖动断线重连、准备/局中不丢座与不重复占座等场景。
+- **`app/scripts/verify-all.js`**：在攉龙 4 人对局回归中新增 5 项复杂掉线重连用例（单人掉线通知同桌 3 人并重连恢复、双人并发掉线后并发查 `/api/reconnectState` 并分批重连不误关房、同一玩家连续 2 次网络抖动掉线重连）。
+- **验证结果**：`node --check` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **129/129 全部通过**。
+
+---
+
+## [阶段 28] 固化“代码与文档全量同步”规范并补齐部署/配置文档遗漏项
+- **`AGENTS.md`**：将「每次更新功能，所有涉及的代码和文档都要同步更新，不要遗漏」写入核心协作原则与长期记忆区，明确覆盖 `CHANGELOG.md`、`deploy/FEATURES.md`、`deploy/DATABASE.md`、`deploy/DEPLOY.md`、`deploy/.env.example`、`deploy/ecosystem.config.js`、`OPTIMIZATION_PLAN.md` 等关联文档。
+- **`deploy/.env.example`、`deploy/ecosystem.config.js`、`deploy/DEPLOY.md`**：同步补齐近期新增环境变量（`SESSION_TTL_MS`、`HUOLONG_TURN_TIMEOUT_SEC`、`WS_MAX_PAYLOAD`）、网页/手机端管理后台说明及 `npm run start:env` 启动方式，并移除已废弃的 `users.json` 回退注释。
+- **验证结果**：`node --check deploy/ecosystem.config.js` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **129/129 全部通过**。
+
+---
+
+## [阶段 29] 统一权限归口至 VIP，移除冗余 `bot_access` 与 `card_counter` 字段
+- **数据库与用户层**：
+  - **`app/shared/db.js`、`app/shared/index.js`**：移除 `users.bot_access` 与 `users.card_counter` 字段定义及接口读写逻辑，启动时自动 `ALTER TABLE users DROP COLUMN` 清理本地/线上旧表中的冗余列（已验证 `data/huolong.db` 自动完成迁移且 10 个账号数据无损）。
+- **游戏权限与管理端**：
+  - **`app/games/huolong/index.js`、`app/public/huolong/js/utils.js`、`game.js`、`room.js`**：攉龙添加/移除机器人与记牌器统一改为校验 `vip === true`，非 VIP 一律拦截并隐藏入口。
+  - **`app/public/js/site-utils.js`、`app/scripts/admin-user.js`**：手机端管理后台与命令行 CLI 移除独立的攉龙机器人开关（`set-bot`），统一由 VIP 权限控制全站机器人（攉龙 + 棋类）、棋类 AI 提示与攉龙记牌器。
+- **回归测试与文档全量同步**：
+  - **`app/scripts/verify-all.js`**：补充用户资料移除 `botAccess`/`cardCounter` 断言，以及攉龙非 VIP 拦截与 VIP 添加机器人回归用例。
+  - 同步更新 `deploy/DATABASE.md`、`deploy/FEATURES.md`、`deploy/DEPLOY.md`、`deploy/.env.example`、`deploy/ecosystem.config.js`、`AGENTS.md`。
+- **验证结果**：全部修改 JS `node --check` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **131/131 全部通过**。
+
+---
+
+## [阶段 30] 重构管理后台（显式保存 + 远程设管理）并挂载到全站游戏大厅
+- **`app/public/js/site-utils.js`**：
+  - 重构管理后台弹窗：彻底移除已无用的机器人管理列；改为行内编辑 **积分输入框 / VIP 复选开关 / 角色下拉（普通/管理员）** + 显式 **「保存」** 按钮确认提交（有改动时高亮为 `保存*`，未改时置灰，防误触）；当前登录管理员本人禁用角色下拉防止误取消自身权限。
+  - 修复手机端表格横向滚动（`.admin-table-wrap`）、深色表单样式、回车搜索与刷新逻辑；全部改用事件委托 + `data-username`，消除内联 `onclick` 拼接风险。
+  - 新增 `syncAdminEntryButtons()`，页面加载并拉取 `/api/profile` 后自动显示/隐藏所有大厅的管理员入口按钮。
+- **`app/public/huolong/index.html`、`gomoku/index.html`、`xiangqi/index.html`、`go/index.html`、`login.html`、`app/public/css/style.css`**：
+  - 在四大游戏大厅及游戏选择页顶部统一挂载仅管理员可见的 **「管理后台」** 入口按钮；并为攉龙大厅 `.player-setup` 补齐桌面端 `flex-wrap: wrap` 与按钮 `white-space: nowrap`，避免窄屏时按钮挤出视图。
+- **测试与文档同步**：
+  - **`app/scripts/verify-all.js`**：补充四大游戏大厅管理后台入口断言，以及远程修改角色/积分与禁止取消自身管理员的回归用例。
+  - 同步更新 `deploy/FEATURES.md`、`deploy/DEPLOY.md`。
+- **验证结果**：`node --check` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **132/132 全部通过**。
+
+---
+
+## [阶段 31] 修复攉龙规则文档 `/huolong/rules.md` 缺失报错
+- **`app/games/huolong/rules.md`**：补齐攉龙规则 Markdown 文档（涵盖 3 副牌 162 张分队、亮王叫主、埋底与大王扣底换牌、主牌大小、跟牌规则、计分升级与托管/逃跑机制），修复点击「游戏规则」触发 `GET /huolong/rules.md` ENOENT 报错的问题。
+- **`app/scripts/verify-all.js`**：新增 `GET /huolong/rules.md` 返回 200 及正文有效性的回归断言，防止文档再次遗失。
+- **验证结果**：`npm run test:rules` **9/9 通过**，`npm run verify` **133/133 全部通过**。
+
+---
+
+## [阶段 32] 新增三级角色体系（超级管理员 > 管理员 > 普通）与防越权校验
+- **后端角色层级与防越权**：
+  - **`app/shared/db.js`、`app/shared/index.js`**：扩展 `users.role` 支持 `superadmin` / `admin` / `user`（权重 `2 > 1 > 0`），`publicUserPayload` 增加 `isSuperAdmin`；`POST /api/admin/user` 强制执行层级防越权：禁止低级操作上级、禁止修改自身角色、**平级角色无法调整同级账号的角色**、禁止赋予高于或等于自身级别的角色（即仅 `superadmin` 可在后台任免 `admin`）。
+- **管理后台与 CLI 同步**：
+  - **`app/public/js/site-utils.js`**：展示 `[超管]` / `[管]` 标识；按当前登录角色层级自动控制行内编辑与角色下拉框权限（仅超管可调整下级角色，普通管理员对上级行只读、对平级禁用角色修改）。
+  - **`app/scripts/admin-user.js`**：`set-role` 支持 `superadmin | admin | user`。
+  - **数据配置**：已将 `data/huolong.db` 中 `gml` 设为 `superadmin`，其余 9 个账号全部设为 `user`。
+- **测试与文档全量同步**：
+  - **`app/scripts/verify-all.js`**：新增三级角色权限矩阵、平级提权拦截与下级越权拦截回归用例。
+  - 同步更新 `deploy/DATABASE.md`、`deploy/FEATURES.md`、`deploy/DEPLOY.md`、`AGENTS.md`。
+- **验证结果**：`node --check` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **134/134 全部通过**。
+
+---
+
+## [阶段 33] 细化三级角色权限规则并实时同步管理后台角色状态
+- **`app/shared/index.js`、`app/public/js/site-utils.js`**：
+  - `GET /api/admin/users` 新增返回 `actorRole`（服务端实时读取当前操作者角色），前端管理后台优先依据 `actorRole` 渲染并同步更新 `sessionStorage`，避免旧会话缓存导致超管身份显示滞后。
+  - 精确对齐权限规则：**超级管理员（`superadmin`）拥有全部权限**（可对其他账号在 `普通 / 管理员 / 超级管理员` 间自由切换）；**管理员（`admin`）可将普通账号设为管理员**，但不可将管理员降为普通账号、不可设置超级管理员、不可操作超级管理员账号。
+- **测试与文档全量同步**：
+  - 同步更新 `app/scripts/verify-all.js`、`deploy/DATABASE.md`、`deploy/FEATURES.md`、`deploy/DEPLOY.md`、`AGENTS.md`（同步固化“每次更新后端代码必须检查对应前端页面与脚本，避免前后端逻辑不对应”的长期记忆）。
+- **验证结果**：`node --check` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **134/134 全部通过**。
+
+---
+
+## [阶段 34] 收紧普通管理员权限：禁止修改积分，仅超级管理员可改分
+- **后端权限校验（`app/shared/index.js`）**：`POST /api/admin/user` 修改积分仅对 `superadmin` 开放，普通 `admin` 提交积分变更一律返回 `403`（`仅超级管理员可修改积分`）；普通管理员权限收敛为设置其他管理员（将普通用户设为管理员）与开关 VIP。
+- **前端管理后台同步（`app/public/js/site-utils.js`）**：普通管理员打开管理后台时，积分输入框自动置灰禁用（`disabled`）且保存时不提交 `score` 字段，与后端权限完全对应。
+- **测试与文档全量同步**：同步更新 `app/scripts/verify-all.js`、`deploy/DATABASE.md`、`deploy/FEATURES.md`、`deploy/DEPLOY.md`、`AGENTS.md`。
+- **验证结果**：`node --check` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **134/134 全部通过**。
+
+---
+
+## [阶段 35] 修复 JS 缓存导致超管显示滞后、收拢管理后台入口至大厅并统一配色
+- **根因修复（`app/shared/index.js`）**：`createStaticOptions` 对 `.js` / `.css` 改为 `Cache-Control: no-cache`（保留 `ETag` 304 协商缓存），解决此前 `/js/site-utils.js` 被浏览器强缓存 1 小时导致前端仍用旧代码把 `superadmin` 显示成「普通」的问题。
+- **强化超管显示与收拢入口（`app/public/js/site-utils.js`、`app/public/login.html`）**：
+  - 管理后台顶部新增「当前身份：超级管理员 / 管理员」权限提示横幅，用户列显式展示 `[超级管理员]` / `[管理员]` 标识与 `超级管理员` 角色值。
+  - 移除 `login.html`（游戏选择页）的管理后台按钮，仅保留在四大游戏大厅中。
+- **统一大厅按钮配色（`huolong/index.html`、`gomoku/index.html`、`xiangqi/index.html`、`go/index.html`）**：移除管理后台按钮内联金色覆盖样式，完全复用各游戏大厅既有按钮类（`.btn-rules` / `.btn-link`）配色与主题联动。
+- **文档与测试同步**：同步更新 `deploy/FEATURES.md`、`deploy/DEPLOY.md`；`node --check` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **134/134 全部通过**。
+
+---
+
+## [阶段 36] 完成攉龙前后端大文件模块化拆分与 ESLint 工程化接入（清零优化计划）
+- **攉龙后端模块化拆分（`app/games/huolong/`）**：
+  - 新增 `routes.js`：独立承载页面访问保护、牌面静态资源、`rules.md`、玩家反馈、主题/牌面偏好及熟人房/快速匹配 HTTP 路由。
+  - 新增 `settlement.js`：独立承载每墩结算（`endRound`）与单局终盘结算（`endGame`，含抠底/打通/升级/积分落库与战绩入库）。
+  - `index.js` 精简约 550 行，聚焦房间管理、WS 协议分发与出牌状态机（与 `rules.js`、`bot.js` 职责分明）。
+- **攉龙前端模块化拆分（`app/public/huolong/js/`）**：
+  - 新增 `card-counter.js`：独立承载 VIP 记牌器统计、排序与面板渲染。
+  - 新增 `game-panels.js`：独立承载底牌查看弹窗、座位分牌悬浮提示与上一轮出牌回顾（同步补全玩家名 XSS 转义）。
+  - `game.js` 精简约 380 行，并在 `app/public/huolong/game.html` 按顺序引入。
+- **ESLint 静态代码检查接入**：
+  - 安装官方 `eslint`（`devDependencies`，全量 `npm audit` **0 漏洞**），新增根目录 `eslint.config.js`（ESLint 9+ 扁平配置，区分 Node 后端与浏览器前端脚本）与 `npm run lint` 命令。
+- **文档与测试同步**：
+  - 清空 `OPTIMIZATION_PLAN.md` 已完成待办项；同步更新 `AGENTS.md`、`deploy/FEATURES.md`。
+- **验证结果**：`npm audit` **0 漏洞**，`npm run lint` **0 报错**，`npm run test:rules` **9/9 通过**，`npm run verify` **134/134 全部通过**。
+
+
+---
+
+## [阶段 37] 攉龙局内体验升级（音效/快捷语/智能出牌提示）、全站视觉美化与文档收拢
+- **后端核心功能（`app/games/huolong/index.js`、`app/games/huolong/bot.js`）**：
+  - 新增攉龙 2v2 预设白名单快捷短语广播（`quickChat`，10 条预设短语 + 3 秒冷却防刷屏）。
+  - 新增攉龙智能出牌提示（`requestHint` / `playHint`），严格校验回合归属与 1 秒防抖、绝不读取他人手牌；普通用户返回基础合法建议（`strategy: 'basic'`），VIP 用户启用顺分/压牌/毙牌进阶策略（`strategy: 'vip'`）。
+- **前端核心功能（`app/public/js/sound-fx.js`、`app/public/huolong/`、`go/`、`xiangqi/`、`gomoku/`）**：
+  - 新建全站零依赖 `Web Audio API` 合成音效模块 `/js/sound-fx.js`（持久化静音开关，无外部 MP3/CDN 流量），覆盖攉龙出牌/回合/亮主扣王/倒计时最后 5 秒/快捷语/胜负及三款棋类落子与回合音效。
+  - 攉龙牌桌集成「💡 提示」「💬 快捷语」面板、四方位防 XSS 聊天气泡与左上角静音开关。
+- **全站视觉美化（9 个样式与页面文件）**：
+  - 统一升级 `app/public/css/style.css`、`board-common.css`、`login.html`、攉龙三页及三款棋类对局页为东方雅致棋牌视觉体系（深青墨玉绒布牌桌、象牙牌面、毛玻璃弹窗、鎏金微动效、主推「攉龙」尊享入口），完整兼容 4 套主题与移动端。
+- **文档收拢与冗余清理**：
+  - 根目录新建详细全功能说明文档 `README.md`，删除冗余的 `deploy/FEATURES.md` 与 `OPTIMIZATION_PLAN.md`；同步更新 `deploy/DATABASE.md`、`deploy/DEPLOY.md` 与 `AGENTS.md`（固化 AI 团队配置与协作记忆）。
+- **验证结果**：`npm audit` **0 漏洞**，`npm run lint` **0 报错**，`npm run test:rules` **13/13 通过**，`npm run verify` **141/141 通过**（新增 7 项回归断言）。
+
+
+---
+
+## [阶段 38] 每日签到、积分段位、本周活跃榜与公网运营风控基座
+- **数据库与持久化（`app/shared/db.js`）**：
+  - `users` 表自动迁移新增 `banned` 列（封禁标记），排行榜查询自动过滤已封禁用户。
+  - 新增 `daily_checkins(username, checkin_date)` 联合主键表，配合 `BEGIN IMMEDIATE` 事务实现并发防双领原子签到与连续签到计算。
+  - 新增 `site_settings(key PRIMARY KEY)` 表，持久化全站实时公告配置。
+  - 新增 `getWeeklyLeaderboard`（近 7 天战绩净增积分与完局数聚合）与 `getAdminDbStats`（总用户/今日注册/今日完局/封禁统计）。
+- **后端接口与权限风控（`app/shared/index.js`、`app/server.js`、`app/scripts/admin-user.js`）**：
+  - 导出 6 级积分段位计算函数 `getScoreRank(score)`（初出茅庐 → 一代龙王），透传至用户信息、排行榜与后台列表。
+  - 新增 `GET /api/checkin/status`、`POST /api/checkin`（7 日循环阶梯奖励 `+5/+8/+10/+12/+15/+20/+30`）；扩展 `GET /api/leaderboard?range=all|week`（周榜带 30s 内存短缓存与主动失效）。
+  - 新增公开 `GET /api/announcement` 与管理员 `POST /api/admin/announcement`、`GET /api/admin/stats`（整合 `server.js` 实时 WS 与活跃桌监控）。
+  - 扩展 `POST /api/admin/user` 支持 `banned` 封禁/解封（严格遵守 `superadmin > admin > user` 权限与防自封），封禁立即清空持久化会话、强踢在线 WS 并拦截登录/会话；CLI 新增 `npm run admin -- ban/unban`。
+- **前端与视觉精修（`app/public/js/site-utils.js`、`app/public/css/style.css`、`login.html`、四大游戏大厅）**：
+  - 接入顶部全站公告毛玻璃横幅（可关闭、防 XSS）、大厅与选游页「📅 每日签到」脉冲红点按钮与 7 日领奖弹窗、全站段位金属胶囊徽章、总榜/本周榜双 Tab 切换及 4-Tab 管理后台（用户管理+封禁、运营概览、全站公告、玩家反馈），全面适配 4 套主题与移动端。
+- **验证与文档同步**：
+  - `app/scripts/verify-all.js` 新增 10 项回归断言（含 6 并发防双领签到、周榜/段位、公告与运营概览鉴权、三级角色封禁与强踢拦截），达 **151/151 通过**；同步更新 `deploy/DATABASE.md`、`deploy/DEPLOY.md`、`README.md`。
+
+---
+
+## [阶段 39] 攉龙高潮动效与手牌滑动连选、三款棋类步时防拖局与局内求和
+- **攉龙高潮视觉与操作升级（`app/public/huolong/js/effects.js`、`game.js`、`game.html`、`app/public/js/sound-fx.js`）**：
+  - 新增 `effects.js`（`window.HuolongFX`）：在非阻塞透明层纯 CSS GPU 合成演出 **亮主/反亮、大王扣底换牌、单墩 ≥25 分高分揽分、闲家抠底成功、打通/连升 ≥3 级（含 16 枚自动回收彩屑）** 5 大高潮动效，4 套浅/深主题高对比适配并尊重 `prefers-reduced-motion`。
+  - `sound-fx.js` 新增 4 种 Web Audio 合成音效：`playCardSelect`、`playScoreBurst`、`playKouDi`、`playBlowout`。
+  - 攉龙手牌升级为统一 Pointer Events Smart Toggle 拖拽/滑动连选（兼容鼠标左键与手机单指，支持折返缩窄、埋底自动截断 6 张、出牌阶段非回合预理手牌，杜绝 `pointerup + click` 双重抵消）。
+- **棋类步时防拖局与局内求和（`app/games/board-common.js`、`go/`、`xiangqi/`、`gomoku/` 前后端）**：
+  - 补齐 `app/games/xiangqi/index.js` 走法压入 `moveHistory` 的历史缺口。
+  - 在 `board-common.js` 统一实现双人真人公开局单步倒计时（`GOMOKU_TURN_TIMEOUT_SEC=45` / `XIANGQI_TURN_TIMEOUT_SEC=90` / `GO_TURN_TIMEOUT_SEC=90`，人机局不限时），超时判负（`+10/-10`）同步清理断线宽限期防双扣分，支持断线重连精准续时与最后 5 秒滴答提醒。
+  - 统一实现三款棋类局内「🤝 求和」（最小手数 10/20 手、每局限 3 次、30 秒冷却、15 秒自动过期、对手落子隐式拒绝、非阻塞毛玻璃确认条、同意 0 分和棋入库）。
+- **验证与文档同步**：
+  - `app/scripts/verify-all.js` 再增 7 项回归断言（特效/音效静态资源、五子棋步时下发、求和手数/拒绝/30s冷却/同意和棋全流程），同步更新 `deploy/.env.example`、`deploy/ecosystem.config.js`、`deploy/DEPLOY.md`、`README.md`。
+  - **最终全量验收结果**：`npm audit` **0 漏洞**，`npm run lint` **0 报错**，`npm run test:rules` **13/13 通过**，`npm run verify` **158/158 全部通过**。
+
+
+---
+
+## [阶段 40] 三款棋类棋谱落库与独立高清复盘回放页（`/replay.html`）
+- **后端棋谱落库与权限接口（`app/shared/db.js`、`app/shared/index.js`、`app/games/board-common.js`、`go/`、`xiangqi/`、`gomoku/`）**：
+  - `match_records` 表自动迁移新增 `moves_json` 列；`addMatchRecord` / `recordBoardMatch` 写入紧凑棋谱并返回 `matchId` 透传至全部 `gameEnd` 广播与 `lastFinishedState`。
+  - `GET /api/records` 轻量扩展 `hasReplay` 与 `moveCount`（不膨胀列表）；新增 `GET /api/records/:id/replay`（仅限参战真人本人或 `admin`/`superadmin` 访问，他人返回 `403`）。
+- **独立复盘页与双入口（`app/public/replay.html`、`app/public/js/replay.js`、`site-utils.js`、`go/xiangqi/gomoku/js/game.js`）**：
+  - 新建高清 Canvas 棋谱复盘页，完整支持五子棋 15×15、围棋 19×19（含完整提子与 Pass 推演）、中国象棋 9×10（含起止点高亮与视角翻转），配备播放/暂停/倍速/滑块/键盘快捷键、落子音效与 4 套主题适配。
+  - 「我的战绩」列表与三款棋类终局弹窗均接入「📼 复盘」一键直达入口。
+- **验证与文档同步**：同步更新 `app/server.js`（补齐 `/replay.html` 显式路由与 `no-cache` 头）、`deploy/DATABASE.md`、`README.md` 与 `app/scripts/verify-all.js`（新增 6 项棋谱落库、权限越权拦截与复盘页回归断言）。
+- **最终全量验收结果**：`npm audit` **0 漏洞**，`npm run lint` **0 报错**，`npm run test:rules` **13/13 通过**，`npm run verify` **164/164 全部通过**。
+
+
+---
+
+## [阶段 41] 配置用户体验官、全站 4 套主题彻底统一与 P0/P1 体验缺陷清零
+- **团队扩编（`AGENTS.md`）**：正式配置第 6 名 AI 员工 **用户体验官（`ux-reviewer`）**，建立「UX 地毯式走查 → 提给策划排期 → 前后端/美术落地 → UX 二轮复查 → QA 回归」质量闭环。
+- **全站 4 套主题协议统一（`app/public/js/site-utils.js`、`auth.js`、`replay.js`、`huolong/js/utils.js`、`home.js`、`app/public/css/style.css`、`board-common.css` 及全部 16 个 HTML 页面）**：
+  - 统一 `applySiteTheme()` 同步写入 `html[data-theme]` 与 `body[data-theme]` 并在页面加载与 `/api/profile` 自动同步；新增全站公共「🎨 背景设置」预览卡弹窗 `openThemeModal()`，在登录游戏选择页与四大游戏大厅顶部统一挂出入口。
+  - 彻底重构 `#siteStatsModalStyle` 与每日签到、我的战绩、排行榜（总榜/周榜）、管理后台 4 Tab、全站公告条与 6 级段位徽章为 100% CSS 变量 + 语义类驱动，彻底清零浅色/护眼/淡黄主题下硬编码深底 `#0d1b2a`、黑字撞深棕底及公告条深色透底问题。
+  - 修复围棋/中国象棋/五子棋全部 9 页与 `board-common.css` 主题切换空转（白棋圆框高对比、执子选中态、顶栏/倒计时/求和条/重连与结算弹窗全面适配 4 主题）。
+  - 修复 `login.html` 未接主题、`replay.html` 深色大白底与胜方文字硬编码、攉龙浅色主花色白字隐身/分牌浮层与重连遮罩黑字撞黑底/记牌器红牌抹黑/`yellow` 主题漏配，移除粗暴的 `* { color: inherit }` 与 `revert-layer` 补丁。
+- **核心交互与移动端 P0/P1 缺陷修复**：
+  - `.notification` 层级提升至 `z-index: 20000 !important`（彻底解决被弹窗遮挡），补齐 `showNotification` 防连弹闪退 `clearTimeout` 与象棋 `.notification.warning` 4 主题样式。
+  - 修复攉龙结算弹窗 B 队「我方级别」误显示 `?` 的逻辑 Bug；修复攉龙大厅 `logout()` 漏清 `localStorage` Token；补齐围棋/五子棋对局中退出二次确认防手滑逃跑；公共弹窗支持 `Esc` 与遮罩关闭。
+  - 修复 375px 移动端多处遮挡与横溢（攉龙机器人面板、结算与上一轮弹窗 `min-width: 0`、托管横幅与记牌器错位、排行榜横向滚动容器、棋类求和条底置避让顶栏）。
+- **验证与文档同步**：用户体验官三轮复查确认 100% 放行，同步更新 `README.md`、`AGENTS.md` 与 `CHANGELOG.md`；`npm audit` **0 漏洞**，`npm run lint` **0 报错**，`npm run test:rules` **13/13 通过**，`npm run verify` **164/164 通过**。
+
+
+---
+
+## [阶段 42] 混合模式团队协同、哆啦牌面清爽去花与公网图片加载提速
+- **AI 团队规范优化（`AGENTS.md`）**：清理重复记忆条目，固化团队通用准则（4 主题 + 375px 必查、单张牌面图 ≤ 15KB 性能预算、素材版权约束、事实汇报格式）及混合模式（架构师强思考把关 + 轻量高速执行成员并行）。
+- **公网图片与静态资源极速加载（`pokers/*/thumb/`、`app/games/huolong/routes.js`、`app/server.js`）**：
+  - 为 `dora` / `dora2` / `dogs` 全部 165 张牌面生成 `112×164`（JPEG Q82）轻量缩略图（单张 4–10KB，整套由 1.65–2.69MB 降至 270–473KB，原图保留且支持 `?orig=1` 访问）。
+  - `routes.js` 新增安全防穿越 `serveThumbFirst` 中间件默认优先返回缩略图，并将 `cardImageOpts` 升级为 `30d immutable` 强缓存。
+  - `app/server.js` 引入基于 Node 内置 `zlib` 的轻量 Gzip 中间件，对 `>1KB` 文本/JS/CSS/HTML/JSON 响应自动压缩（透传 `304`、流式与二进制资源，零第三方依赖）。
+- **哆啦牌面清爽去花与闲时预加载（`app/public/huolong/js/utils.js`、`home.js`、`room.js`、`game.js`、`app/public/css/style.css`、`app/public/huolong/game.html`）**：
+  - 为 `dora` / `dora2` / `dogs` 恢复象牙白卡框与左侧叠放分隔投影，对 `dora2` 普通牌外圈繁杂花边适度裁切聚焦中央哆啦主体（大小王加 `.is-joker` 完整保留 `JOKER` 字样），并叠加左上角高对比纯净角标 `.card-img-corner`。
+  - 修复 UX 走查发现的 4 项 P0 与 3 项 P1 细节：将级牌「主」标移至左侧可见窄条防右牌遮挡与手机撞车、将分牌橙点拆分至独立 `.card-score-dot` 避免与选中金框争夺 `::after`、消除手机端选牌间距跳动、补齐浅色系主题下图片牌选中态与牌背高对比度。
+  - 新增 `preloadCardStyleAssets` 在大厅/房间/重连同步资料后按 4 并发闲时静默预加载当前风格全套牌面（含 `decoding="async"`）。
+- **验证结果**：`npm run lint` **0 报错**，`npm run test:rules` **13/13 通过**，`npm run verify` **167/167 全部通过**（含新增缩略图 ≤ 15KB、`immutable` 缓存头、`?orig=1` 原图回退与 Gzip 解压校验），`npm audit` **0 漏洞**。

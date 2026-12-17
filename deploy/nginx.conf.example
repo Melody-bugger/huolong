@@ -1,0 +1,63 @@
+# Nginx 反向代理配置模板（HTTPS + WebSocket WSS + 静态资源缓存）
+# 将 your-domain.com 与证书路径替换为你的实际域名和证书路径
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 80;
+    server_name your-domain.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name your-domain.com;
+
+    # 推荐使用 certbot (Let's Encrypt) 自动签发免费证书
+    ssl_certificate     /etc/letsencrypt/live/your-domain.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/your-domain.com/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+
+    # 支持反馈接口截图上传
+    client_max_body_size 20m;
+
+    # 开启 Gzip 压缩
+    gzip on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;
+
+    # 可选：静态脚本/样式由 Nginx 直出分流，减轻 Node 事件循环压力
+    location ~ ^/(css|js)/ {
+        root /srv/huolong/app/public;
+        expires 1h;
+        add_header Cache-Control "public, max-age=3600";
+    }
+
+    # WebSocket 路由（必须透传 Upgrade/Connection 且延长超时）
+    location /ws/ {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    # 其余 HTTP 请求转发给 Node.js
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}

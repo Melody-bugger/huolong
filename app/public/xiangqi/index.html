@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>中国象棋 - 大厅</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="/css/board-common.css">
+  <style>
+    :root {
+      --board-accent: #e8c872;
+      --board-muted: #998877;
+      --board-hint: #887766;
+      --board-card-bg: rgba(40, 20, 20, 0.9);
+      --board-panel-bg: rgba(40, 20, 20, 0.75);
+      --board-input-bg: rgba(26, 15, 15, 0.9);
+      --board-border: rgba(232, 200, 114, 0.35);
+      --board-border-strong: rgba(232, 200, 114, 0.5);
+      --board-hover-bg: rgba(232, 200, 114, 0.15);
+      --board-btn-bg: rgba(232, 200, 114, 0.25);
+    }
+    html.xiangqi-scroll-page,
+    body.xiangqi-scroll-page {
+      height: auto !important;
+      overflow-y: auto !important;
+      overflow-x: hidden !important;
+      background: radial-gradient(ellipse at center, #2a1a1a 0%, #1a0f0f 100%);
+    }
+    html[data-theme="light"].xiangqi-scroll-page,
+    html[data-theme="eye"].xiangqi-scroll-page,
+    html[data-theme="yellow"].xiangqi-scroll-page,
+    html[data-theme="light"] body.xiangqi-scroll-page,
+    html[data-theme="eye"] body.xiangqi-scroll-page,
+    html[data-theme="yellow"] body.xiangqi-scroll-page {
+      background: var(--bg-deep);
+      color: var(--text-white);
+    }
+    .seat-black .seat-char { color: #888; }
+  </style>
+</head>
+<body class="xiangqi-scroll-page">
+  <script>document.documentElement.classList.add('xiangqi-scroll-page');</script>
+  <header class="home-header">
+    <h1>中国象棋</h1>
+    <p style="color:var(--board-muted);font-size:13px;">双人对弈 · 10 个房间</p>
+    <div style="margin-top:12px;">
+      <span id="currentName"></span>
+      <span id="currentScore" style="margin-left:12px;color:var(--board-accent);"></span>
+      <button type="button" id="dailyCheckinBtn" class="btn-link checkin-entry-btn" onclick="openCheckinModal()">📅 每日签到</button>
+      <button class="btn-link" onclick="openRecordsModal()">我的战绩</button>
+      <button class="btn-link" onclick="openLeaderboardModal()">积分榜</button>
+      <button type="button" class="btn-link" onclick="openThemeModal()">🎨 背景设置</button>
+      <button class="btn-link admin-only-btn" style="display:none;" onclick="openAdminModal()">管理后台</button>
+      <button class="btn-link" onclick="logout()">退出</button>
+      <a class="btn-link" href="/login.html">切换游戏</a>
+    </div>
+    <div id="adminEnginePanel" style="display:none;">
+      <div class="engine-config">
+        <div class="config-presets">
+          <label>Pikafish 引擎强度预设:</label>
+          <button class="preset-btn" onclick="applyHomeEnginePreset('fast')">快速对局</button>
+          <button class="preset-btn" onclick="applyHomeEnginePreset('normal')">正常对局</button>
+          <button class="preset-btn" onclick="applyHomeEnginePreset('strong')">强力对局</button>
+        </div>
+        <div class="config-details">
+          <div class="config-row">
+            <label for="configDepth">搜索深度:</label>
+            <input type="number" id="configDepth" min="1" max="30" value="15">
+            <span class="config-hint">思考层数 (1-30)，建议 12-20</span>
+          </div>
+          <div class="config-row">
+            <label for="configTimeout">思考时间(秒):</label>
+            <input type="number" id="configTimeout" min="0" max="60" step="1" value="10">
+            <span class="config-hint">0 表示不限时，建议 5-30 秒</span>
+          </div>
+          <div class="config-row">
+            <label for="configThreads">线程数:</label>
+            <input type="number" id="configThreads" min="1" max="16" value="2">
+            <span class="config-hint">多核并行搜索 (1-16)，建议 2-4</span>
+          </div>
+          <button class="apply-btn" onclick="saveHomeEngineConfig()">应用自定义配置</button>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main>
+    <h2 style="text-align:center;color:var(--board-muted);font-size:14px;margin-bottom:8px;">— 选择房间与执子 —</h2>
+    <div class="rooms-grid" id="roomsGrid"></div>
+  </main>
+  <div id="notification" class="notification hidden"></div>
+  <script src="/js/site-utils.js"></script>
+  <script src="/js/sound-fx.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/home.js"></script>
+</body>
+</html>

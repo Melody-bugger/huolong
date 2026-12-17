@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>围棋 - 对局</title>
+  <link rel="stylesheet" href="css/style.css">
+  <style>
+    body {
+      background:
+        radial-gradient(ellipse at 50% 48%, #16301b 0%, #0d1d11 58%, #071009 100%);
+      margin: 0;
+      overflow: hidden;
+    }
+    .game-container { width: 100vw; height: 100vh; display: flex; flex-direction: column; }
+    .top-bar {
+      background: rgba(12, 28, 16, 0.86);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      padding: 10px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid rgba(132, 212, 138, 0.28);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+    }
+    .top-bar > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .top-bar button {
+      padding: 6px 14px;
+      border: 1px solid rgba(132, 212, 138, 0.42);
+      background: rgba(132, 212, 138, 0.1);
+      color: #bceec0;
+      border-radius: 999px;
+      cursor: pointer;
+      font-size: 13px;
+      font-family: inherit;
+      transition: all 0.2s ease;
+    }
+    .top-bar button:hover {
+      background: rgba(132, 212, 138, 0.24);
+      border-color: #bceec0;
+      transform: translateY(-1px);
+    }
+    .top-bar button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+    .top-bar button.sound-muted { opacity: 0.68; }
+    .status-wrap { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; }
+    #statusBar {
+      color: #c8f2cc;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 1px;
+      padding: 4px 14px;
+      border-radius: 999px;
+      background: rgba(132, 212, 138, 0.1);
+      border: 1px solid rgba(132, 212, 138, 0.22);
+    }
+    .turn-timer-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      color: #dcfce0;
+      background: rgba(66, 156, 78, 0.28);
+      border: 1px solid rgba(132, 222, 142, 0.52);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(220, 255, 225, 0.18);
+      font-variant-numeric: tabular-nums;
+      transition: background 0.2s ease, border-color 0.2s ease;
+    }
+    .turn-timer-badge.urgent {
+      color: #fff;
+      background: linear-gradient(180deg, #e04f3a, #b82924);
+      border-color: #ffc2b0;
+      box-shadow: 0 0 16px rgba(224, 79, 58, 0.55);
+      animation: timerPulse 0.85s ease-in-out infinite;
+    }
+    @keyframes timerPulse {
+      0%, 100% { transform: scale(1); box-shadow: 0 0 10px rgba(224, 79, 58, 0.45); }
+      50% { transform: scale(1.06); box-shadow: 0 0 20px rgba(255, 118, 86, 0.72); }
+    }
+    .draw-offer-bar {
+      position: fixed;
+      top: 62px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 95;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+      max-width: min(460px, 92vw);
+      padding: 9px 16px;
+      border-radius: 999px;
+      background: linear-gradient(165deg, rgba(16, 40, 22, 0.95), rgba(10, 24, 14, 0.96));
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(152, 232, 158, 0.62);
+      color: #e6fce8;
+      font-size: 13px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(215, 255, 220, 0.18);
+    }
+    .draw-offer-bar button {
+      padding: 5px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-size: 12px;
+      font-family: inherit;
+      transition: transform 0.16s ease, filter 0.2s ease;
+    }
+    .draw-offer-bar button:hover { filter: brightness(1.1); transform: translateY(-1px); }
+    .draw-offer-bar .btn-draw-accept { background: linear-gradient(180deg, #44ad54, #2b8539); color: #fff; border: 1px solid #96eb9c; font-weight: bold; }
+    .draw-offer-bar .btn-draw-reject { background: rgba(152, 48, 48, 0.52); color: #ffd0d0; border: 1px solid rgba(240, 128, 128, 0.58); }
+    @media (max-width: 600px) {
+      .draw-offer-bar { top: auto; bottom: 16px; border-radius: 14px; padding: 8px 12px; gap: 8px; font-size: 12px; }
+    }
+    html[data-theme="light"] body,
+    html[data-theme="eye"] body,
+    html[data-theme="yellow"] body {
+      background: var(--bg-deep);
+      color: var(--text-white);
+    }
+    html[data-theme="light"] .top-bar,
+    html[data-theme="eye"] .top-bar,
+    html[data-theme="yellow"] .top-bar {
+      background: var(--table-surface-1);
+      border-bottom-color: var(--table-border-strong);
+      box-shadow: 0 3px 12px rgba(0, 0, 0, 0.08);
+    }
+    html[data-theme="light"] .top-bar button,
+    html[data-theme="eye"] .top-bar button,
+    html[data-theme="yellow"] .top-bar button {
+      background: var(--panel-btn-bg);
+      border-color: var(--panel-btn-border);
+      color: var(--panel-title);
+    }
+    html[data-theme="light"] #statusBar,
+    html[data-theme="eye"] #statusBar,
+    html[data-theme="yellow"] #statusBar {
+      background: var(--panel-field-bg);
+      border-color: var(--panel-field-border);
+      color: var(--panel-title);
+    }
+    html[data-theme="light"] .turn-timer-badge,
+    html[data-theme="eye"] .turn-timer-badge,
+    html[data-theme="yellow"] .turn-timer-badge {
+      color: #14532d;
+      background: rgba(22, 163, 74, 0.14);
+      border-color: rgba(21, 128, 61, 0.36);
+    }
+    html[data-theme="light"] .turn-timer-badge.urgent,
+    html[data-theme="eye"] .turn-timer-badge.urgent,
+    html[data-theme="yellow"] .turn-timer-badge.urgent {
+      color: #ffffff;
+    }
+    html[data-theme="light"] .draw-offer-bar,
+    html[data-theme="eye"] .draw-offer-bar,
+    html[data-theme="yellow"] .draw-offer-bar {
+      background: var(--panel-bg);
+      border-color: var(--panel-border);
+      color: var(--panel-text);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+    }
+    html[data-theme="light"] .draw-offer-bar .btn-draw-reject,
+    html[data-theme="eye"] .draw-offer-bar .btn-draw-reject,
+    html[data-theme="yellow"] .draw-offer-bar .btn-draw-reject {
+      background: rgba(198, 40, 40, 0.12);
+      color: #8e1818;
+      border-color: rgba(198, 40, 40, 0.38);
+    }
+    html[data-theme="light"] #gameEndOverlay,
+    html[data-theme="eye"] #gameEndOverlay,
+    html[data-theme="yellow"] #gameEndOverlay,
+    html[data-theme="light"] #reconnectOverlay,
+    html[data-theme="eye"] #reconnectOverlay,
+    html[data-theme="yellow"] #reconnectOverlay {
+      background: var(--panel-overlay);
+    }
+    html[data-theme="light"] #gameEndOverlay .modal,
+    html[data-theme="eye"] #gameEndOverlay .modal,
+    html[data-theme="yellow"] #gameEndOverlay .modal {
+      background: var(--panel-bg);
+      border-color: var(--panel-border);
+      box-shadow: 0 18px 46px var(--panel-shadow);
+    }
+    html[data-theme="light"] #gameEndOverlay h2,
+    html[data-theme="eye"] #gameEndOverlay h2,
+    html[data-theme="yellow"] #gameEndOverlay h2 { color: var(--panel-title); }
+    html[data-theme="light"] #gameScore,
+    html[data-theme="eye"] #gameScore,
+    html[data-theme="yellow"] #gameScore { color: var(--panel-dim); }
+    html[data-theme="light"] #gameEndOverlay button,
+    html[data-theme="eye"] #gameEndOverlay button,
+    html[data-theme="yellow"] #gameEndOverlay button {
+      background: var(--panel-btn-bg);
+      border-color: var(--panel-btn-border);
+      color: var(--panel-title);
+    }
+    html[data-theme="light"] .rematch-btns button.selected,
+    html[data-theme="eye"] .rematch-btns button.selected,
+    html[data-theme="yellow"] .rematch-btns button.selected {
+      background: linear-gradient(180deg, #2f8f46, #1e6b31);
+      border-color: #14532d;
+      color: #ffffff;
+      font-weight: bold;
+      box-shadow: 0 3px 12px rgba(22, 163, 74, 0.28);
+    }
+    .board-container { flex: 1; display: flex; align-items: center; justify-content: center; padding: 12px; }
+    #board {
+      max-width: 100%;
+      max-height: 100%;
+      border-radius: 8px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(188, 238, 192, 0.16);
+    }
+    #reconnectOverlay {
+      display: none; position: fixed; inset: 0;
+      background: rgba(4, 12, 6, 0.76);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      align-items: center; justify-content: center; color: #fff; z-index: 100;
+    }
+    #gameEndOverlay {
+      display: none; position: fixed; inset: 0;
+      background: rgba(4, 12, 6, 0.78);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      align-items: center; justify-content: center; z-index: 100; padding: 16px;
+    }
+    #gameEndOverlay.show { display: flex; }
+    #gameEndOverlay .modal {
+      background: linear-gradient(165deg, rgba(22, 52, 28, 0.96), rgba(11, 27, 15, 0.98));
+      border: 1.5px solid rgba(168, 232, 168, 0.65);
+      border-radius: 16px;
+      padding: 30px 42px;
+      text-align: center;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(210, 255, 215, 0.16);
+    }
+    #gameEndOverlay h2 { color: #c4f4c8; font-size: 24px; letter-spacing: 3px; margin-bottom: 14px; }
+    #gameEndOverlay button {
+      margin-top: 16px; padding: 9px 24px;
+      border: 1px solid rgba(152, 224, 158, 0.55);
+      background: rgba(66, 146, 74, 0.34);
+      color: #fff; border-radius: 999px; cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    #gameEndOverlay button:hover { background: rgba(84, 174, 92, 0.5); transform: translateY(-1px); }
+    #gameScore { color: #9fc4a2; font-size: 14px; line-height: 1.7; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="game-container">
+    <div class="top-bar">
+      <button id="backBtn">返回大厅</button>
+      <div class="status-wrap">
+        <span id="statusBar">等待连接...</span>
+        <span id="turnTimerBadge" class="turn-timer-badge hidden">⏱ 0s</span>
+      </div>
+      <div>
+        <button id="soundToggleBtn" type="button">🔊 音效</button>
+        <button id="aiHintBtn" class="hidden">AI 提示</button>
+        <button id="passBtn">弃权(Pass)</button>
+        <button id="drawBtn" type="button" class="hidden">🤝 求和</button>
+        <button id="resignBtn">认输</button>
+      </div>
+    </div>
+    <div class="board-container">
+      <canvas id="board"></canvas>
+    </div>
+  </div>
+  <div id="drawOfferBar" class="draw-offer-bar hidden" role="alert">
+    <span id="drawOfferText"></span>
+    <button type="button" id="drawAcceptBtn" class="btn-draw-accept">同意和棋</button>
+    <button type="button" id="drawRejectBtn" class="btn-draw-reject">拒绝</button>
+  </div>
+  <div id="reconnectOverlay">连接断开，正在重连...</div>
+  <div id="gameEndOverlay">
+    <div class="modal">
+      <h2 id="gameEndWinner">游戏结束</h2>
+      <div id="gameScore"></div>
+      <div style="display:flex;gap:12px;justify-content:center;">
+        <button id="rematchBtn">再来一局</button>
+        <button id="exitRoomBtn">返回大厅</button>
+      </div>
+    </div>
+  </div>
+  <div id="notification" class="notification hidden"></div>
+  <script src="/js/site-utils.js"></script>
+  <script src="/js/sound-fx.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/game.js"></script>
+</body>
+</html>

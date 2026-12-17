@@ -1,0 +1,40 @@
+# 日志文件
+logs/
+*.log
+
+# Node modules
+node_modules/
+
+# 临时文件
+temp_*.txt
+*.tmp
+
+# 用户数据与本地数据库
+users.json
+data/
+.env
+
+# 调优配置临时文件
+tune_device1.cfg
+
+# KataGo 旧日志（已迁移到 logs/katago）
+app/engines/katago/gtp_logs/
+
+# 本地 AI 引擎可执行文件、模型权重与 GPU 调优缓存（新设备运行 update-engines.bat 或单独拷贝）
+app/engines/*/*.exe
+app/engines/*/*.dll
+app/engines/*/*.bin
+app/engines/*/*.bin.gz
+app/engines/*/*.bin.lz4
+app/engines/*/*.nnue
+app/engines/katago/KataGoData/
+
+# IDE
+.cursor/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db

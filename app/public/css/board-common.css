@@ -1,0 +1,321 @@
+/* 棋类（围棋 / 中国象棋 / 五子棋）大厅与房间公共样式，通过 CSS 变量区分主题色 */
+:root {
+  --board-accent: #a8d8ea;
+  --board-muted: #8899aa;
+  --board-hint: #668899;
+  --board-card-bg: rgba(10, 25, 40, 0.9);
+  --board-panel-bg: rgba(10, 25, 40, 0.75);
+  --board-input-bg: rgba(10, 25, 40, 0.9);
+  --board-border: rgba(100, 180, 220, 0.35);
+  --board-border-strong: rgba(100, 180, 220, 0.5);
+  --board-hover-bg: rgba(100, 180, 220, 0.15);
+  --board-btn-bg: rgba(100, 180, 220, 0.25);
+}
+
+main { padding-bottom: 36px; }
+.home-header { text-align: center; padding: 30px 16px 18px; }
+.home-header h1 {
+  color: var(--board-accent);
+  letter-spacing: 8px;
+  padding-left: 8px;
+  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.45);
+}
+
+.rooms-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 16px;
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 16px;
+}
+.room-card {
+  background: var(--board-card-bg);
+  border: 1px solid var(--board-border);
+  border-radius: 14px;
+  padding: 16px 12px 14px;
+  text-align: center;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s, box-shadow 0.2s;
+}
+.room-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--board-border-strong);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.room-num { font-size: 20px; font-weight: bold; color: var(--board-accent); margin-bottom: 4px; }
+.room-status { font-size: 12px; color: var(--board-muted); margin-bottom: 12px; }
+.room-seats { display: flex; justify-content: space-between; gap: 8px; }
+
+.seat-pick {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 6px;
+  border-radius: 10px;
+  cursor: pointer;
+  border: 1px solid var(--board-border);
+  background: rgba(0, 0, 0, 0.26);
+  color: #e8e0d0;
+  min-width: 0;
+  transition: transform 0.16s ease, border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+.seat-pick.seat-black { border-color: rgba(110, 110, 110, 0.72); }
+.seat-pick.seat-white { border-color: rgba(220, 220, 220, 0.52); }
+.seat-pick.seat-red { border-color: rgba(215, 70, 70, 0.58); }
+.seat-pick:hover:not(.disabled) {
+  border-color: var(--board-accent);
+  background: var(--board-hover-bg);
+  transform: translateY(-2px);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.28);
+}
+.seat-pick.disabled { opacity: 0.4; cursor: not-allowed; pointer-events: none; }
+.seat-char { font-size: 18px; font-weight: bold; line-height: 1; }
+.seat-black .seat-char { color: #d8d8d8; }
+.seat-white .seat-char { color: #f8f8f8; }
+.seat-red .seat-char { color: #e24646; }
+.seat-name { font-size: 10px; color: var(--board-muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.btn-link {
+  background: var(--board-hover-bg);
+  border: 1px solid var(--board-border);
+  color: var(--board-accent);
+  padding: 6px 15px;
+  border-radius: 999px;
+  cursor: pointer;
+  margin: 4px;
+  text-decoration: none;
+  display: inline-block;
+  transition: all 0.2s ease;
+}
+.btn-link:hover {
+  background: var(--board-btn-bg);
+  border-color: var(--board-accent);
+  transform: translateY(-1px);
+}
+
+/* 大厅管理员引擎配置面板 */
+.engine-config {
+  max-width: 700px;
+  margin: 16px auto;
+  background: var(--board-panel-bg);
+  border: 1px solid var(--board-border);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.config-presets { display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+.config-presets label { color: var(--board-accent); font-size: 13px; font-weight: bold; }
+.preset-btn {
+  background: var(--board-hover-bg);
+  border: 1px solid var(--board-border);
+  color: var(--board-accent);
+  padding: 7px 16px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: 13px;
+  transition: all 0.2s ease;
+}
+.preset-btn:hover { background: var(--board-btn-bg); border-color: var(--board-accent); transform: translateY(-1px); }
+.config-details { display: grid; gap: 12px; }
+.config-row { display: grid; grid-template-columns: 130px 100px 1fr; align-items: center; gap: 8px; }
+.config-row label { color: var(--board-muted); font-size: 13px; text-align: right; }
+.config-row input {
+  background: var(--board-input-bg);
+  border: 1px solid var(--board-border);
+  color: var(--board-accent);
+  padding: 7px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.config-row input:focus { outline: none; border-color: var(--board-accent); box-shadow: 0 0 0 2px var(--board-hover-bg); }
+.config-hint { color: var(--board-hint); font-size: 11px; text-align: left; }
+.apply-btn {
+  margin-top: 8px;
+  background: var(--board-hover-bg);
+  border: 1px solid var(--board-border-strong);
+  color: var(--board-accent);
+  padding: 10px 20px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: bold;
+  width: 100%;
+  transition: all 0.2s ease;
+}
+.apply-btn:hover { background: var(--board-btn-bg); border-color: var(--board-accent); transform: translateY(-1px); }
+
+/* 棋类房间页公共布局 */
+.room-wrap { max-width: 640px; margin: 0 auto; padding: 24px; text-align: center; }
+.seats { display: flex; justify-content: space-around; margin: 32px 0; gap: 16px; }
+.seat-box {
+  flex: 1;
+  min-height: 126px;
+  border: 1.5px dashed var(--board-border);
+  border-radius: 14px;
+  padding: 18px;
+  background: var(--board-panel-bg);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.26);
+}
+.seat-player { color: var(--board-accent); font-weight: bold; }
+.seat-empty { color: var(--board-muted); font-size: 13px; }
+.seat-empty button, .seat-player button {
+  margin-top: 10px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--board-border);
+  background: var(--board-hover-bg);
+  color: var(--board-accent);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.seat-empty button:hover, .seat-player button:hover { background: var(--board-btn-bg); border-color: var(--board-accent); }
+.actions button {
+  margin: 8px;
+  padding: 10px 26px;
+  cursor: pointer;
+  border-radius: 999px;
+  border: 1px solid var(--board-border-strong);
+  background: var(--board-btn-bg);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+  transition: transform 0.16s ease, filter 0.2s ease, border-color 0.2s ease;
+}
+.actions button:hover:not(:disabled) { filter: brightness(1.1); border-color: var(--board-accent); transform: translateY(-1px); }
+.actions button:disabled { opacity: 0.45; cursor: not-allowed; }
+#reconnectOverlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+}
+
+@media (max-width: 768px) {
+  .home-header { padding: 20px 12px 12px; }
+  .home-header h1 { font-size: 24px; letter-spacing: 4px; }
+  .rooms-grid { grid-template-columns: repeat(2, 1fr); gap: 12px; padding: 12px; }
+  .engine-config { margin: 12px; padding: 12px; }
+  .config-row { grid-template-columns: 1fr; gap: 4px; text-align: left; }
+  .config-row label { text-align: left; font-size: 12px; }
+  .config-row input { width: 100%; }
+  .config-hint { font-size: 10px; margin-bottom: 8px; }
+  .preset-btn { padding: 6px 12px; font-size: 12px; }
+  .btn-link { padding: 5px 10px; font-size: 12px; }
+}
+
+/* ===================== 棋类大厅与房间：浅色 / 护眼 / 淡黄 3 套浅底主题适配 ===================== */
+html[data-theme="light"], body[data-theme="light"] {
+  --board-accent: #1f2937;
+  --board-muted: #4b5563;
+  --board-hint: #6b7280;
+  --board-card-bg: rgba(255, 255, 255, 0.88);
+  --board-panel-bg: rgba(255, 255, 255, 0.9);
+  --board-input-bg: rgba(255, 255, 255, 0.96);
+  --board-border: rgba(120, 100, 60, 0.24);
+  --board-border-strong: rgba(120, 100, 60, 0.42);
+  --board-hover-bg: rgba(180, 140, 48, 0.12);
+  --board-btn-bg: rgba(180, 140, 48, 0.2);
+}
+
+html[data-theme="eye"], body[data-theme="eye"] {
+  --board-accent: #16331e;
+  --board-muted: #395742;
+  --board-hint: #52705b;
+  --board-card-bg: rgba(242, 252, 240, 0.9);
+  --board-panel-bg: rgba(242, 252, 240, 0.92);
+  --board-input-bg: rgba(255, 255, 255, 0.95);
+  --board-border: rgba(45, 108, 58, 0.25);
+  --board-border-strong: rgba(45, 108, 58, 0.44);
+  --board-hover-bg: rgba(45, 130, 65, 0.12);
+  --board-btn-bg: rgba(45, 130, 65, 0.2);
+}
+
+html[data-theme="yellow"], body[data-theme="yellow"] {
+  --board-accent: #2c2108;
+  --board-muted: #5c4b22;
+  --board-hint: #756338;
+  --board-card-bg: rgba(255, 252, 240, 0.9);
+  --board-panel-bg: rgba(255, 252, 240, 0.92);
+  --board-input-bg: rgba(255, 255, 255, 0.96);
+  --board-border: rgba(146, 112, 32, 0.28);
+  --board-border-strong: rgba(146, 112, 32, 0.46);
+  --board-hover-bg: rgba(180, 138, 36, 0.13);
+  --board-btn-bg: rgba(180, 138, 36, 0.22);
+}
+
+html[data-theme="light"] .home-header h1,
+html[data-theme="eye"] .home-header h1,
+html[data-theme="yellow"] .home-header h1 {
+  text-shadow: none;
+}
+
+html[data-theme="light"] .room-card,
+html[data-theme="eye"] .room-card,
+html[data-theme="yellow"] .room-card,
+html[data-theme="light"] .engine-config,
+html[data-theme="eye"] .engine-config,
+html[data-theme="yellow"] .engine-config,
+html[data-theme="light"] .seat-box,
+html[data-theme="eye"] .seat-box,
+html[data-theme="yellow"] .seat-box {
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+html[data-theme="light"] .seat-pick,
+html[data-theme="eye"] .seat-pick,
+html[data-theme="yellow"] .seat-pick {
+  background: rgba(0, 0, 0, 0.04);
+  color: #1f2937;
+}
+
+html[data-theme="light"] .seat-black .seat-char,
+html[data-theme="eye"] .seat-black .seat-char,
+html[data-theme="yellow"] .seat-black .seat-char {
+  color: #111111;
+}
+
+/* 浅底主题下白棋字符加圆形棋子深框与轻投影，绝不隐身 */
+html[data-theme="light"] .seat-white .seat-char,
+html[data-theme="eye"] .seat-white .seat-char,
+html[data-theme="yellow"] .seat-white .seat-char {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #ffffff;
+  color: #1f2937;
+  border: 1.5px solid rgba(31, 41, 55, 0.45);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.16);
+  font-size: 14px;
+}
+
+html[data-theme="light"] .seat-red .seat-char,
+html[data-theme="eye"] .seat-red .seat-char,
+html[data-theme="yellow"] .seat-red .seat-char {
+  color: #c62828;
+}
+
+html[data-theme="light"] .actions button,
+html[data-theme="eye"] .actions button,
+html[data-theme="yellow"] .actions button {
+  color: #111111;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+}
+
+html[data-theme="light"] #reconnectOverlay,
+html[data-theme="eye"] #reconnectOverlay,
+html[data-theme="yellow"] #reconnectOverlay {
+  background: rgba(0, 0, 0, 0.45);
+  color: #ffffff;
+}

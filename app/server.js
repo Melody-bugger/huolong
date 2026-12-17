@@ -1,0 +1,471 @@
+const express = require('express');
+const http = require('http');
+const path = require('path');
+const fs = require('fs');
+const zlib = require('zlib');
+const WebSocket = require('ws');
+const { createGameAuth, registerSiteRoutes, users, createStaticOptions } = require('./shared');
+
+// 统一加固 WS：关闭压缩防 RSV1 帧异常，并默认限制单帧最大 64KB 防 OOM 攻击
+const WS_MAX_PAYLOAD = Math.max(8192, Number(process.env.WS_MAX_PAYLOAD) || 64 * 1024);
+if (!WebSocket.__patchedNoDeflate) {
+  const OrigServer = WebSocket.Server;
+  WebSocket.Server = function PatchedServer(options, callback) {
+    const opts = options && typeof options === 'object'
+      ? { maxPayload: WS_MAX_PAYLOAD, ...options, perMessageDeflate: false }
+      : options;
+    return new OrigServer(opts, callback);
+  };
+  WebSocket.Server.prototype = OrigServer.prototype;
+  WebSocket.__patchedNoDeflate = true;
+}
+
+const enabledGames = users.getEnabledGames();
+const GAME_ATTACHERS = {
+  huolong: () => require('./games/huolong'),
+  gomoku: () => require('./games/gomoku'),
+  xiangqi: () => require('./games/xiangqi'),
+  go: () => require('./games/go')
+};
+
+// 仅在对应棋类启用时加载对应 AI 引擎（纯攉龙模式零引擎开销）
+const loadedEngines = [];
+if (enabledGames.includes('go')) {
+  const goEngine = require('./engines/katago');
+  goEngine.init();
+  loadedEngines.push(goEngine);
+}
+if (enabledGames.includes('xiangqi')) {
+  loadedEngines.push(require('./engines/pikafish'));
+}
+if (enabledGames.includes('gomoku')) {
+  loadedEngines.push(require('./engines/rapfi'));
+}
+
+const app = express();
+app.disable('x-powered-by');
+const server = http.createServer(app);
+server.headersTimeout = 15000;
+server.requestTimeout = 30000;
+server.keepAliveTimeout = 65000;
+
+if (process.env.TRUST_PROXY === '1' || process.env.NODE_ENV === 'production') {
+  app.set('trust proxy', 1);
+}
+
+// 基础安全响应头
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+const jsonDefault = express.json({ limit: '1mb' });
+const jsonFeedback = express.json({ limit: '20mb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/huolong/feedback') return jsonFeedback(req, res, next);
+  return jsonDefault(req, res, next);
+});
+
+const useSecureCookies = () =>
+  process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === '1';
+
+const auth = createGameAuth({
+  cookieName: 'site_token',
+  useSecureCookies
+});
+
+const SHUTDOWN_LOGOUT_REASON = '服务器已关闭，请重新登录';
+let isShuttingDown = false;
+
+const GZIP_MIN_BYTES = 1024;
+const GZIP_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+const COMPRESSIBLE_TYPE_RE = /^(?:text\/|application\/(?:javascript|x-javascript|json|xml)|image\/svg\+xml)/i;
+const SKIP_GZIP_EXT_RE = /\.(?:png|jpe?g|gif|webp|ico|woff2?|mp3|ogg|wav|zip|gz)$/i;
+
+// 轻量内置 Gzip 压缩中间件：针对支持 gzip 的 GET 文本/脚本/样式/JSON 响应（>1KB）压缩，透传 304 与二进制流
+app.use((req, res, next) => {
+  if (req.method !== 'GET' || req.headers.range) return next();
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!/\bgzip\b/i.test(acceptEncoding)) return next();
+  if (SKIP_GZIP_EXT_RE.test(req.path || '')) return next();
+
+  const origWrite = res.write;
+  const origEnd = res.end;
+  const chunks = [];
+  let totalBytes = 0;
+  let passthrough = false;
+  let decided = false;
+
+  const toBuffer = (chunk, encoding) => {
+    if (Buffer.isBuffer(chunk)) return chunk;
+    if (ArrayBuffer.isView(chunk)) return Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    return Buffer.from(String(chunk), encoding || 'utf8');
+  };
+
+  const canBufferAndCompress = () => {
+    if (res.headersSent) return false;
+    const status = res.statusCode;
+    if (status < 200 || status >= 300 || status === 204 || status === 206) return false;
+    if (res.getHeader('Content-Encoding')) return false;
+    const ct = String(res.getHeader('Content-Type') || '');
+    return COMPRESSIBLE_TYPE_RE.test(ct);
+  };
+
+  const flushToOrigWrite = () => {
+    passthrough = true;
+    for (let i = 0; i < chunks.length; i++) {
+      origWrite.call(res, chunks[i]);
+    }
+    chunks.length = 0;
+  };
+
+  res.write = function gzipWrite(chunk, enc, callback) {
+    if (passthrough) return origWrite.apply(res, arguments);
+
+    let encoding = 'utf8';
+    let cb = null;
+    if (typeof enc === 'function') {
+      cb = enc;
+    } else {
+      if (typeof enc === 'string' && enc) encoding = enc;
+      if (typeof callback === 'function') cb = callback;
+    }
+
+    if (!decided) {
+      decided = true;
+      if (!canBufferAndCompress()) {
+        passthrough = true;
+        return origWrite.apply(res, arguments);
+      }
+    }
+
+    if (chunk != null && chunk.length > 0) {
+      const buf = toBuffer(chunk, encoding);
+      totalBytes += buf.length;
+      if (totalBytes > GZIP_MAX_BUFFER_BYTES) {
+        flushToOrigWrite();
+        return origWrite.call(res, buf, cb);
+      }
+      chunks.push(buf);
+    }
+    if (cb) cb();
+    return true;
+  };
+
+  res.end = function gzipEnd(chunk, enc, callback) {
+    if (passthrough) return origEnd.apply(res, arguments);
+
+    let data = null;
+    let encoding = 'utf8';
+    let cb = null;
+    if (typeof chunk === 'function') {
+      cb = chunk;
+    } else if (chunk != null) {
+      data = chunk;
+      if (typeof enc === 'function') {
+        cb = enc;
+      } else {
+        if (typeof enc === 'string' && enc) encoding = enc;
+        if (typeof callback === 'function') cb = callback;
+      }
+    }
+
+    if (!decided) {
+      decided = true;
+      if (!canBufferAndCompress()) {
+        passthrough = true;
+        return origEnd.apply(res, arguments);
+      }
+    }
+
+    if (data != null && data.length > 0) {
+      const buf = toBuffer(data, encoding);
+      totalBytes += buf.length;
+      if (totalBytes > GZIP_MAX_BUFFER_BYTES) {
+        flushToOrigWrite();
+        return origEnd.call(res, buf, cb);
+      }
+      chunks.push(buf);
+    }
+
+    if (chunks.length === 0) {
+      return origEnd.call(res, cb);
+    }
+
+    const body = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+    chunks.length = 0;
+
+    if (body.length > GZIP_MIN_BYTES && !res.headersSent && !res.getHeader('Content-Encoding')) {
+      try {
+        const compressed = zlib.gzipSync(body);
+        res.setHeader('Content-Encoding', 'gzip');
+        res.vary('Accept-Encoding');
+        res.removeHeader('Content-Length');
+        res.setHeader('Content-Length', compressed.length);
+        return origEnd.call(res, compressed, cb);
+      } catch (_) {
+        // 压缩异常时降级透传原文
+      }
+    }
+
+    return origEnd.call(res, body, cb);
+  };
+
+  next();
+});
+
+// 站点静态：登录页、公共 JS/CSS
+const siteStaticOpts = createStaticOptions('1h');
+app.use('/js', express.static(path.join(__dirname, 'public', 'js'), siteStaticOpts));
+app.use('/css', express.static(path.join(__dirname, 'public', 'css'), siteStaticOpts));
+
+app.get('/', (req, res) => res.redirect('/login.html'));
+
+app.get('/login.html', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(path.join(__dirname, 'public', 'login.html'));
+});
+
+app.get('/replay.html', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(path.join(__dirname, 'public', 'replay.html'));
+});
+
+const GAME_LIST = ['huolong', 'gomoku', 'xiangqi', 'go'];
+GAME_LIST.forEach((g) => {
+  app.get(`/${g}/login.html`, (req, res) => res.redirect('/login.html'));
+});
+
+const huolongIndexPath = path.join(__dirname, 'public', 'huolong', 'index.html');
+
+// 攉龙大厅：注入兜底脚本（基于 mtime 缓存，避免每次请求同步读盘）
+let cachedHuolongIndexHtml = null;
+let cachedHuolongIndexMtime = -1;
+function getHuolongIndexHtml() {
+  const stat = fs.statSync(huolongIndexPath);
+  if (cachedHuolongIndexHtml !== null && stat.mtimeMs === cachedHuolongIndexMtime) {
+    return cachedHuolongIndexHtml;
+  }
+  let html = fs.readFileSync(huolongIndexPath, 'utf8');
+  if (!html.includes('/js/lobby-bridge.js')) {
+    html = html.replace('</body>', '  <script src="/js/lobby-bridge.js"></script>\n</body>');
+  }
+  cachedHuolongIndexHtml = html;
+  cachedHuolongIndexMtime = stat.mtimeMs;
+  return html;
+}
+
+app.get('/huolong/index.html', (req, res) => {
+  const sess = auth.getSession(req);
+  if (!auth.validateRoomAccess(req, sess, { htmlName: 'index.html', target: 'home', game: 'huolong' })) {
+    return res.redirect('/login.html');
+  }
+  try {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.type('html').send(getHuolongIndexHtml());
+  } catch (e) {
+    console.error('读取攉龙大厅失败', { error: e.message });
+    res.redirect('/login.html');
+  }
+});
+
+function kickGameSessions(gameExport, username) {
+  const wss = gameExport && gameExport.wss;
+  if (!wss) return;
+  wss.clients.forEach((ws) => {
+    if (ws.readyState === WebSocket.OPEN && ws.playerName === username) {
+      try {
+        ws.send(JSON.stringify({ type: 'forcedLogout', reason: '账号已经在其他地方登录' }));
+        ws.close();
+      } catch (_) {}
+    }
+  });
+}
+
+const deps = { auth, users };
+const gamesMap = {};
+enabledGames.forEach((name) => {
+  const mod = GAME_ATTACHERS[name]();
+  gamesMap[name] = mod.attach(app, server, deps);
+});
+const allGames = enabledGames.map((name) => ({ name, instance: gamesMap[name] }));
+
+// 其他游戏大厅：统一认证（放在 attach 之后确保覆盖静态文件中间件）
+function serveGameIndex(req, res, game, indexPath) {
+  const sess = auth.getSession(req);
+  if (!auth.validateRoomAccess(req, sess, { htmlName: 'index.html', target: 'home', game })) {
+    return res.redirect('/login.html');
+  }
+  try {
+    res.sendFile(indexPath);
+  } catch (e) {
+    console.error(`读取${game}大厅失败`, { error: e.message });
+    res.redirect('/login.html');
+  }
+}
+
+['gomoku', 'xiangqi', 'go'].forEach((g) => {
+  if (!gamesMap[g]) return;
+  const indexPath = path.join(__dirname, 'public', g, 'index.html');
+  app.get(`/${g}/index.html`, (req, res) => serveGameIndex(req, res, g, indexPath));
+});
+
+// 统一 WebSocket 升级路由（避免多个 WSS 同时监听 upgrade 导致非本路径连接被 abort）
+server.on('upgrade', (req, socket, head) => {
+  const pathname = (req.url || '').split('?')[0];
+  const match = pathname.match(/^\/ws\/(huolong|gomoku|xiangqi|go)$/);
+  const target = match && gamesMap[match[1]];
+  if (target && target.wss) {
+    return target.wss.handleUpgrade(req, socket, head, (ws) => {
+      target.wss.emit('connection', ws, req);
+    });
+  }
+  socket.destroy();
+});
+
+function collectRuntimeStats() {
+  const gamesSummary = {};
+  let onlineWs = 0;
+  allGames.forEach(({ name, instance }) => {
+    const roomValues = Object.values(instance.rooms || {});
+    const activeRooms = roomValues.filter(r => r && Array.isArray(r.players) && r.players.length > 0).length;
+    const wsCount = instance.wss && instance.wss.clients ? instance.wss.clients.size : 0;
+    onlineWs += wsCount;
+    gamesSummary[name] = { roomCount: roomValues.length, activeRooms, wsCount };
+  });
+  const mem = process.memoryUsage();
+  const rssMb = Math.round(mem.rss / 1024 / 1024);
+  const heapUsedMb = Math.round(mem.heapUsed / 1024 / 1024);
+  return {
+    onlineWs,
+    uptimeSec: Math.floor(process.uptime()),
+    memoryMb: rssMb,
+    memoryMB: { rss: rssMb, heapUsed: heapUsedMb },
+    games: gamesSummary
+  };
+}
+
+registerSiteRoutes(app, auth, {
+  onResetSession: (username) => {
+    allGames.forEach(({ instance }) => kickGameSessions(instance, username));
+  },
+  getStats: () => collectRuntimeStats()
+});
+
+app.get('/api/lobby/:game/rooms', (req, res) => {
+  const gameName = req.params.game;
+  const target = gamesMap[gameName];
+  if (!target) return res.status(404).json({ ok: false, message: '该游戏暂未开放' });
+  const sess = auth.getSession(req);
+  if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+  if (typeof target.getAllRooms !== 'function') {
+    return res.status(503).json({ ok: false, message: '服务不可用' });
+  }
+  res.json({ ok: true, rooms: target.getAllRooms() });
+});
+
+app.post('/api/reconnectState', (req, res) => {
+  const sess = auth.getSession(req);
+  if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+  const { username } = req.body || {};
+  const requested = String(username || '').trim();
+  if (requested && requested !== sess.username) {
+    return res.status(403).json({ ok: false, message: '无权查询他人重连状态' });
+  }
+  const uname = sess.username;
+  for (const { name, instance } of allGames) {
+    const info = instance.checkReconnect && instance.checkReconnect(uname);
+    if (info && info.canReconnect) {
+      return res.json({ ok: true, canReconnect: true, game: name, roomId: info.roomId, target: info.target, status: info.status });
+    }
+  }
+  res.json({ ok: true, canReconnect: false });
+});
+
+app.get('/health', (req, res) => {
+  const st = collectRuntimeStats();
+  res.json({
+    ok: !isShuttingDown,
+    shuttingDown: isShuttingDown,
+    uptime: process.uptime(),
+    ts: Date.now(),
+    storage: users.storageType || 'sqlite',
+    onlineWs: st.onlineWs,
+    memoryMB: st.memoryMB,
+    enabledGames,
+    games: st.games
+  });
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[FATAL] 未捕获异常', err && err.stack ? err.stack : err);
+  if (process.env.EXIT_ON_UNCAUGHT === '1') {
+    shutdownServer('uncaughtException');
+  }
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('未处理的 Promise 拒绝', reason instanceof Error ? reason : { reason: String(reason) });
+});
+
+const PORT = process.env.PORT || 3000;
+
+function forceDisconnectGame(wss) {
+  if (!wss || !wss.clients) return 0;
+  let count = 0;
+  wss.clients.forEach((ws) => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    count++;
+    try {
+      ws.send(JSON.stringify({
+        type: 'forcedLogout',
+        reason: SHUTDOWN_LOGOUT_REASON,
+        serverShutdown: true
+      }));
+    } catch (_) {}
+    try {
+      ws.close(1001, 'server shutdown');
+    } catch (_) {
+      try { ws.terminate(); } catch (_) {}
+    }
+  });
+  return count;
+}
+
+function shutdownServer(signal) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+
+  allGames.forEach(({ instance }) => forceDisconnectGame(instance.wss));
+  if (process.env.CLEAR_SESSIONS_ON_SHUTDOWN === '1') {
+    try { auth.clearAllSessions(); } catch (_) {}
+  }
+  try { auth.clearAllRoomAccessTokens(); } catch (_) {}
+
+  const finish = () => {
+    loadedEngines.forEach((eng) => {
+      try { eng.shutdown && eng.shutdown(); } catch (_) {}
+    });
+    allGames.forEach(({ instance }) => {
+      try { instance.wss && instance.wss.close(); } catch (_) {}
+    });
+    try { users.closeStore && users.closeStore(); } catch (_) {}
+    process.exit(0);
+  };
+
+  server.close(finish);
+  setTimeout(finish, 3000).unref();
+}
+
+process.on('SIGTERM', () => shutdownServer('SIGTERM'));
+process.on('SIGINT', () => shutdownServer('SIGINT'));
+
+server.listen(PORT, () => {
+  const labelMap = { huolong: '攉龙', gomoku: '五子棋', xiangqi: '中国象棋', go: '围棋' };
+  console.log(`\n🎮  游戏中心已启动`);
+  console.log(`🌐  访问: http://localhost:${PORT}/login.html`);
+  console.log(`📁  已启用游戏: ${enabledGames.map(g => labelMap[g] || g).join(' / ')}`);
+  console.log('');
+});

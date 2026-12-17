@@ -1,0 +1,9 @@
+/* 象棋样式 - 复用站点全局样式 */
+@import url('/css/style.css');
+
+body.xiangqi-scroll-page {
+  height: auto !important;
+  min-height: 100vh;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+}

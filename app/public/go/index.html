@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>围棋 - 大厅</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="/css/board-common.css">
+  <style>
+    :root {
+      --board-accent: #a8e8a8;
+      --board-muted: #88a888;
+      --board-hint: #668866;
+      --board-card-bg: rgba(15, 30, 15, 0.9);
+      --board-panel-bg: rgba(15, 30, 15, 0.75);
+      --board-input-bg: rgba(15, 30, 15, 0.9);
+      --board-border: rgba(100, 200, 100, 0.35);
+      --board-border-strong: rgba(100, 200, 100, 0.5);
+      --board-hover-bg: rgba(100, 200, 100, 0.15);
+      --board-btn-bg: rgba(100, 200, 100, 0.25);
+    }
+    body.go-scroll-page {
+      background: radial-gradient(ellipse at center, #1a2a1a 0%, #0f1a0f 100%);
+      background-attachment: fixed;
+    }
+    html[data-theme="light"] body.go-scroll-page,
+    html[data-theme="eye"] body.go-scroll-page,
+    html[data-theme="yellow"] body.go-scroll-page {
+      background: var(--bg-deep);
+      color: var(--text-white);
+    }
+    .model-selector { margin-top:12px; display:flex; align-items:center; justify-content:center; gap:8px; flex-wrap:wrap; }
+    .model-selector label { color:var(--board-muted); font-size:13px; }
+    .model-selector select { background:var(--board-input-bg); border:1px solid var(--board-border); color:var(--board-accent); padding:6px 12px; border-radius:8px; font-size:13px; cursor:pointer; }
+    .model-selector select:hover { border-color:var(--board-accent); }
+    .model-selector .model-desc { color:var(--board-hint); font-size:11px; }
+    .engine-status { font-size:12px; padding:4px 10px; border-radius:999px; margin-left:8px; }
+    .engine-status.loading { color:#b87810; background:rgba(221,170,68,0.16); }
+    .engine-status.ready { color:#268a3d; background:rgba(102,204,102,0.16); }
+    .engine-status.error { color:#c62828; background:rgba(204,102,102,0.16); }
+  </style>
+</head>
+<body class="go-scroll-page">
+  <script>document.documentElement.classList.add('go-scroll-page');</script>
+  <header class="home-header">
+    <h1>围棋大厅</h1>
+    <p style="color:var(--board-muted);font-size:13px;">双人对弈 · 10 个房间 · 19路棋盘</p>
+    <div style="margin-top:12px;">
+      <span id="currentName"></span>
+      <span id="currentScore" style="margin-left:12px;color:var(--board-accent);"></span>
+      <button type="button" id="dailyCheckinBtn" class="btn-link checkin-entry-btn" onclick="openCheckinModal()">📅 每日签到</button>
+      <button class="btn-link" onclick="openRecordsModal()">我的战绩</button>
+      <button class="btn-link" onclick="openLeaderboardModal()">积分榜</button>
+      <button type="button" class="btn-link" onclick="openThemeModal()">🎨 背景设置</button>
+      <button class="btn-link admin-only-btn" style="display:none;" onclick="openAdminModal()">管理后台</button>
+      <button class="btn-link" onclick="logout()">退出</button>
+      <a class="btn-link" href="/login.html">切换游戏</a>
+    </div>
+    <div id="adminEnginePanel" style="display:none;">
+      <div class="model-selector">
+        <label for="modelSelect">AI模型:</label>
+        <select id="modelSelect" onchange="onModelChanged(this.value)">
+          <option value="">加载中...</option>
+        </select>
+        <span id="modelDesc" class="model-desc"></span>
+        <span id="engineStatus" class="engine-status"></span>
+      </div>
+      <div class="engine-config">
+        <div class="config-presets">
+          <label>强度预设:</label>
+          <button class="preset-btn" onclick="applyPreset('fast')">快速对局</button>
+          <button class="preset-btn" onclick="applyPreset('normal')">正常对局</button>
+          <button class="preset-btn" onclick="applyPreset('strong')">强力对局</button>
+        </div>
+        <div class="config-details">
+          <div class="config-row">
+            <label for="maxVisits">搜索次数:</label>
+            <input type="number" id="maxVisits" min="10" max="2000" value="200">
+            <span class="config-hint">越大越强(10-2000)</span>
+          </div>
+          <div class="config-row">
+            <label for="timeout">思考时间(秒):</label>
+            <input type="number" id="timeout" min="1" max="60" value="15">
+            <span class="config-hint">单步最长时间(1-60)</span>
+          </div>
+          <div class="config-row">
+            <label for="threads">线程数:</label>
+            <input type="number" id="threads" min="1" max="16" value="2">
+            <span class="config-hint">并行计算(1-16)</span>
+          </div>
+          <button class="apply-btn" onclick="applyCustomConfig()">应用自定义配置</button>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main>
+    <h2 style="text-align:center;color:var(--board-muted);font-size:14px;margin-bottom:8px;">— 选择房间与执子 —</h2>
+    <div class="rooms-grid" id="roomsGrid"></div>
+  </main>
+  <div id="notification" class="notification hidden"></div>
+  <script src="/js/site-utils.js"></script>
+  <script src="/js/sound-fx.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/home.js"></script>
+</body>
+</html>

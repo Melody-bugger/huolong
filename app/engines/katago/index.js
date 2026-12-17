@@ -1,0 +1,638 @@
+/**
+ * KataGo 围棋引擎桥接（GTP 协议）
+ * 二进制与权重放在本目录，见 README.md
+ */
+
+const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const { isExecutable, listBinaryCandidates: findBinaries, BaseEnginePool } = require('../base-pool');
+
+const ENGINE_DIR = __dirname;
+
+// ========== 默认配置 ==========
+// 思考时间（秒）- 0 表示无限制，建议 10-60 秒，围棋需要更多思考时间
+let TIMEOUT_MS = Number(process.env.KATAGO_TIMEOUT_MS) || 20000;  // 默认 20 秒
+
+// 最大访问次数 - 控制 MCTS 搜索的节点数，越高越强但越慢，建议 200-1000
+let MAX_VISITS = Math.max(10, Number(process.env.KATAGO_MAX_VISITS) || 500);  // 默认 500 次访问
+
+// 线程数 - 使用多核 CPU 加速神经网络推理，建议 2-8
+let THREADS = Math.max(1, Number(process.env.KATAGO_THREADS) || 4);  // 默认 4 线程
+
+// 棋盘大小 - 支持 9x9, 13x13, 19x19，标准为 19 路
+const BOARD_SIZE = Math.min(19, Math.max(9, Number(process.env.KATAGO_BOARD_SIZE) || 19));  // 默认 19 路
+
+// 引擎池大小 - 并发引擎实例数量，围棋引擎较重，建议 1-2
+const POOL_SIZE = Math.max(1, Math.min(4, Number(process.env.KATAGO_POOL_SIZE || process.env.KATAFISH_POOL_SIZE) || 1));  // 默认 1 个实例
+
+// KataGo 模型列表 - 按优先级排序
+const MODEL_LIST = [
+  {
+    name: 'b10c384h6nbttflrs.bin',
+    label: '小型模型 (快速)',
+    desc: '42MB，速度快，适合快速对局',
+    priority: 1
+  },
+  {
+    name: 'kata1-tf3-b11c768-s11001M-d5973M.bin.gz',
+    label: '大型模型 (强棋力)',
+    desc: '211MB，最强棋力，适合高水平对局',
+    priority: 2
+  }
+];
+
+// 当前选中的模型
+let _currentModelName = null;
+
+/**
+ * 获取所有可用的 KataGo 模型
+ * @returns {Array<{name: string, label: string, desc: string, exists: boolean}>}
+ */
+function getAvailableModels() {
+  return MODEL_LIST.map(m => ({
+    ...m,
+    exists: fs.existsSync(path.join(ENGINE_DIR, m.name))
+  })).filter(m => m.exists);
+}
+
+/**
+ * 获取当前选中的模型名称
+ */
+function getCurrentModel() {
+  if (_currentModelName) return _currentModelName;
+  
+  // 默认返回第一个存在的模型
+  const available = getAvailableModels();
+  return available.length > 0 ? available[0].name : null;
+}
+
+/**
+ * 设置当前使用的模型
+ * @param {string} modelName 模型文件名
+ * @returns {boolean} 是否设置成功
+ */
+function setCurrentModel(modelName) {
+  const allowed = MODEL_LIST.some(m => m.name === modelName);
+  if (!allowed) {
+    console.error(`[KataGo] 非法模型名称: ${modelName}`);
+    return false;
+  }
+  const modelPath = path.join(ENGINE_DIR, modelName);
+  if (!fs.existsSync(modelPath)) {
+    console.error(`[KataGo] 模型不存在: ${modelName}`);
+    return false;
+  }
+  
+  const prevModel = _currentModelName;
+  _currentModelName = modelName;
+  console.log(`[KataGo] 已切换模型: ${modelName}`);
+  return true;
+}
+
+/**
+ * 获取模型文件路径
+ */
+function getModelPath() {
+  const modelName = getCurrentModel();
+  if (modelName) {
+    return path.join(ENGINE_DIR, modelName);
+  }
+  return null;
+}
+
+// Windows 优先级
+const WIN_CANDIDATES = [
+  'katago.exe',
+  'KataGo.exe'
+];
+
+// Linux/Mac
+const UNIX_CANDIDATES = [
+  './katago',
+  './KataGo'
+];
+
+function candidateNames() {
+  if (process.platform === 'win32') return WIN_CANDIDATES;
+  return UNIX_CANDIDATES;
+}
+
+function listBinaryCandidates() {
+  return findBinaries(ENGINE_DIR, candidateNames());
+}
+
+/**
+ * @returns {{ ok: boolean, path?: string, reason?: string }}
+ */
+function getStatus() {
+  if (_disabled) return { ok: false, reason: 'disabled' };
+  const candidates = listBinaryCandidates();
+  if (candidates.length) return { ok: true, path: candidates[0] };
+  return { ok: false, reason: 'missing' };
+}
+
+/**
+ * GTP 坐标转换
+ * GTP 列: A-T (跳过 I)，行: 1-19
+ * 内部: row 0-18, col 0-18
+ */
+function gtpToCoord(gtp) {
+  if (!gtp || gtp === 'pass') return null;
+  if (gtp === 'resign') return null;
+
+  const col = gtp.charCodeAt(0) - 'A'.charCodeAt(0);
+  const row = parseInt(gtp.slice(1)) - 1;
+
+  // GTP 跳过 I，所以实际列需要调整
+  const actualCol = col > 'I'.charCodeAt(0) - 'A'.charCodeAt(0) ? col - 1 : col;
+
+  return { row: BOARD_SIZE - 1 - row, col: actualCol };
+}
+
+function coordToGtp(row, col) {
+  const actualCol = col > 8 ? col + 1 : col;  // 跳过 I
+  const colLetter = String.fromCharCode('A'.charCodeAt(0) + actualCol);
+  const rowNumber = BOARD_SIZE - row;
+  return `${colLetter}${rowNumber}`;
+}
+
+/**
+ * 将内部棋盘转为 GTP 格式的落子序列
+ * @param {number[][]} board 19x19 数组，0=空，1=黑棋，2=白棋
+ * @param {Array<{row:number, col:number, color:number}>} moveHistory
+ */
+function movesToGtp(board, moveHistory) {
+  const moves = [];
+  for (const m of moveHistory) {
+    if (m.color === 1) {
+      moves.push(`black ${coordToGtp(m.row, m.col)}`);
+    } else {
+      moves.push(`white ${coordToGtp(m.row, m.col)}`);
+    }
+  }
+  return moves;
+}
+
+class KataGoProcess {
+  constructor(binaryPath, modelPath) {
+    this.binaryPath = binaryPath;
+    this.modelPath = modelPath;
+    this.proc = null;
+    this.buf = '';
+    this.ready = false;
+    this._boot = this._start();
+  }
+
+  _start() {
+    return new Promise((resolve, reject) => {
+      const fail = (err) => {
+        this.dead = true;
+        this.ready = false;
+        reject(err);
+      };
+
+      // 使用传入的模型路径
+      if (!this.modelPath) {
+        fail(new Error('未提供 KataGo 模型文件'));
+        return;
+      }
+
+      // 使用 gtp 模式，不是 analysis
+      const args = ['gtp', '-model', this.modelPath];
+      const configPath = path.join(ENGINE_DIR, 'default_gtp.cfg');
+      if (fs.existsSync(configPath)) {
+        args.push('-config', configPath);
+      }
+
+      try {
+        this.proc = spawn(this.binaryPath, args, {
+          cwd: ENGINE_DIR,
+          stdio: ['pipe', 'pipe', 'pipe']
+        });
+      } catch (err) {
+        fail(err);
+        return;
+      }
+
+      this.proc.stdout.setEncoding('utf8');
+      this.proc.stderr.setEncoding('utf8');
+      
+      // KataGo 把初始化信息输出到 stderr，GTP 响应可能在 stdout 或 stderr
+      this.proc.stdout.on('data', (chunk) => {
+        this._onData(chunk);
+      });
+      
+      this.proc.stderr.on('data', (chunk) => {
+        this._onData(chunk);
+      });
+      
+      this.proc.stdin.on('error', fail);
+      this.proc.on('error', fail);
+      this.proc.on('exit', (code) => {
+        this.dead = true;
+        this.ready = false;
+      });
+
+      this.init().then(resolve).catch(fail);
+    });
+  }
+
+  _onData(chunk) {
+    this.buf += chunk;
+    let idx;
+    while ((idx = this.buf.indexOf('\n')) >= 0) {
+      const line = this.buf.slice(0, idx).replace(/\r$/, '');
+      this.buf = this.buf.slice(idx + 1);
+      this._handleLine(line);
+    }
+  }
+
+  _handleLine(line) {
+    if (this._waiting) {
+      this._waiting(line);
+    }
+  }
+
+  send(cmd) {
+    if (!this.proc || !this.proc.stdin || this.proc.stdin.destroyed) {
+      throw new Error('KataGo stdin 不可用');
+    }
+    this.proc.stdin.write(`${cmd}\n`);
+  }
+
+  kill() {
+    try { this.proc && this.proc.kill(); } catch (_) {}
+    this.dead = true;
+  }
+
+  async init() {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let initComplete = false;
+      
+      const timer = setTimeout(() => {
+        if (!settled) {
+          console.log('[KataGo] 初始化超时 (60s)，继续等待...');
+          // 不标记 settled，继续等待响应
+        }
+      }, 60000); // 增加到 60 秒
+
+      const checkLine = (line) => {
+        if (settled) return;
+        
+        // 打印调试信息
+        if (line.trim()) {
+          console.log(`[KataGo init] ${line.substring(0, 100)}`);
+        }
+        
+        // 等待 "GTP ready" 消息
+        if (line.includes('GTP ready') || line.includes('GTP-ready')) {
+          clearTimeout(timer);
+          settled = true;
+          initComplete = true;
+          this.ready = true;
+          this._waiting = null;
+          console.log('[KataGo] 引擎已就绪');
+          // 初始化棋盘
+          this.send(`boardsize ${BOARD_SIZE}`);
+          this.send('clear_board');
+          setTimeout(resolve, 100);
+        }
+      };
+
+      this._waiting = checkLine;
+      
+      // 5秒后如果还没初始化完成，打印警告
+      setTimeout(() => {
+        if (!initComplete && !settled) {
+          console.log('[KataGo] 初始化仍在进行中 (autotuning可能需要几分钟)...');
+        }
+      }, 5000);
+      
+      // 120秒后强制认为初始化完成（autotuning可能需要很长时间）
+      setTimeout(() => {
+        if (!initComplete && !settled) {
+          console.log('[KataGo] 强制完成初始化，等待首次命令响应...');
+          settled = true;
+          this.ready = true;
+          this._waiting = null;
+          this.send(`boardsize ${BOARD_SIZE}`);
+          this.send('clear_board');
+          setTimeout(resolve, 100);
+        }
+      }, 120000); // 2分钟
+    });
+  }
+
+  /**
+   * 设置棋盘并下若干步棋
+   */
+  async setupBoard(board, moveHistory) {
+    this.send('clear_board');
+    this.send(`boardsize ${BOARD_SIZE}`);
+
+    for (const m of moveHistory) {
+      const color = m.color === 1 ? 'black' : 'white';
+      const gtpCoord = coordToGtp(m.row, m.col);
+      this.send(`play ${color} ${gtpCoord}`);
+    }
+  }
+
+  /**
+   * 寻找最佳走法
+   * @param {number[][]} board 棋盘
+   * @param {number} color 当前行棋方 1=黑 2=白
+   * @param {Array<{row:number, col:number, color:number}>} moveHistory
+   * @returns {Promise<{row:number, col:number}|null>}
+   */
+  async bestMove(board, color, moveHistory) {
+    await this._boot;
+    if (!this.ready) {
+      console.error('[KataGo] 引擎未就绪，无法计算');
+      throw new Error('KataGo 引擎未就绪');
+    }
+
+    const startTime = Date.now();
+    // 精简日志：只打印开始和结果
+
+    // 清空棋盘并重放历史
+    this.send('clear_board');
+    this.send(`boardsize ${BOARD_SIZE}`);
+
+    for (const m of moveHistory) {
+      const c = m.color === 1 ? 'black' : 'white';
+      const gtpCoord = coordToGtp(m.row, m.col);
+      this.send(`play ${c} ${gtpCoord}`);
+    }
+
+    // 生成走法
+    const side = color === 1 ? 'black' : 'white';
+    this.send(`genmove ${side}`);
+
+    return new Promise((resolve) => {
+      const deadline = TIMEOUT_MS > 0 ? Date.now() + TIMEOUT_MS : Infinity;
+      const origWaiting = this._waiting;
+      let settled = false;
+      let waitingForMove = false; // 标记是否在等待下一行的落子位置
+      let responseReceived = false; // 标记是否收到过响应
+
+      this._waiting = (line) => {
+        if (settled) return;
+        
+        // 跳过空行和 = 开头的空响应
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        
+        // 精简日志：只在收到结果时打印
+        const isResponse = line.startsWith('=') || (trimmed && !line.startsWith('?'));
+        
+        if (line.startsWith('=')) {
+          responseReceived = true;
+          const move = line.slice(1).trim();
+          if (move === 'resign' || move === 'pass') {
+            settled = true;
+            this._waiting = origWaiting;
+            resolve(null);
+          } else if (move) {
+            // 落子位置在同一行
+            settled = true;
+            this._waiting = origWaiting;
+            const coord = gtpToCoord(move);
+            if (isResponse) console.log(`[KataGo] 结果: ${move}`);
+            resolve(coord);
+          } else {
+            // 落子位置在下一行，继续等待
+            waitingForMove = true;
+          }
+        } else if (waitingForMove && trimmed) {
+          // 这是落子位置
+          responseReceived = true;
+          settled = true;
+          this._waiting = origWaiting;
+          if (trimmed === 'resign' || trimmed === 'pass') {
+            resolve(null);
+          } else {
+            const coord = gtpToCoord(trimmed);
+            resolve(coord);
+          }
+        } else if (line.startsWith('?')) {
+          settled = true;
+          responseReceived = true;
+          this._waiting = origWaiting;
+          console.error(`[KataGo] GTP 错误`);
+          resolve(null);
+        } else if (TIMEOUT_MS > 0 && Date.now() > deadline) {
+          settled = true;
+          this._waiting = origWaiting;
+          console.error(`[KataGo] 思考超时`);
+          resolve(null);
+        }
+      };
+
+      // 超时检查
+      setTimeout(() => {
+        if (!settled && !responseReceived) {
+          settled = true;
+          this._waiting = origWaiting;
+          console.error(`[KataGo] 响应超时`);
+          resolve(null);
+        }
+      }, TIMEOUT_MS);
+    }).then(result => {
+      const elapsed = Date.now() - startTime;
+      if (result) {
+        console.log(`[KataGo] 结果: ${coordToGtp(result.row, result.col)} (${elapsed}ms)`);
+      } else {
+        console.log(`[KataGo] 计算失败`);
+      }
+      return result;
+    });
+  }
+}
+
+class EnginePool extends BaseEnginePool {
+  constructor(binaryPath, modelPath, size) {
+    super({
+      maxSize: size,
+      name: 'KataGo',
+      createEngine: () => new KataGoProcess(binaryPath, modelPath)
+    });
+    this.binaryPath = binaryPath;
+    this.modelPath = modelPath;
+  }
+
+  async bestMove(board, color, moveHistory) {
+    return this.run((engine) => engine.bestMove(board, color, moveHistory));
+  }
+}
+
+let _pool = null;
+let _activeBinary = null;
+let _activeModel = null;
+let _disabled = process.env.KATAGO_ENABLED === '0';
+
+function shutdown() {
+  if (_pool) {
+    try { _pool.shutdown(); } catch (_) {}
+    _pool = null;
+  }
+  _activeBinary = null;
+  _activeModel = null;
+}
+
+function isAvailable() {
+  return getStatus().ok;
+}
+
+/**
+ * @param {number[][]} board
+ * @param {number} color 1=黑方，2=白方
+ * @param {Array<{row:number, col:number, color:number}>} moveHistory
+ * @returns {Promise<{row:number, col:number}|null>}
+ */
+async function findBestMove(board, color, moveHistory) {
+  if (_disabled) return null;
+  const candidates = listBinaryCandidates();
+  if (!candidates.length) return null;
+
+  const currentModel = getCurrentModel();
+  if (!currentModel) {
+    console.error('[KataGo] 没有可用的模型');
+    return null;
+  }
+
+  const modelPath = path.join(ENGINE_DIR, currentModel);
+  const startIdx = _activeBinary ? Math.max(0, candidates.indexOf(_activeBinary)) : 0;
+
+  for (let i = startIdx; i < candidates.length; i++) {
+    const bin = candidates[i];
+    try {
+      // 如果二进制或模型改变，重新创建池
+      if (!_pool || _pool.binaryPath !== bin || _pool.modelPath !== modelPath) {
+        console.log(`[KataGo] 创建新引擎池: ${path.basename(bin)} + ${currentModel}`);
+        if (_pool) _pool.shutdown();
+        _pool = new EnginePool(bin, modelPath, POOL_SIZE);
+      }
+      const move = await _pool.bestMove(board, color, moveHistory);
+      if (_activeBinary !== bin || _activeModel !== currentModel) {
+        console.log(`[KataGo] 使用引擎: ${path.basename(bin)} + 模型: ${currentModel}`);
+        _activeBinary = bin;
+        _activeModel = currentModel;
+      }
+      return move;
+    } catch (e) {
+      console.error(`[KataGo] ${path.basename(bin)} 失败:`, e.message);
+      shutdown();
+    }
+  }
+  console.log('[KataGo] 所有引擎都失败，返回 null');
+  return null;
+}
+
+/**
+ * 获取当前配置
+ * @returns {object} 当前配置
+ */
+function getConfig() {
+  return {
+    timeoutSec: TIMEOUT_MS / 1000,
+    maxVisits: MAX_VISITS,
+    threads: THREADS,
+    boardSize: BOARD_SIZE,
+    poolSize: POOL_SIZE
+  };
+}
+
+/**
+ * 更新引擎配置（运行时）
+ * @param {Object} config - 配置对象
+ * @param {number} config.maxVisits - 搜索次数
+ * @param {number} config.timeout - 思考时间（毫秒）
+ * @param {number} config.threads - 线程数
+ * @returns {boolean} 是否更新成功
+ */
+function updateConfig(config) {
+  try {
+    if (config.maxVisits !== undefined) {
+      MAX_VISITS = Math.max(10, Math.min(2000, config.maxVisits));
+    }
+    if (config.timeoutSec !== undefined) {
+      // 改为秒单位，转换为毫秒
+      TIMEOUT_MS = Math.max(1000, Math.min(60000, config.timeoutSec * 1000));
+      console.log(`[KataGo] 超时时间更新为: ${config.timeoutSec}秒`);
+    }
+    if (config.threads !== undefined) {
+      THREADS = Math.max(1, Math.min(16, config.threads));
+    }
+    
+    // 重启引擎池以应用新配置
+    if (_pool) {
+      console.log('[KataGo] 配置已更新，将在下次对局时生效');
+      _pool.shutdown();
+      _pool = null;
+      _activeBinary = null;
+      _activeModel = null;
+    }
+    
+    return true;
+  } catch (e) {
+    console.error('[KataGo] 配置更新失败:', e.message);
+    return false;
+  }
+}
+
+/**
+ * 启动时预热引擎池（异步初始化第一个 KataGo 进程）
+ */
+function init() {
+  if (_disabled) {
+    console.log('[KataGo] 引擎已禁用（KATAGO_ENABLED=0）');
+    return;
+  }
+  const candidates = listBinaryCandidates();
+  if (!candidates.length) {
+    console.log('[KataGo] 未找到可执行文件，跳过初始化');
+    return;
+  }
+  
+  const currentModel = getCurrentModel();
+  if (!currentModel) {
+    console.log('[KataGo] 未找到模型文件，跳过初始化');
+    return;
+  }
+  
+  const modelPath = path.join(ENGINE_DIR, currentModel);
+  const bin = candidates[0];
+  
+  console.log(`[KataGo] 正在预热引擎: ${path.basename(bin)} + ${currentModel}...`);
+  
+  _pool = new EnginePool(bin, modelPath, POOL_SIZE);
+  // EnginePool 的 acquire() 会启动第一个进程
+  // 不需要等待，只需要触发初始化即可
+  _pool.acquire().then(engine => {
+    console.log('[KataGo] 预热完成，引擎已就绪');
+    _pool.release(engine);
+  }).catch(e => {
+    console.error('[KataGo] 预热失败:', e.message);
+    _pool = null;
+  });
+}
+
+function isReady() {
+  return _pool !== null && _pool.created > 0;
+}
+
+module.exports = {
+  init,
+  shutdown,
+  isAvailable,
+  isReady,
+  getStatus,
+  getAvailableModels,
+  getCurrentModel,
+  setCurrentModel,
+  getConfig,
+  updateConfig,
+  findBestMove
+};

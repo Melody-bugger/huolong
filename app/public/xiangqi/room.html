@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>中国象棋 - 房间</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="/css/board-common.css">
+  <style>
+    :root { --board-accent:#e8c872; --board-muted:#998877; --board-border:rgba(232,200,114,0.4); --board-border-strong:rgba(232,200,114,0.5); --board-btn-bg:rgba(165,82,82,0.3); }
+    body.xiangqi-scroll-page { background:#1a0f0f; color:#eee; }
+    html[data-theme="light"] body.xiangqi-scroll-page,
+    html[data-theme="eye"] body.xiangqi-scroll-page,
+    html[data-theme="yellow"] body.xiangqi-scroll-page {
+      background: var(--bg-deep);
+      color: var(--text-white);
+    }
+  </style>
+</head>
+<body class="xiangqi-scroll-page">
+  <script>document.documentElement.classList.add('xiangqi-scroll-page');</script>
+  <div class="room-wrap">
+    <h1 id="roomTitle">房间</h1>
+    <p>玩家：<span id="selfName"></span></p>
+    <div class="seats">
+      <div class="seat-box"><div style="color:var(--board-muted);margin-bottom:8px;">黑方（上）</div><div id="seat-black"></div></div>
+      <div class="seat-box"><div style="color:var(--board-muted);margin-bottom:8px;">红方（下）</div><div id="seat-red"></div></div>
+    </div>
+    <div class="actions">
+      <button id="readyBtn" onclick="toggleReady()">准备</button>
+      <button onclick="leaveRoom()">返回大厅</button>
+    </div>
+  </div>
+  <div id="reconnectOverlay">连接断开，正在重连...</div>
+  <div id="notification" class="notification hidden"></div>
+  <script src="/js/site-utils.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/room.js"></script>
+</body>
+</html>

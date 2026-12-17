@@ -1,0 +1,16 @@
+/* 围棋样式 - 复用站点全局样式 */
+@import url('/css/style.css');
+
+body.go-scroll-page {
+  height: auto !important;
+  min-height: 100vh;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+  position: relative;
+}
+
+html.go-scroll-page {
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+}

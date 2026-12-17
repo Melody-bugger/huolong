@@ -1,0 +1,666 @@
+/**
+ * SQLite 持久化存储层（基于 Node.js 内置 node:sqlite，零原生编译依赖）
+ * 支持：用户账户、原子积分变更、持久化会话（重启不掉线）、对局战绩与排行榜
+ */
+const fs = require('fs');
+const path = require('path');
+
+let DatabaseSync = null;
+try {
+  ({ DatabaseSync } = require('node:sqlite'));
+} catch (_) {
+  DatabaseSync = null;
+}
+
+const ROOT_DIR = path.join(__dirname, '..', '..');
+const DEFAULT_DB_FILE = path.join(ROOT_DIR, 'data', 'huolong.db');
+
+function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } = {}) {
+  if (!DatabaseSync) {
+    throw new Error('当前 Node.js 版本不支持内置 node:sqlite，请升级至 Node.js >= 22.5');
+  }
+
+  const dir = path.dirname(dbFile);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const db = new DatabaseSync(dbFile);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA busy_timeout = 5000;
+
+    CREATE TABLE IF NOT EXISTS users (
+      username TEXT PRIMARY KEY,
+      email TEXT NOT NULL DEFAULT '',
+      password_hash TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT '',
+      score INTEGER NOT NULL DEFAULT 0,
+      theme TEXT NOT NULL DEFAULT 'dark',
+      card_style TEXT NOT NULL DEFAULT 'classic',
+      deal_weight INTEGER NOT NULL DEFAULT 1,
+      vip INTEGER NOT NULL DEFAULT 0,
+      role TEXT NOT NULL DEFAULT 'user',
+      banned INTEGER NOT NULL DEFAULT 0,
+      extra_json TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email));
+    CREATE INDEX IF NOT EXISTS idx_users_score ON users(score DESC);
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY,
+      username TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
+
+    CREATE TABLE IF NOT EXISTS match_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      game TEXT NOT NULL,
+      room_id INTEGER,
+      winner TEXT,
+      players_json TEXT NOT NULL DEFAULT '[]',
+      score_changes_json TEXT NOT NULL DEFAULT '{}',
+      moves_json TEXT NOT NULL DEFAULT '',
+      ended_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_match_records_ended ON match_records(ended_at DESC);
+
+    CREATE TABLE IF NOT EXISTS match_players (
+      match_id INTEGER NOT NULL,
+      username TEXT NOT NULL,
+      PRIMARY KEY (match_id, username)
+    );
+    CREATE INDEX IF NOT EXISTS idx_match_players_user ON match_players(username, match_id DESC);
+
+    CREATE TABLE IF NOT EXISTS feedbacks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL,
+      email TEXT NOT NULL DEFAULT '',
+      message TEXT NOT NULL,
+      images_json TEXT NOT NULL DEFAULT '[]',
+      ua TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_feedbacks_created ON feedbacks(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS daily_checkins (
+      username TEXT NOT NULL,
+      checkin_date TEXT NOT NULL,
+      streak INTEGER NOT NULL DEFAULT 1,
+      bonus INTEGER NOT NULL DEFAULT 5,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (username, checkin_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_daily_checkins_user ON daily_checkins(username, checkin_date DESC);
+
+    CREATE TABLE IF NOT EXISTS site_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT '',
+      updated_by TEXT NOT NULL DEFAULT ''
+    );
+  `);
+
+  // 自动迁移并清理已废弃列（allowed_games / bot_access / card_counter 直接移除；ai_help 合并入 vip 后移除）
+  try {
+    const userCols = db.prepare('PRAGMA table_info(users)').all();
+    if (userCols.some(c => c.name === 'allowed_games')) {
+      db.exec('ALTER TABLE users DROP COLUMN allowed_games');
+    }
+    if (userCols.some(c => c.name === 'ai_help')) {
+      db.exec('UPDATE users SET vip = 1 WHERE ai_help = 1');
+      db.exec('ALTER TABLE users DROP COLUMN ai_help');
+    }
+    if (userCols.some(c => c.name === 'bot_access')) {
+      db.exec('ALTER TABLE users DROP COLUMN bot_access');
+    }
+    if (userCols.some(c => c.name === 'card_counter')) {
+      db.exec('ALTER TABLE users DROP COLUMN card_counter');
+    }
+    if (!userCols.some(c => c.name === 'role')) {
+      db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
+    }
+    if (!userCols.some(c => c.name === 'banned')) {
+      db.exec('ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0');
+    }
+    const matchCols = db.prepare('PRAGMA table_info(match_records)').all();
+    if (!matchCols.some(c => c.name === 'moves_json')) {
+      db.exec("ALTER TABLE match_records ADD COLUMN moves_json TEXT NOT NULL DEFAULT ''");
+    }
+  } catch (e) {
+    console.warn('[DB] 迁移用户表列跳过:', e.message);
+  }
+
+  const KNOWN_FIELDS = new Set([
+    'username', 'email', 'passwordHash', 'createdAt', 'score', 'theme',
+    'cardStyle', 'dealWeight', 'vip', 'role', 'banned'
+  ]);
+
+  function normalizeDbRole(r) {
+    const v = String(r || '').trim().toLowerCase();
+    if (v === 'superadmin') return 'superadmin';
+    if (v === 'admin') return 'admin';
+    return 'user';
+  }
+
+  function rowToUser(row) {
+    if (!row) return null;
+    let extra = {};
+    try { extra = JSON.parse(row.extra_json || '{}') || {}; } catch (_) {}
+    delete extra.allowedGames;
+    delete extra.aiHelp;
+    delete extra.botAccess;
+    delete extra.cardCounter;
+    return {
+      ...extra,
+      username: row.username,
+      email: row.email || '',
+      passwordHash: row.password_hash || '',
+      createdAt: row.created_at || '',
+      score: Number(row.score) || 0,
+      theme: row.theme || 'dark',
+      cardStyle: row.card_style || 'classic',
+      dealWeight: Number(row.deal_weight) || 1,
+      vip: row.vip === 1,
+      role: normalizeDbRole(row.role),
+      banned: row.banned === 1
+    };
+  }
+
+  function userToParams(u) {
+    const extra = {};
+    for (const [k, v] of Object.entries(u || {})) {
+      if (!KNOWN_FIELDS.has(k) && k !== 'allowedGames' && k !== 'aiHelp' && k !== 'botAccess' && k !== 'cardCounter' && v !== undefined) {
+        extra[k] = v;
+      }
+    }
+    return {
+      username: String(u.username || '').trim(),
+      email: String(u.email || ''),
+      password_hash: String(u.passwordHash || ''),
+      created_at: String(u.createdAt || new Date().toISOString()),
+      score: Number.isFinite(Number(u.score)) ? Math.trunc(Number(u.score)) : 0,
+      theme: String(u.theme || 'dark'),
+      card_style: String(u.cardStyle || 'classic'),
+      deal_weight: Number.isFinite(Number(u.dealWeight)) ? Math.max(1, Math.floor(Number(u.dealWeight))) : 1,
+      vip: (u.vip === true || u.aiHelp === true) ? 1 : 0,
+      role: normalizeDbRole(u.role),
+      banned: u.banned === true ? 1 : 0,
+      extra_json: JSON.stringify(extra)
+    };
+  }
+
+  const stmtSelectAllUsers = db.prepare('SELECT * FROM users ORDER BY rowid ASC');
+  const stmtSelectUser = db.prepare('SELECT * FROM users WHERE username = ?');
+  const stmtSelectUserByEmail = db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1');
+  const stmtUpsertUser = db.prepare(`
+    INSERT INTO users (
+      username, email, password_hash, created_at, score, theme, card_style,
+      deal_weight, vip, role, banned, extra_json
+    ) VALUES (
+      @username, @email, @password_hash, @created_at, @score, @theme, @card_style,
+      @deal_weight, @vip, @role, @banned, @extra_json
+    )
+    ON CONFLICT(username) DO UPDATE SET
+      email = excluded.email,
+      password_hash = excluded.password_hash,
+      created_at = excluded.created_at,
+      score = excluded.score,
+      theme = excluded.theme,
+      card_style = excluded.card_style,
+      deal_weight = excluded.deal_weight,
+      vip = excluded.vip,
+      role = excluded.role,
+      banned = excluded.banned,
+      extra_json = excluded.extra_json
+  `);
+
+  const PATCH_FIELD_MAP = {
+    email: { col: 'email', cast: v => String(v || '') },
+    passwordHash: { col: 'password_hash', cast: v => String(v || '') },
+    score: { col: 'score', cast: v => (Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : 0) },
+    theme: { col: 'theme', cast: v => String(v || 'dark') },
+    cardStyle: { col: 'card_style', cast: v => String(v || 'classic') },
+    dealWeight: { col: 'deal_weight', cast: v => (Number.isFinite(Number(v)) ? Math.max(1, Math.floor(Number(v))) : 1) },
+    vip: { col: 'vip', cast: v => (v === true ? 1 : 0) },
+    role: { col: 'role', cast: v => normalizeDbRole(v) },
+    banned: { col: 'banned', cast: v => (v === true ? 1 : 0) }
+  };
+  const stmtAdjustScore = db.prepare('UPDATE users SET score = score + ? WHERE username = ?');
+  const stmtCountUsers = db.prepare('SELECT COUNT(*) AS cnt FROM users');
+  const stmtCountBannedUsers = db.prepare('SELECT COUNT(*) AS cnt FROM users WHERE banned = 1');
+  const stmtCountUsersCreatedLike = db.prepare('SELECT COUNT(*) AS cnt FROM users WHERE created_at LIKE ?');
+  const stmtCountMatchesEndedLike = db.prepare('SELECT COUNT(*) AS cnt FROM match_records WHERE ended_at LIKE ?');
+  const stmtLeaderboard = db.prepare('SELECT username, score, vip FROM users WHERE banned = 0 ORDER BY score DESC, rowid ASC LIMIT ?');
+  const stmtSelectActiveUsers = db.prepare('SELECT username, score, vip FROM users WHERE banned = 0');
+  const stmtSelectMatchesSince = db.prepare('SELECT players_json, score_changes_json FROM match_records WHERE ended_at >= ?');
+
+  const stmtSelectCheckin = db.prepare('SELECT streak, bonus, created_at FROM daily_checkins WHERE username = ? AND checkin_date = ?');
+  const stmtInsertCheckin = db.prepare(`
+    INSERT INTO daily_checkins (username, checkin_date, streak, bonus, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  const stmtSelectUserScore = db.prepare('SELECT score FROM users WHERE username = ?');
+
+  const stmtGetSetting = db.prepare('SELECT key, value, updated_at, updated_by FROM site_settings WHERE key = ?');
+  const stmtSetSetting = db.prepare(`
+    INSERT INTO site_settings (key, value, updated_at, updated_by)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value = excluded.value,
+      updated_at = excluded.updated_at,
+      updated_by = excluded.updated_by
+  `);
+
+  const stmtSaveSession = db.prepare(`
+    INSERT INTO sessions (token, username, created_at, last_seen_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(token) DO UPDATE SET username = excluded.username, last_seen_at = excluded.last_seen_at
+  `);
+  const stmtGetSession = db.prepare('SELECT token, username, created_at, last_seen_at FROM sessions WHERE token = ?');
+  const stmtTouchSession = db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token = ?');
+  const stmtDeleteSession = db.prepare('DELETE FROM sessions WHERE token = ?');
+  const stmtDeleteUserSessions = db.prepare('DELETE FROM sessions WHERE username = ?');
+  const stmtClearSessions = db.prepare('DELETE FROM sessions');
+  const stmtPruneSessions = db.prepare('DELETE FROM sessions WHERE last_seen_at < ?');
+
+  const stmtAddRecord = db.prepare(`
+    INSERT INTO match_records (game, room_id, winner, players_json, score_changes_json, moves_json, ended_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  const stmtAddMatchPlayer = db.prepare(`
+    INSERT OR IGNORE INTO match_players (match_id, username) VALUES (?, ?)
+  `);
+  const stmtRecordById = db.prepare('SELECT * FROM match_records WHERE id = ?');
+  const stmtRecentRecords = db.prepare('SELECT * FROM match_records ORDER BY id DESC LIMIT ?');
+  const stmtRecentRecordsByUser = db.prepare(`
+    SELECT m.* FROM match_records m
+    INNER JOIN match_players mp ON mp.match_id = m.id
+    WHERE mp.username = ?
+    ORDER BY m.id DESC
+    LIMIT ?
+  `);
+  const stmtAddFeedback = db.prepare(`
+    INSERT INTO feedbacks (username, email, message, images_json, ua, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  const stmtRecentFeedbacks = db.prepare('SELECT * FROM feedbacks ORDER BY id DESC LIMIT ?');
+
+  // 若存量 match_records 尚未写入 match_players，启动时自动回填一次
+  try {
+    const recCnt = db.prepare('SELECT COUNT(*) AS c FROM match_records').get().c;
+    const mpCnt = db.prepare('SELECT COUNT(*) AS c FROM match_players').get().c;
+    if (recCnt > 0 && mpCnt === 0) {
+      const allRecs = db.prepare('SELECT id, players_json FROM match_records').all();
+      db.exec('BEGIN');
+      try {
+        for (const r of allRecs) {
+          let players = [];
+          try { players = JSON.parse(r.players_json || '[]'); } catch (_) {}
+          for (const p of players) {
+            const name = typeof p === 'string' ? p : (p && !p.isBot ? p.name : '');
+            if (name) stmtAddMatchPlayer.run(r.id, String(name).trim());
+          }
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+    }
+  } catch (e) {
+    console.warn('[DB] 回填 match_players 跳过:', e.message);
+  }
+
+  return {
+    dbFile,
+    getAllUsers() {
+      return stmtSelectAllUsers.all().map(rowToUser);
+    },
+    getUserByName(username) {
+      const uname = String(username || '').trim();
+      if (!uname) return null;
+      return rowToUser(stmtSelectUser.get(uname));
+    },
+    getUserByEmail(email) {
+      const mail = String(email || '').trim().toLowerCase();
+      if (!mail) return null;
+      return rowToUser(stmtSelectUserByEmail.get(mail));
+    },
+    upsertUser(user) {
+      if (!user || !user.username) return false;
+      stmtUpsertUser.run(userToParams(user));
+      return true;
+    },
+    updateUserFields(username, patch) {
+      const uname = String(username || '').trim();
+      if (!uname || !patch || typeof patch !== 'object') return false;
+      const sets = [];
+      const vals = [];
+      for (const [k, v] of Object.entries(patch)) {
+        const spec = PATCH_FIELD_MAP[k];
+        if (!spec || v === undefined) continue;
+        sets.push(`${spec.col} = ?`);
+        vals.push(spec.cast(v));
+      }
+      if (!sets.length) return true;
+      vals.push(uname);
+      const info = db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE username = ?`).run(...vals);
+      return info.changes > 0;
+    },
+    saveAllUsers(list) {
+      const arr = Array.isArray(list) ? list : [];
+      db.exec('BEGIN');
+      try {
+        for (const u of arr) {
+          if (u && u.username) stmtUpsertUser.run(userToParams(u));
+        }
+        db.exec('COMMIT');
+        return true;
+      } catch (e) {
+        db.exec('ROLLBACK');
+        console.error('[DB] 批量保存用户失败:', e.message);
+        return false;
+      }
+    },
+    adjustScoreAtomic(username, delta) {
+      const uname = String(username || '').trim();
+      const d = Math.trunc(Number(delta) || 0);
+      if (!uname || !d) return;
+      stmtAdjustScore.run(d, uname);
+    },
+    getLeaderboard(limit = 50) {
+      const lim = Math.max(1, Math.min(100, Number(limit) || 50));
+      return stmtLeaderboard.all(lim).map(r => ({
+        username: r.username,
+        score: Number(r.score) || 0,
+        vip: r.vip === 1
+      }));
+    },
+    getWeeklyLeaderboard(limit = 50, days = 7) {
+      const lim = Math.max(1, Math.min(100, Number(limit) || 50));
+      const d = Math.max(1, Math.min(90, Number(days) || 7));
+      const cutoffIso = new Date(Date.now() - d * 86400 * 1000).toISOString();
+      const rows = stmtSelectMatchesSince.all(cutoffIso);
+
+      const activeUsers = new Map();
+      for (const u of stmtSelectActiveUsers.all()) {
+        activeUsers.set(u.username, {
+          username: u.username,
+          score: Number(u.score) || 0,
+          vip: u.vip === 1
+        });
+      }
+
+      const agg = new Map();
+      for (const r of rows) {
+        let players = [];
+        let scoreChanges = {};
+        try { players = JSON.parse(r.players_json || '[]'); } catch (_) {}
+        try { scoreChanges = JSON.parse(r.score_changes_json || '{}'); } catch (_) {}
+
+        const humanSet = new Set();
+        for (const p of (Array.isArray(players) ? players : [])) {
+          const name = typeof p === 'string' ? p : (p && !p.isBot ? p.name : '');
+          const clean = String(name || '').trim();
+          if (clean && activeUsers.has(clean)) humanSet.add(clean);
+        }
+        for (const [uname] of Object.entries(scoreChanges || {})) {
+          const clean = String(uname || '').trim();
+          if (clean && activeUsers.has(clean)) humanSet.add(clean);
+        }
+
+        for (const uname of humanSet) {
+          let rec = agg.get(uname);
+          if (!rec) {
+            const u = activeUsers.get(uname);
+            rec = { username: uname, score: u.score, vip: u.vip, weekScore: 0, matches: 0 };
+            agg.set(uname, rec);
+          }
+          rec.matches += 1;
+          const delta = Number(scoreChanges && scoreChanges[uname]);
+          if (Number.isFinite(delta)) rec.weekScore += Math.trunc(delta);
+        }
+      }
+
+      return Array.from(agg.values())
+        .sort((a, b) => {
+          if (b.weekScore !== a.weekScore) return b.weekScore - a.weekScore;
+          if (b.matches !== a.matches) return b.matches - a.matches;
+          return b.score - a.score;
+        })
+        .slice(0, lim);
+    },
+    getCheckinStatus(username, todayStr, yesterdayStr) {
+      const uname = String(username || '').trim();
+      if (!uname) return { checkedInToday: false, streak: 0, todayBonus: 0 };
+      const todayRow = stmtSelectCheckin.get(uname, todayStr);
+      if (todayRow) {
+        return {
+          checkedInToday: true,
+          streak: Number(todayRow.streak) || 1,
+          todayBonus: Number(todayRow.bonus) || 0
+        };
+      }
+      const yRow = yesterdayStr ? stmtSelectCheckin.get(uname, yesterdayStr) : null;
+      return {
+        checkedInToday: false,
+        streak: yRow ? (Number(yRow.streak) || 0) : 0,
+        todayBonus: 0
+      };
+    },
+    performDailyCheckin(username, todayStr, yesterdayStr, rewards = [5, 8, 10, 12, 15, 20, 30]) {
+      const uname = String(username || '').trim();
+      const rewardList = Array.isArray(rewards) && rewards.length > 0 ? rewards : [5, 8, 10, 12, 15, 20, 30];
+      if (!uname || !todayStr) return { ok: false, message: '参数无效' };
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const existed = stmtSelectCheckin.get(uname, todayStr);
+        if (existed) {
+          db.exec('ROLLBACK');
+          return { ok: false, alreadyCheckedIn: true };
+        }
+        const userRow = stmtSelectUserScore.get(uname);
+        if (!userRow) {
+          db.exec('ROLLBACK');
+          return { ok: false, notFound: true };
+        }
+        const yRow = yesterdayStr ? stmtSelectCheckin.get(uname, yesterdayStr) : null;
+        const streak = yRow ? (Number(yRow.streak) || 0) + 1 : 1;
+        const bonus = Math.trunc(Number(rewardList[(streak - 1) % rewardList.length]) || 5);
+        const nowIso = new Date().toISOString();
+
+        stmtInsertCheckin.run(uname, todayStr, streak, bonus, nowIso);
+        stmtAdjustScore.run(bonus, uname);
+        const afterRow = stmtSelectUserScore.get(uname);
+        const score = afterRow ? Number(afterRow.score) || 0 : (Number(userRow.score) || 0) + bonus;
+
+        db.exec('COMMIT');
+        return { ok: true, streak, bonus, score };
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+        if (e && /UNIQUE|PRIMARY KEY/i.test(String(e.message || ''))) {
+          return { ok: false, alreadyCheckedIn: true };
+        }
+        throw e;
+      }
+    },
+    getSetting(key) {
+      const k = String(key || '').trim();
+      if (!k) return null;
+      const r = stmtGetSetting.get(k);
+      if (!r) return null;
+      return {
+        key: r.key,
+        value: r.value || '',
+        updatedAt: r.updated_at || '',
+        updatedBy: r.updated_by || ''
+      };
+    },
+    setSetting(key, value, updatedBy = '') {
+      const k = String(key || '').trim();
+      if (!k) return null;
+      const val = String(value ?? '');
+      const updatedAt = new Date().toISOString();
+      const by = String(updatedBy || '').trim();
+      stmtSetSetting.run(k, val, updatedAt, by);
+      return { key: k, value: val, updatedAt, updatedBy: by };
+    },
+    getAdminDbStats(todayPrefix) {
+      const prefix = String(todayPrefix || new Date().toISOString().slice(0, 10)).trim();
+      const likePat = `${prefix}%`;
+      const totalUsers = Number(stmtCountUsers.get().cnt) || 0;
+      const bannedUsers = Number(stmtCountBannedUsers.get().cnt) || 0;
+      const todayNewUsers = Number(stmtCountUsersCreatedLike.get(likePat).cnt) || 0;
+      const todayMatches = Number(stmtCountMatchesEndedLike.get(likePat).cnt) || 0;
+      return { totalUsers, todayNewUsers, todayMatches, bannedUsers };
+    },
+    saveSession(token, username, createdAt, lastSeenAt) {
+      stmtSaveSession.run(token, username, createdAt, lastSeenAt);
+    },
+    getSession(token) {
+      const r = stmtGetSession.get(token);
+      if (!r) return null;
+      return { token: r.token, username: r.username, createdAt: r.created_at, lastSeenAt: r.last_seen_at };
+    },
+    touchSession(token, now) {
+      stmtTouchSession.run(now, token);
+    },
+    deleteSession(token) {
+      stmtDeleteSession.run(token);
+    },
+    deleteSessionsByUsername(username) {
+      stmtDeleteUserSessions.run(String(username || '').trim());
+    },
+    clearAllSessions() {
+      stmtClearSessions.run();
+    },
+    pruneSessions(cutoffMs) {
+      stmtPruneSessions.run(cutoffMs);
+    },
+    addMatchRecord({ game, roomId = null, winner = '', players = [], scoreChanges = {}, moves = null, endedAt = new Date().toISOString() }) {
+      const playerArr = Array.isArray(players) ? players : [];
+      const movesStr = moves ? JSON.stringify(moves) : '';
+      db.exec('BEGIN');
+      try {
+        const info = stmtAddRecord.run(
+          String(game || ''),
+          roomId != null ? Number(roomId) : null,
+          String(winner || ''),
+          JSON.stringify(playerArr),
+          JSON.stringify(scoreChanges || {}),
+          movesStr,
+          endedAt
+        );
+        const matchId = Number(info.lastInsertRowid);
+        for (const p of playerArr) {
+          const name = typeof p === 'string' ? p : (p && !p.isBot ? p.name : '');
+          if (name) stmtAddMatchPlayer.run(matchId, String(name).trim());
+        }
+        db.exec('COMMIT');
+        return matchId;
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+    },
+    getMatchRecordById(id) {
+      const mid = Math.trunc(Number(id));
+      if (!Number.isFinite(mid) || mid <= 0) return null;
+      const r = stmtRecordById.get(mid);
+      if (!r) return null;
+      let players = [];
+      let scoreChanges = {};
+      let replay = null;
+      try { players = JSON.parse(r.players_json || '[]'); } catch (_) {}
+      try { scoreChanges = JSON.parse(r.score_changes_json || '{}'); } catch (_) {}
+      if (r.moves_json) {
+        try {
+          const parsed = JSON.parse(r.moves_json);
+          if (parsed && Array.isArray(parsed.moves) && parsed.moves.length > 0) {
+            replay = parsed;
+          }
+        } catch (_) {}
+      }
+      return {
+        id: r.id,
+        game: r.game,
+        roomId: r.room_id,
+        winner: r.winner,
+        players,
+        scoreChanges,
+        endedAt: r.ended_at,
+        replay
+      };
+    },
+    getRecentRecordsForUser(username, limit = 30) {
+      const uname = String(username || '').trim();
+      const lim = Math.max(1, Math.min(100, Number(limit) || 30));
+      const rows = uname ? stmtRecentRecordsByUser.all(uname, lim) : stmtRecentRecords.all(lim);
+      return rows.map(r => {
+        let players = [];
+        let scoreChanges = {};
+        let hasReplay = false;
+        let moveCount = 0;
+        try { players = JSON.parse(r.players_json || '[]'); } catch (_) {}
+        try { scoreChanges = JSON.parse(r.score_changes_json || '{}'); } catch (_) {}
+        if (r.moves_json) {
+          try {
+            const parsed = JSON.parse(r.moves_json);
+            if (parsed && Array.isArray(parsed.moves) && parsed.moves.length > 0) {
+              hasReplay = true;
+              moveCount = parsed.moves.length;
+            }
+          } catch (_) {}
+        }
+        return {
+          id: r.id,
+          game: r.game,
+          roomId: r.room_id,
+          winner: r.winner,
+          players,
+          scoreChanges,
+          endedAt: r.ended_at,
+          hasReplay,
+          moveCount
+        };
+      });
+    },
+    addFeedback({ username, email = '', message = '', images = [], ua = '', createdAt = new Date().toISOString() }) {
+      const info = stmtAddFeedback.run(
+        String(username || '').trim(),
+        String(email || ''),
+        String(message || ''),
+        JSON.stringify(Array.isArray(images) ? images : []),
+        String(ua || ''),
+        createdAt
+      );
+      return Number(info.lastInsertRowid);
+    },
+    getRecentFeedbacks(limit = 30) {
+      const lim = Math.max(1, Math.min(100, Number(limit) || 30));
+      return stmtRecentFeedbacks.all(lim).map(r => {
+        let images = [];
+        try { images = JSON.parse(r.images_json || '[]'); } catch (_) {}
+        return {
+          id: r.id,
+          username: r.username,
+          email: r.email,
+          message: r.message,
+          images,
+          ua: r.ua,
+          createdAt: r.created_at
+        };
+      });
+    },
+    close() {
+      try { db.close(); } catch (_) {}
+    }
+  };
+}
+
+module.exports = { createSqliteStore, DEFAULT_DB_FILE };

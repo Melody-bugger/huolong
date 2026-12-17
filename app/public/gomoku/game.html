@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>五子棋 - 对局</title>
+  <link rel="stylesheet" href="css/style.css">
+  <style>
+    body.gomoku-scroll-page {
+      background:
+        radial-gradient(ellipse at 50% 42%, #132c42 0%, #0a1928 58%, #06101a 100%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 18px 16px 34px;
+    }
+    .status-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    #statusBar {
+      color: #bfe4f4;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 1px;
+      padding: 5px 18px;
+      border-radius: 999px;
+      background: rgba(110, 190, 230, 0.12);
+      border: 1px solid rgba(110, 190, 230, 0.3);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.26);
+    }
+    .turn-timer-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      color: #d8f2ff;
+      background: rgba(58, 124, 165, 0.34);
+      border: 1px solid rgba(110, 190, 230, 0.56);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(210, 242, 255, 0.16);
+      font-variant-numeric: tabular-nums;
+      transition: background 0.2s ease, border-color 0.2s ease;
+    }
+    .turn-timer-badge.urgent {
+      color: #fff;
+      background: linear-gradient(180deg, #e04f3a, #b82924);
+      border-color: #ffc2b0;
+      box-shadow: 0 0 16px rgba(224, 79, 58, 0.55);
+      animation: timerPulse 0.85s ease-in-out infinite;
+    }
+    @keyframes timerPulse {
+      0%, 100% { transform: scale(1); box-shadow: 0 0 10px rgba(224, 79, 58, 0.45); }
+      50% { transform: scale(1.06); box-shadow: 0 0 20px rgba(255, 118, 86, 0.72); }
+    }
+    .draw-offer-bar {
+      position: fixed;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 260;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+      max-width: min(460px, 92vw);
+      padding: 9px 16px;
+      border-radius: 999px;
+      background: linear-gradient(165deg, rgba(16, 40, 62, 0.95), rgba(8, 22, 36, 0.97));
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(110, 190, 230, 0.68);
+      color: #e6f6ff;
+      font-size: 13px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(190, 232, 250, 0.18);
+    }
+    .draw-offer-bar button {
+      padding: 5px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-size: 12px;
+      font-family: inherit;
+      transition: transform 0.16s ease, filter 0.2s ease;
+    }
+    .draw-offer-bar button:hover { filter: brightness(1.1); transform: translateY(-1px); }
+    .draw-offer-bar .btn-draw-accept { background: linear-gradient(180deg, #3b8bb4, #266486); color: #fff; border: 1px solid rgba(160, 224, 250, 0.55); font-weight: bold; }
+    .draw-offer-bar .btn-draw-reject { background: rgba(152, 48, 48, 0.52); color: #ffd0d0; border: 1px solid rgba(240, 128, 128, 0.58); }
+    @media (max-width: 600px) {
+      .draw-offer-bar { top: auto; bottom: 16px; border-radius: 14px; padding: 8px 12px; gap: 8px; font-size: 12px; }
+    }
+    html[data-theme="light"] body.gomoku-scroll-page,
+    html[data-theme="eye"] body.gomoku-scroll-page,
+    html[data-theme="yellow"] body.gomoku-scroll-page {
+      background: var(--bg-deep);
+      color: var(--text-white);
+    }
+    html[data-theme="light"] #statusBar,
+    html[data-theme="eye"] #statusBar,
+    html[data-theme="yellow"] #statusBar {
+      background: var(--panel-bg);
+      border-color: var(--panel-border);
+      color: var(--panel-title);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
+    }
+    html[data-theme="light"] .turn-timer-badge,
+    html[data-theme="eye"] .turn-timer-badge,
+    html[data-theme="yellow"] .turn-timer-badge {
+      color: #0c4a6e;
+      background: rgba(2, 132, 199, 0.14);
+      border-color: rgba(3, 105, 161, 0.36);
+    }
+    html[data-theme="light"] .turn-timer-badge.urgent,
+    html[data-theme="eye"] .turn-timer-badge.urgent,
+    html[data-theme="yellow"] .turn-timer-badge.urgent {
+      color: #ffffff;
+    }
+    html[data-theme="light"] .toolbar button,
+    html[data-theme="eye"] .toolbar button,
+    html[data-theme="yellow"] .toolbar button {
+      background: var(--panel-bg);
+      border-color: var(--panel-border);
+      color: var(--panel-title);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
+    }
+    html[data-theme="light"] .draw-offer-bar,
+    html[data-theme="eye"] .draw-offer-bar,
+    html[data-theme="yellow"] .draw-offer-bar {
+      background: var(--panel-bg);
+      border-color: var(--panel-border);
+      color: var(--panel-text);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+    }
+    html[data-theme="light"] .draw-offer-bar .btn-draw-reject,
+    html[data-theme="eye"] .draw-offer-bar .btn-draw-reject,
+    html[data-theme="yellow"] .draw-offer-bar .btn-draw-reject,
+    html[data-theme="light"] #undoRejectBtn,
+    html[data-theme="eye"] #undoRejectBtn,
+    html[data-theme="yellow"] #undoRejectBtn,
+    html[data-theme="light"] #exitRoomBtn,
+    html[data-theme="eye"] #exitRoomBtn,
+    html[data-theme="yellow"] #exitRoomBtn {
+      background: rgba(198, 40, 40, 0.12);
+      color: #8e1818;
+      border-color: rgba(198, 40, 40, 0.38);
+    }
+    html[data-theme="light"] #undoOverlay,
+    html[data-theme="eye"] #undoOverlay,
+    html[data-theme="yellow"] #undoOverlay,
+    html[data-theme="light"] #gameEndOverlay,
+    html[data-theme="eye"] #gameEndOverlay,
+    html[data-theme="yellow"] #gameEndOverlay,
+    html[data-theme="light"] #reconnectOverlay,
+    html[data-theme="eye"] #reconnectOverlay,
+    html[data-theme="yellow"] #reconnectOverlay {
+      background: var(--panel-overlay);
+    }
+    html[data-theme="light"] .undo-box,
+    html[data-theme="eye"] .undo-box,
+    html[data-theme="yellow"] .undo-box,
+    html[data-theme="light"] .game-end-box,
+    html[data-theme="eye"] .game-end-box,
+    html[data-theme="yellow"] .game-end-box {
+      background: var(--panel-bg);
+      border-color: var(--panel-border);
+      box-shadow: 0 18px 46px var(--panel-shadow);
+    }
+    html[data-theme="light"] .undo-box h3,
+    html[data-theme="eye"] .undo-box h3,
+    html[data-theme="yellow"] .undo-box h3,
+    html[data-theme="light"] .game-end-box h2,
+    html[data-theme="eye"] .game-end-box h2,
+    html[data-theme="yellow"] .game-end-box h2 { color: var(--panel-title); }
+    html[data-theme="light"] .undo-box p,
+    html[data-theme="eye"] .undo-box p,
+    html[data-theme="yellow"] .undo-box p,
+    html[data-theme="light"] .game-end-box .winner-text,
+    html[data-theme="eye"] .game-end-box .winner-text,
+    html[data-theme="yellow"] .game-end-box .winner-text { color: var(--panel-text); }
+    html[data-theme="light"] .game-end-rematch p,
+    html[data-theme="eye"] .game-end-rematch p,
+    html[data-theme="yellow"] .game-end-rematch p,
+    html[data-theme="light"] #rematchStatus,
+    html[data-theme="eye"] #rematchStatus,
+    html[data-theme="yellow"] #rematchStatus { color: var(--panel-dim); }
+    html[data-theme="light"] .rematch-btns button,
+    html[data-theme="eye"] .rematch-btns button,
+    html[data-theme="yellow"] .rematch-btns button {
+      background: var(--panel-btn-bg);
+      border-color: var(--panel-btn-border);
+      color: var(--panel-title);
+    }
+    html[data-theme="light"] .rematch-btns button.selected,
+    html[data-theme="eye"] .rematch-btns button.selected,
+    html[data-theme="yellow"] .rematch-btns button.selected {
+      background: linear-gradient(180deg, #2a78a3, #1b5a7d);
+      border-color: #164e63;
+      color: #ffffff;
+      font-weight: bold;
+      box-shadow: 0 3px 12px rgba(2, 132, 199, 0.28);
+    }
+    html[data-theme="light"] .btn-replay-end,
+    html[data-theme="eye"] .btn-replay-end,
+    html[data-theme="yellow"] .btn-replay-end {
+      background: var(--panel-btn-bg);
+      border-color: var(--panel-border);
+      color: var(--panel-title);
+    }
+    html[data-theme="light"] .btn-replay-end:hover,
+    html[data-theme="eye"] .btn-replay-end:hover,
+    html[data-theme="yellow"] .btn-replay-end:hover {
+      background: rgba(2, 132, 199, 0.14);
+      border-color: #0369a1;
+    }
+    canvas {
+      border: 1.5px solid rgba(168, 216, 234, 0.28);
+      border-radius: 10px;
+      cursor: pointer;
+      max-width: 100%;
+      height: auto;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.62);
+    }
+    .toolbar {
+      margin-top: 18px;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .toolbar button {
+      padding: 8px 18px;
+      cursor: pointer;
+      border-radius: 999px;
+      border: 1px solid rgba(110, 190, 230, 0.48);
+      background: rgba(52, 118, 158, 0.28);
+      color: #eaf6fc;
+      font-size: 13px;
+      font-family: inherit;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.26);
+      transition: all 0.2s ease;
+    }
+    .toolbar button:hover:not(:disabled) {
+      background: rgba(78, 154, 198, 0.42);
+      border-color: #bfe4f4;
+      transform: translateY(-1px);
+    }
+    .toolbar button.sound-muted { opacity: 0.68; }
+    .toolbar button:disabled { opacity: 0.42; cursor: not-allowed; }
+    #undoOverlay {
+      display: none; position: fixed; inset: 0;
+      background: rgba(3, 10, 18, 0.76);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      align-items: center; justify-content: center; z-index: 250; padding: 16px;
+    }
+    #undoOverlay.show { display: flex; }
+    .undo-box {
+      background: linear-gradient(165deg, rgba(14, 36, 54, 0.96), rgba(8, 20, 32, 0.98));
+      border: 1px solid rgba(110, 190, 230, 0.48);
+      border-radius: 16px;
+      padding: 24px 28px;
+      max-width: 360px; width: 100%; text-align: center;
+      box-shadow: 0 22px 58px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(190, 232, 250, 0.14);
+    }
+    .undo-box h3 { color: #bfe4f4; margin: 0 0 12px; letter-spacing: 3px; font-size: 18px; }
+    .undo-box p { color: #e8e0d0; margin: 0 0 20px; font-size: 14px; line-height: 1.6; }
+    .undo-actions { display: flex; gap: 12px; justify-content: center; }
+    .undo-actions button { flex: 1; padding: 10px 0; border-radius: 999px; cursor: pointer; font-size: 14px; transition: all 0.2s ease; }
+    #undoAcceptBtn { border: 1px solid rgba(160, 224, 250, 0.45); background: linear-gradient(180deg, #3b8bb4, #266486); color: #fff; font-weight: bold; }
+    #undoRejectBtn { border: 1px solid rgba(200, 110, 110, 0.5); background: rgba(130, 44, 44, 0.36); color: #ffb8b8; }
+    #reconnectOverlay {
+      display: none; position: fixed; inset: 0;
+      background: rgba(3, 10, 18, 0.74);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      align-items: center; justify-content: center; color: #fff; z-index: 100;
+    }
+    #gameEndOverlay {
+      display: none; position: fixed; inset: 0;
+      background: rgba(3, 10, 18, 0.78);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      align-items: center; justify-content: center; z-index: 300; padding: 16px;
+    }
+    #gameEndOverlay.show { display: flex; }
+    .game-end-box {
+      background: linear-gradient(165deg, rgba(14, 36, 54, 0.96), rgba(8, 20, 32, 0.98));
+      border: 1.5px solid rgba(110, 190, 230, 0.55);
+      border-radius: 16px;
+      padding: 26px 28px;
+      max-width: 360px; width: 100%; text-align: center;
+      pointer-events: auto;
+      box-shadow: 0 24px 62px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(190, 232, 250, 0.15);
+    }
+    .game-end-box h2 { color: #bfe4f4; margin: 0 0 8px; letter-spacing: 4px; font-size: 20px; }
+    .game-end-box .winner-text { color: #eef3f7; margin: 0 0 20px; font-size: 15px; }
+    .game-end-actions { display: flex; gap: 12px; justify-content: center; margin-bottom: 20px; }
+    .game-end-actions button { flex: 1; padding: 10px 0; border-radius: 999px; cursor: pointer; font-size: 14px; transition: all 0.2s ease; }
+    .btn-replay-end { border: 1px solid rgba(160, 224, 250, 0.55); background: linear-gradient(180deg, #3b8bb4, #266486); color: #ffffff; font-weight: 600; }
+    .btn-replay-end:hover { filter: brightness(1.1); transform: translateY(-1px); }
+    #exitRoomBtn { border: 1px solid rgba(200, 110, 110, 0.5); background: rgba(130, 44, 44, 0.36); color: #ffb8b8; }
+    .game-end-rematch p { color: #90a8bc; font-size: 13px; margin: 0 0 10px; }
+    .rematch-btns { display: flex; gap: 12px; justify-content: center; }
+    .rematch-btns button {
+      flex: 1; padding: 11px 0; border-radius: 999px; cursor: pointer; font-size: 14px;
+      border: 1px solid rgba(110, 190, 230, 0.5); background: rgba(54, 122, 162, 0.35); color: #fff;
+      transition: all 0.2s ease;
+    }
+    .rematch-btns button:hover { background: rgba(84, 162, 206, 0.42); border-color: #bfe4f4; }
+    .rematch-btns button.selected { border-color: #bfe4f4; background: rgba(84, 162, 206, 0.52); box-shadow: 0 0 14px rgba(110, 190, 230, 0.32); }
+    #rematchStatus { color: #90a8bc; font-size: 12px; margin: 14px 0 0; min-height: 18px; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body class="gomoku-scroll-page">
+  <script>document.documentElement.classList.add('gomoku-scroll-page');</script>
+  <div class="status-wrap">
+    <div id="statusBar">加载中...</div>
+    <span id="turnTimerBadge" class="turn-timer-badge hidden">⏱ 0s</span>
+  </div>
+  <div id="drawOfferBar" class="draw-offer-bar hidden" role="alert">
+    <span id="drawOfferText"></span>
+    <button type="button" id="drawAcceptBtn" class="btn-draw-accept">同意和棋</button>
+    <button type="button" id="drawRejectBtn" class="btn-draw-reject">拒绝</button>
+  </div>
+  <canvas id="board"></canvas>
+  <div class="toolbar">
+    <button id="soundToggleBtn" type="button">🔊 音效</button>
+    <button id="aiHintBtn" class="hidden">AI 提示</button>
+    <button id="undoBtn" type="button">悔棋</button>
+    <button id="drawBtn" type="button" class="hidden">🤝 求和</button>
+    <button id="resignBtn" type="button">认输</button>
+    <button id="backBtn">退出对局</button>
+  </div>
+  <div id="undoOverlay">
+    <div class="undo-box">
+      <h3>悔棋请求</h3>
+      <p id="undoRequestText"></p>
+      <div class="undo-actions">
+        <button type="button" id="undoAcceptBtn">同意</button>
+        <button type="button" id="undoRejectBtn">拒绝</button>
+      </div>
+    </div>
+  </div>
+  <div id="reconnectOverlay">连接断开，正在重连...</div>
+  <div id="gameEndOverlay">
+    <div class="game-end-box">
+      <h2>对局结束</h2>
+      <p id="gameEndWinner" class="winner-text"></p>
+      <div class="game-end-actions">
+        <button type="button" id="exitRoomBtn">退出房间</button>
+      </div>
+      <div class="game-end-rematch">
+        <p>再来一局 · 选择执子</p>
+        <div class="rematch-btns">
+          <button type="button" id="rematchBlackBtn">执黑</button>
+          <button type="button" id="rematchWhiteBtn">执白</button>
+        </div>
+        <p id="rematchStatus"></p>
+      </div>
+    </div>
+  </div>
+  <div id="notification" class="notification hidden"></div>
+  <script src="/js/site-utils.js"></script>
+  <script src="/js/sound-fx.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/game.js"></script>
+</body>
+</html>

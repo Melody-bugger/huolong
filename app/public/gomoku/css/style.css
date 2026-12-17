@@ -1,0 +1,15 @@
+/* 五子棋样式 - 复用站点全局样式 */
+@import url('/css/style.css');
+
+/* 五子棋大厅/房间：允许纵向滚动（覆盖全局 overflow:hidden + 手机 100dvh） */
+html.gomoku-scroll-page,
+body.gomoku-scroll-page {
+  height: auto !important;
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: auto;
+  touch-action: pan-y;
+}

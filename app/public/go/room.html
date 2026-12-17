@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>围棋 - 房间</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="/css/board-common.css">
+  <style>
+    :root { --board-accent:#a8e8a8; --board-muted:#88a888; --board-border:rgba(100,200,100,0.4); --board-border-strong:rgba(100,200,100,0.5); --board-btn-bg:rgba(58,124,58,0.3); }
+    body.go-scroll-page { background:#0f1a0f; color:#eee; }
+    html[data-theme="light"] body.go-scroll-page,
+    html[data-theme="eye"] body.go-scroll-page,
+    html[data-theme="yellow"] body.go-scroll-page {
+      background: var(--bg-deep);
+      color: var(--text-white);
+    }
+  </style>
+</head>
+<body class="go-scroll-page">
+  <script>document.documentElement.classList.add('go-scroll-page');</script>
+  <div class="room-wrap">
+    <h1 id="roomTitle">房间</h1>
+    <p>玩家：<span id="selfName"></span></p>
+    <div class="seats">
+      <div class="seat-box"><div style="color:var(--board-muted);margin-bottom:8px;">白棋（下）</div><div id="seat-white"></div></div>
+      <div class="seat-box"><div style="color:var(--board-muted);margin-bottom:8px;">黑棋（上）</div><div id="seat-black"></div></div>
+    </div>
+    <div class="actions">
+      <button id="readyBtn" onclick="toggleReady()">准备</button>
+      <button onclick="leaveRoom()">返回大厅</button>
+    </div>
+  </div>
+  <div id="reconnectOverlay">连接断开，正在重连...</div>
+  <div id="notification" class="notification hidden"></div>
+  <script src="/js/site-utils.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/room.js"></script>
+</body>
+</html>
