@@ -1273,6 +1273,7 @@ function startGame(room, roomId) {
     trumpSuit: per.isFirstGame ? null : per.trumpSuit,
     currentLevel: currentLevel,
     roundPlays: [],
+    playedHistory: [],
     idleScore: 0,
     playerRoundScores: [0, 0, 0, 0],
     playerScoreCards: [[], [], [], []],
@@ -2375,6 +2376,7 @@ function handlePlayCards(ws, msg) {
   });
 
   gs.roundPlays.push({ playerIndex: playerIdx, playerName: player.name, position: player.position, cards });
+  recordPlayedHistory(gs, playerIdx, player, cards);
 
   room.players.forEach(p => {
     sendTo(p.ws, {
@@ -2466,6 +2468,7 @@ function executeAutoPlay(room, roomId, playerIdx) {
   });
 
   gs.roundPlays.push({ playerIndex: playerIdx, playerName: player.name, position: player.position, cards });
+  recordPlayedHistory(gs, playerIdx, player, cards);
 
   room.players.forEach(p => {
     sendTo(p.ws, {
@@ -2557,6 +2560,21 @@ function handleQuickChat(ws, data) {
   });
 }
 
+function recordPlayedHistory(gs, playerIdx, player, cards) {
+  if (!gs || !Array.isArray(cards) || cards.length === 0) return;
+  gs.playedHistory = gs.playedHistory || [];
+  const leadCard = (gs.roundPlays && gs.roundPlays[0] && gs.roundPlays[0].cards && gs.roundPlays[0].cards[0]) || cards[0];
+  const leadIsMain = isMainCard(leadCard, gs.trumpSuit, gs.currentLevel);
+  gs.playedHistory.push({
+    playerIndex: playerIdx,
+    position: player && player.position ? player.position : '',
+    leadSuit: leadIsMain ? '__main__' : leadCard.suit,
+    leadIsMain,
+    leadCount: (gs.roundPlays && gs.roundPlays[0] && gs.roundPlays[0].cards) ? gs.roundPlays[0].cards.length : cards.length,
+    cards: cards.map(c => ({ id: c.id, suit: c.suit, value: c.value, score: c.score, isJoker: c.isJoker, jokerType: c.jokerType }))
+  });
+}
+
 function handleRequestHint(ws) {
   const room = rooms[ws.roomId];
   const gs = room && room.gameState;
@@ -2576,11 +2594,33 @@ function handleRequestHint(ws) {
   const found = uname ? userStore.findUserByName(uname) : null;
   const isVip = !!(found && found.user && found.user.vip);
 
-  const { cardIds, strategy } = getHintCards(player, gs, { isVip });
+  // 严格仅传入公开牌桌与玩家本人合法可见的信息，杜绝透视他人手牌或隐藏底牌
+  const bottomPayload = bottomCardsClientPayload(gs, playerIdx);
+  const handCounts = {};
+  room.players.forEach((p) => {
+    if (p && p.position) handCounts[p.position] = Array.isArray(p.hand) ? p.hand.length : 0;
+  });
+  const bankerPlayer = (typeof gs.bankerIndex === 'number' && gs.bankerIndex >= 0) ? room.players[gs.bankerIndex] : null;
+  const hintGs = {
+    trumpSuit: gs.trumpSuit,
+    currentLevel: gs.currentLevel,
+    roundPlays: gs.roundPlays,
+    playedHistory: gs.playedHistory || [],
+    idleScore: gs.idleScore || 0,
+    bankerPosition: bankerPlayer ? bankerPlayer.position : null,
+    handCounts,
+    visibleBottomCards: bottomPayload.bottomVisible ? bottomPayload.peekBottomCards : null,
+    bottomBigJokers: bottomPayload.bottomVisible && Array.isArray(bottomPayload.peekBottomCards)
+      ? bottomPayload.peekBottomCards.filter(c => c && c.jokerType === 'big').length
+      : 0
+  };
+
+  const { cardIds, strategy, analysis } = getHintCards(player, hintGs, { isVip });
   sendTo(ws, {
     type: 'playHint',
     cardIds,
-    strategy
+    strategy,
+    analysis: isVip ? analysis : null
   });
 }
 

@@ -1069,8 +1069,8 @@ function requireGameSession(req, res, auth, userStore, game) {
 function requireAdminGameSession(req, res, auth, userStore, game) {
   const sess = requireGameSession(req, res, auth, userStore, game);
   if (!sess) return null;
-  if (!userStore || typeof userStore.userIsAdmin !== 'function' || !userStore.userIsAdmin(sess.username)) {
-    res.status(403).json({ ok: false, message: '仅管理员可查看或调整引擎配置' });
+  if (!userStore || typeof userStore.userIsSuperAdmin !== 'function' || !userStore.userIsSuperAdmin(sess.username)) {
+    res.status(403).json({ ok: false, message: '仅超级管理员可查看或调整引擎配置' });
     return null;
   }
   return sess;

@@ -405,30 +405,35 @@ async function runTests(tempDb) {
     '普通用户查看/修改三大引擎配置均返回 403 拦截'
   );
 
-  // 通过 admin-user.js 在线将 u4 设为管理员，验证管理员可正常查看与调整引擎配置
+  // 通过 admin-user.js 在线将 u4 设为管理员，验证管理员仅保留 VIP 管理权限，其余管理接口与操作均返回 403
   execFileSync(process.execPath, [path.join(ROOT, 'app', 'scripts', 'admin-user.js'), 'set-role', u4Name, 'admin'], {
     cwd: ROOT,
     env: { ...process.env, DB_FILE: tempDb },
     stdio: 'ignore'
   });
   const profAdmin = await request('GET', '/api/profile', { headers: u4.headers });
-  assert(profAdmin.json?.user?.role === 'admin' && profAdmin.json?.user?.isAdmin === true, 'CLI 设置管理员角色后在线服务即时生效');
+  assert(profAdmin.json?.user?.role === 'admin' && profAdmin.json?.user?.isAdmin === true && profAdmin.json?.user?.isSuperAdmin === false, 'CLI 设置管理员角色后在线服务即时生效');
 
-  const kgTraversal = await request('POST', '/api/go/katago/model', { headers: u4.headers, body: { modelName: '../../users.json' } });
-  assert(kgTraversal.status === 200 && kgTraversal.json?.ok === false, 'KataGo 模型切换拒绝非法路径名');
+  const [adminKgModels, adminKgCfg, adminKgStatus, adminRpCfg, adminPfCfg, adminFbDeny, adminStatsDeny, adminSecDeny, adminAnnDeny] = await Promise.all([
+    request('GET', '/api/go/katago/models', { headers: u4.headers }),
+    request('GET', '/api/go/katago/config', { headers: u4.headers }),
+    request('GET', '/api/go/katago/status', { headers: u4.headers }),
+    request('GET', '/api/gomoku/rapfi/config', { headers: u4.headers }),
+    request('GET', '/api/xiangqi/pikafish/config', { headers: u4.headers }),
+    request('GET', '/api/admin/feedbacks?limit=10', { headers: u4.headers }),
+    request('GET', '/api/admin/stats', { headers: u4.headers }),
+    request('GET', '/api/admin/security', { headers: u4.headers }),
+    request('POST', '/api/admin/announcement', { headers: u4.headers, body: { enabled: true, text: '越权公告' } })
+  ]);
+  assert(
+    adminKgModels.status === 403 && adminKgCfg.status === 403 && adminKgStatus.status === 403 &&
+    adminRpCfg.status === 403 && adminPfCfg.status === 403 &&
+    adminFbDeny.status === 403 && adminStatsDeny.status === 403 &&
+    adminSecDeny.status === 403 && adminAnnDeny.status === 403,
+    '普通管理员访问引擎配置、玩家反馈、运营概览、安全审计与全站公告均返回 403'
+  );
 
-  const kgModels = await request('GET', '/api/go/katago/models', { headers: u4.headers });
-  const kgCfg = await request('GET', '/api/go/katago/config', { headers: u4.headers });
-  const kgStatus = await request('GET', '/api/go/katago/status', { headers: u4.headers });
-  const rpCfg = await request('GET', '/api/gomoku/rapfi/config', { headers: u4.headers });
-  const pfCfg = await request('GET', '/api/xiangqi/pikafish/config', { headers: u4.headers });
-  assert(kgModels.status === 200 && kgModels.json?.ok === true, '管理员 GET /api/go/katago/models 正常');
-  assert(kgCfg.status === 200 && kgCfg.json?.config?.maxVisits > 0, '管理员 GET /api/go/katago/config 正常');
-  assert(kgStatus.status === 200 && kgStatus.json?.ok === true, '管理员 GET /api/go/katago/status 正常');
-  assert(rpCfg.status === 200 && rpCfg.json?.config?.timeoutSec > 0, '管理员 GET /api/gomoku/rapfi/config 正常');
-  assert(pfCfg.status === 200 && pfCfg.json?.config?.depth > 0, '管理员 GET /api/xiangqi/pikafish/config 正常');
-
-  // 反馈入库与管理员后台 API 权限验证
+  // 反馈入库与普通用户访问后台 API 权限验证
   const nonAdminUsers = await request('GET', '/api/admin/users', { headers: u1.headers });
   const nonAdminEdit = await request('POST', '/api/admin/user', { headers: u1.headers, body: { username: u2Name, vip: true } });
   const nonAdminFb = await request('GET', '/api/admin/feedbacks', { headers: u1.headers });
@@ -441,36 +446,55 @@ async function runTests(tempDb) {
   assert(fbOk.status === 200 && fbOk.json?.ok === true, '玩家反馈成功写入 SQLite feedbacks 表');
 
   const adminUsers = await request('GET', `/api/admin/users?q=${encodeURIComponent(u2Name)}`, { headers: u4.headers });
-  const adminFb = await request('GET', '/api/admin/feedbacks?limit=10', { headers: u4.headers });
   assert(
-    adminUsers.status === 200 && adminUsers.json?.users?.some(u => u.username === u2Name) &&
-    adminFb.status === 200 && adminFb.json?.feedbacks?.some(f => f.message === '自动化测试反馈入库'),
-    '管理员后台可正常搜索用户并读取 SQLite 反馈记录'
+    adminUsers.status === 200 && adminUsers.json?.users?.some(u => u.username === u2Name),
+    '管理员后台可正常搜索用户列表用于开通 VIP'
   );
 
   // 验证三级角色（superadmin > admin > user）规则：
-  // 1) 普通管理员 u4：仅可设置普通用户为管理员与开关 VIP，禁止改积分、禁止把 admin 降为 user、禁止设 superadmin、禁止改自己角色
+  // 1) 普通管理员 u4：仅可开关 VIP，禁止改积分、禁止设置/降级管理员、禁止设 superadmin、禁止封禁普通用户
   const selfDemote = await request('POST', '/api/admin/user', { headers: u4.headers, body: { username: u4Name, role: 'user' } });
   const adminEditScoreDenied = await request('POST', '/api/admin/user', { headers: u4.headers, body: { username: u2Name, score: 88 } });
-  const adminPromoteUser = await request('POST', '/api/admin/user', { headers: u4.headers, body: { username: u2Name, role: 'admin', vip: true } });
-  const adminDemotePeer = await request('POST', '/api/admin/user', { headers: u4.headers, body: { username: u2Name, role: 'user' } });
+  const adminSetVipOnly = await request('POST', '/api/admin/user', { headers: u4.headers, body: { username: u2Name, vip: true } });
+  const adminPromoteUserDenied = await request('POST', '/api/admin/user', { headers: u4.headers, body: { username: u2Name, role: 'admin' } });
   const adminPromoteSuper = await request('POST', '/api/admin/user', { headers: u4.headers, body: { username: u3Name, role: 'superadmin' } });
+  const adminBanUserDenied = await request('POST', '/api/admin/user', { headers: u4.headers, body: { username: u2Name, banned: true } });
   assert(
-    selfDemote.status === 400 &&
+    selfDemote.status === 403 &&
     adminEditScoreDenied.status === 403 &&
-    adminPromoteUser.status === 200 && adminPromoteUser.json?.user?.role === 'admin' && adminPromoteUser.json?.user?.vip === true &&
-    adminDemotePeer.status === 403 &&
-    adminPromoteSuper.status === 403,
-    '管理员仅可设置其他管理员与 VIP 权限，禁止修改积分、降级管理员或设置超级管理员'
+    adminSetVipOnly.status === 200 && adminSetVipOnly.json?.user?.vip === true && adminSetVipOnly.json?.user?.role === 'user' &&
+    adminPromoteUserDenied.status === 403 &&
+    adminPromoteSuper.status === 403 &&
+    adminBanUserDenied.status === 403,
+    '普通管理员仅可开关 VIP，禁止修改积分、调整角色或封禁账号'
   );
 
-  // 2) 通过 CLI 将 u4 升为 superadmin，验证超管拥有所有权限（含改分与任免所有角色），且普通管理员无权操作超管
+  // 2) 通过 CLI 将 u4 升为 superadmin，验证超管拥有所有权限（含三大引擎配置、反馈查看、改分与任免所有角色），且普通管理员无权操作超管
   execFileSync(process.execPath, [path.join(ROOT, 'app', 'scripts', 'admin-user.js'), 'set-role', u4Name, 'superadmin'], {
     cwd: ROOT,
     env: { ...process.env, DB_FILE: tempDb },
     stdio: 'ignore'
   });
-  const adminUsersMeta = await request('GET', '/api/admin/users', { headers: u4.headers });
+  const kgTraversal = await request('POST', '/api/go/katago/model', { headers: u4.headers, body: { modelName: '../../users.json' } });
+  assert(kgTraversal.status === 200 && kgTraversal.json?.ok === false, '超级管理员切换 KataGo 模型仍拒绝非法路径名');
+
+  const [kgModels, kgCfg, kgStatus, rpCfg, pfCfg, superFb, adminUsersMeta] = await Promise.all([
+    request('GET', '/api/go/katago/models', { headers: u4.headers }),
+    request('GET', '/api/go/katago/config', { headers: u4.headers }),
+    request('GET', '/api/go/katago/status', { headers: u4.headers }),
+    request('GET', '/api/gomoku/rapfi/config', { headers: u4.headers }),
+    request('GET', '/api/xiangqi/pikafish/config', { headers: u4.headers }),
+    request('GET', '/api/admin/feedbacks?limit=10', { headers: u4.headers }),
+    request('GET', '/api/admin/users', { headers: u4.headers })
+  ]);
+  assert(kgModels.status === 200 && kgModels.json?.ok === true, '超级管理员 GET /api/go/katago/models 正常');
+  assert(kgCfg.status === 200 && kgCfg.json?.config?.maxVisits > 0, '超级管理员 GET /api/go/katago/config 正常');
+  assert(kgStatus.status === 200 && kgStatus.json?.ok === true, '超级管理员 GET /api/go/katago/status 正常');
+  assert(rpCfg.status === 200 && rpCfg.json?.config?.timeoutSec > 0, '超级管理员 GET /api/gomoku/rapfi/config 正常');
+  assert(pfCfg.status === 200 && pfCfg.json?.config?.depth > 0, '超级管理员 GET /api/xiangqi/pikafish/config 正常');
+  assert(superFb.status === 200 && superFb.json?.feedbacks?.some(f => f.message === '自动化测试反馈入库'), '超级管理员 GET /api/admin/feedbacks 可读取玩家反馈');
+
+  const superPromoteAdmin = await request('POST', '/api/admin/user', { headers: u4.headers, body: { username: u2Name, role: 'admin' } });
   const adminTouchSuper = await request('POST', '/api/admin/user', { headers: u2.headers, body: { username: u4Name, vip: true } });
   const adminDemoteSuper = await request('POST', '/api/admin/user', { headers: u2.headers, body: { username: u4Name, role: 'user' } });
   const superEditScore = await request('POST', '/api/admin/user', { headers: u4.headers, body: { username: u2Name, score: 88 } });
@@ -479,6 +503,7 @@ async function runTests(tempDb) {
   const superDemoteAdmin = await request('POST', '/api/admin/user', { headers: u4.headers, body: { username: u2Name, role: 'user', vip: false, score: 0 } });
   assert(
     adminUsersMeta.json?.actorRole === 'superadmin' &&
+    superPromoteAdmin.status === 200 && superPromoteAdmin.json?.user?.role === 'admin' &&
     adminTouchSuper.status === 403 &&
     adminDemoteSuper.status === 403 &&
     superEditScore.status === 200 && superEditScore.json?.user?.score === 88 &&
@@ -844,16 +869,17 @@ async function runTests(tempDb) {
       }
       assert(nonTurnIgnored, '攉龙非当前回合玩家请求 requestHint 被拒绝/忽略');
 
-      // 当前回合普通用户（非 VIP）请求提示返回 basic 策略与合法手牌
+      // 当前回合普通用户（非 VIP）请求提示返回 basic 策略与合法手牌（无 VIP analysis）
       turnSocket.sendJson({ type: 'requestHint' });
       const basicHint = await turnSocket.waitFor((m) => m.type === 'playHint', 3000, 'hl basic playHint');
       const basicValid = basicHint.strategy === 'basic' &&
+        basicHint.analysis === null &&
         Array.isArray(basicHint.cardIds) &&
         basicHint.cardIds.length > 0 &&
         basicHint.cardIds.every(id => turnHandIds.has(id));
-      assert(basicValid, '攉龙当前回合普通用户 requestHint 返回合法 basic 策略 playHint');
+      assert(basicValid, '攉龙当前回合普通用户 requestHint 返回合法 basic 策略 playHint 且不含 VIP analysis');
 
-      // 临时开通 VIP，等待 1 秒冷却后再次请求，验证返回 vip 策略与合法手牌，随后恢复非 VIP
+      // 临时开通 VIP，等待 1 秒冷却后再次请求，验证返回 vip 策略、合法手牌及完整军师分析字段，随后恢复非 VIP
       try {
         execFileSync(process.execPath, [path.join(ROOT, 'app', 'scripts', 'admin-user.js'), 'set-vip', turnName, 'on'], {
           cwd: ROOT,
@@ -863,11 +889,16 @@ async function runTests(tempDb) {
         await new Promise(r => setTimeout(r, 1100));
         turnSocket.sendJson({ type: 'requestHint' });
         const vipHint = await turnSocket.waitFor((m) => m.type === 'playHint', 3000, 'hl vip playHint');
+        const a = vipHint.analysis;
         const vipValid = vipHint.strategy === 'vip' &&
           Array.isArray(vipHint.cardIds) &&
           vipHint.cardIds.length > 0 &&
-          vipHint.cardIds.every(id => turnHandIds.has(id));
-        assert(vipValid, '攉龙当前回合 VIP 用户 requestHint 返回合法 vip 策略 playHint');
+          vipHint.cardIds.every(id => turnHandIds.has(id)) &&
+          a && typeof a.actionLabel === 'string' &&
+          typeof a.situationText === 'string' &&
+          typeof a.oppBeatProb === 'number' && a.oppBeatProb >= 0 && a.oppBeatProb <= 100 &&
+          typeof a.teamWinProb === 'number' && a.teamWinProb >= 0 && a.teamWinProb <= 100;
+        assert(vipValid, '攉龙当前回合 VIP 用户 requestHint 返回合法 vip 策略 playHint 及完整军师分析');
       } finally {
         execFileSync(process.execPath, [path.join(ROOT, 'app', 'scripts', 'admin-user.js'), 'set-vip', turnName, 'off'], {
           cwd: ROOT,
@@ -1281,21 +1312,22 @@ async function runTests(tempDb) {
     const banTarget = await registerAndLogin(banUserName, `${banUserName}@example.com`, 'pass1234');
     let banWs = null;
     try {
-      // 临时将 u3 与 u1 提升为普通管理员，验证普通管理员禁止封禁同级管理员或超管
+      // 临时将 u3 与 u1 提升为普通管理员，验证普通管理员禁止封禁任何账号（含普通用户/管理员/超管）
       await request('POST', '/api/admin/user', { headers: u4Auth, body: { username: u3Name, role: 'admin' } });
       await request('POST', '/api/admin/user', { headers: u4Auth, body: { username: u1Name, role: 'admin' } });
 
       const banPeerAdmin = await request('POST', '/api/admin/user', { headers: u3.headers, body: { username: u1Name, banned: true } });
       const banSuper = await request('POST', '/api/admin/user', { headers: u3.headers, body: { username: u4Name, banned: true } });
-      assert(banPeerAdmin.status === 403 && banSuper.status === 403, '普通管理员尝试封禁其他管理员或超级管理员均返回 403');
+      const banUserDenied = await request('POST', '/api/admin/user', { headers: u3.headers, body: { username: banUserName, banned: true } });
+      assert(banPeerAdmin.status === 403 && banSuper.status === 403 && banUserDenied.status === 403, '普通管理员尝试封禁普通用户/其他管理员/超级管理员均返回 403');
 
-      // 被封禁普通账号先连上 WS
+      // 被封禁普通账号先连上 WS，由超级管理员执行封禁
       banWs = await connectWs('/ws/gomoku', banTarget.token);
       banWs.sendJson({ type: 'identify', playerId: 'ban_ws_1', name: banUserName });
       await banWs.waitFor(m => m.type === 'identified', 3000, 'banTarget identified');
 
       const kickP = banWs.waitFor(m => m.type === 'forcedLogout', 3000, 'banTarget forcedLogout');
-      const banOk = await request('POST', '/api/admin/user', { headers: u3.headers, body: { username: banUserName, banned: true } });
+      const banOk = await request('POST', '/api/admin/user', { headers: u4Auth, body: { username: banUserName, banned: true } });
       const kickMsg = await kickP;
 
       const recAfterBan = await request('GET', '/api/records', { headers: banTarget.headers });
@@ -1463,11 +1495,19 @@ async function runTests(tempDb) {
       assert(replayOther.status === 403, '非参战普通用户访问他人棋谱返回 403 权限拦截');
 
       const u4ReplayAuth = { Authorization: `Bearer ${reLogin4.json.token}` };
+      try {
+        await request('POST', '/api/admin/user', { headers: u4ReplayAuth, body: { username: u2Name, role: 'admin' } });
+        const replayAdminDenied = await request('GET', `/api/records/${matchId}/replay`, { headers: u2NewAuth });
+        assert(replayAdminDenied.status === 403, '非参战普通管理员访问他人棋谱返回 403 权限拦截');
+      } finally {
+        await request('POST', '/api/admin/user', { headers: u4ReplayAuth, body: { username: u2Name, role: 'user' } });
+      }
+
       const replayAdmin = await request('GET', `/api/records/${matchId}/replay`, { headers: u4ReplayAuth });
       assert(
         replayAdmin.status === 200 && replayAdmin.json?.ok === true &&
         Array.isArray(replayAdmin.json?.match?.replay?.moves),
-        '管理员访问任意对局 GET /api/records/:id/replay 返回 200'
+        '超级管理员访问任意对局 GET /api/records/:id/replay 返回 200'
       );
 
       if (

@@ -3,9 +3,9 @@ let adminPanelLoaded = false;
 
 function syncAdminEnginePanel() {
   const panel = document.getElementById('adminEnginePanel');
-  const isAdmin = typeof getAdminEnabledFromSession === 'function' && getAdminEnabledFromSession();
-  if (panel) panel.style.display = isAdmin ? '' : 'none';
-  if (isAdmin && !adminPanelLoaded) {
+  const isSuper = typeof getSuperAdminEnabledFromSession === 'function' && getSuperAdminEnabledFromSession();
+  if (panel) panel.style.display = isSuper ? '' : 'none';
+  if (isSuper && !adminPanelLoaded) {
     adminPanelLoaded = true;
     loadSavedConfig();
     loadModelList();
@@ -184,8 +184,3 @@ async function checkEngineStatus() {
 window.onModelChanged = onModelChanged;
 window.applyPreset = applyPreset;
 window.applyCustomConfig = applyCustomConfig;
-
-window.addEventListener('DOMContentLoaded', () => {
-  loadSavedConfig();
-  checkEngineStatus();
-});

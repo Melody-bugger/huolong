@@ -984,6 +984,74 @@
       }
       .hl-fx-confetti { display: none !important; }
     }
+    /* VIP 智能军师分析战报条（自适应 4 套主题与 375px 手机竖屏） */
+    .vip-hint-banner {
+      width: 100%;
+      max-width: 680px;
+      margin: 4px auto 6px;
+      padding: 7px 12px;
+      border-radius: 10px;
+      background: var(--panel-bg, rgba(16, 26, 42, 0.88));
+      border: 1px solid var(--border, rgba(212, 175, 55, 0.45));
+      color: var(--text, #eef2f7);
+      font-size: 12px;
+      line-height: 1.45;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 10px;
+      box-sizing: border-box;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+    }
+    .vip-hint-tag {
+      font-weight: 700;
+      color: var(--gold-light, #f5c84b);
+      white-space: nowrap;
+    }
+    .vip-hint-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border, rgba(128, 128, 128, 0.3));
+      background: rgba(128, 128, 128, 0.12);
+      color: var(--text, inherit);
+      white-space: nowrap;
+    }
+    .vip-hint-pill.is-low { color: #16a34a; border-color: rgba(22, 163, 74, 0.45); background: rgba(22, 163, 74, 0.12); }
+    .vip-hint-pill.is-mid { color: #d97706; border-color: rgba(217, 119, 6, 0.45); background: rgba(217, 119, 6, 0.12); }
+    .vip-hint-pill.is-high { color: #dc2626; border-color: rgba(220, 38, 38, 0.45); background: rgba(220, 38, 38, 0.12); }
+    .vip-hint-reason {
+      color: var(--text, inherit);
+      flex: 1 1 180px;
+      min-width: 0;
+    }
+    .vip-hint-sit {
+      color: var(--text-dim, #94a3b8);
+      font-size: 11px;
+      flex-basis: 100%;
+    }
+    .vip-hint-close {
+      margin-left: auto;
+      background: transparent;
+      border: none;
+      color: var(--text-dim, inherit);
+      font-size: 15px;
+      line-height: 1;
+      cursor: pointer;
+      padding: 2px 4px;
+    }
+    @media (max-width: 768px) {
+      .vip-hint-banner {
+        max-width: 100%;
+        padding: 6px 10px;
+        font-size: 11.5px;
+        gap: 4px 6px;
+      }
+      .vip-hint-reason { flex-basis: 100%; }
+    }
   </style>
 </head>
 <body class="page-game">
@@ -1089,6 +1157,7 @@
         <span id="buryCountDisplay" style="color:var(--gold-light);font-size:14px;">已选 0/6 张</span>
         <button class="btn-gold" id="buryConfirmBtn" onclick="confirmBury()" title="确认扣底 (快捷键 Enter)" disabled>确认扣底</button>
       </div>
+      <div class="vip-hint-banner" id="vipHintBanner" style="display:none;" role="status" aria-live="polite"></div>
       <div class="game-controls">
         <button class="btn-play" id="playBtn" onclick="playSelectedCards()" title="出牌 (快捷键 Enter / Space)" disabled>出牌</button>
         <button type="button" class="btn-hint" id="hintBtn" onclick="requestPlayHint()" title="智能提示 (快捷键 H)" disabled>💡 提示</button>

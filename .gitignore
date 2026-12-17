@@ -29,6 +29,7 @@ app/engines/*/*.bin.gz
 app/engines/*/*.bin.lz4
 app/engines/*/*.nnue
 app/engines/katago/KataGoData/
+app/engines/*/_backup_old_*/
 
 # IDE
 .cursor/

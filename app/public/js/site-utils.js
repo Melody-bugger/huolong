@@ -814,9 +814,9 @@ function initBoardGameHome({ game, prefix, cap, socketName, seats, selectErrorMs
   async function syncHomeEnginePanel() {
     if (!engineConfig) return;
     const panel = document.getElementById('adminEnginePanel');
-    const isAdmin = typeof getAdminEnabledFromSession === 'function' && getAdminEnabledFromSession();
-    if (panel) panel.style.display = isAdmin ? '' : 'none';
-    if (!isAdmin || engineConfigLoaded) return;
+    const isSuper = typeof getSuperAdminEnabledFromSession === 'function' && getSuperAdminEnabledFromSession();
+    if (panel) panel.style.display = isSuper ? '' : 'none';
+    if (!isSuper || engineConfigLoaded) return;
     engineConfigLoaded = true;
     try {
       const res = await authFetch(`${window.GK_API}${engineConfig.apiPath}`);
@@ -831,7 +831,7 @@ function initBoardGameHome({ game, prefix, cap, socketName, seats, selectErrorMs
   }
 
   async function saveHomeEngineConfig(presetLabel) {
-    if (!engineConfig || !getAdminEnabledFromSession()) return;
+    if (!engineConfig || !getSuperAdminEnabledFromSession()) return;
     const payload = {};
     for (const f of engineConfig.fields) {
       const input = document.getElementById(f.id);
@@ -1799,6 +1799,11 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
         meUser.isSuperAdmin = myRole === 'superadmin';
         setSiteUser(meUser);
       }
+      const isSuper = myRole === 'superadmin';
+      ['adminTabStats', 'adminTabAnnouncement', 'adminTabFeedbacks', 'adminTabSecurity'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = isSuper ? '' : 'none';
+      });
       const myRank = roleRank(myRole);
       const list = Array.isArray(data.users) ? data.users : [];
       const rows = list.map((u, idx) => {
@@ -1806,12 +1811,12 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
         const tRole = u.role === 'superadmin' ? 'superadmin' : (u.role === 'admin' ? 'admin' : 'user');
         const tRank = roleRank(tRole);
         const isBanned = !!u.banned;
-        const canEditRow = myRole === 'superadmin' || tRank <= myRank;
-        const canEditRole = !isSelf && (myRole === 'superadmin' || (myRole === 'admin' && tRole === 'user'));
-        // 封禁权限：自身禁用；普通管理员仅可操作普通用户；超级管理员可操作普通用户与管理员
-        const canEditBan = !isSelf && (myRole === 'superadmin' ? tRole !== 'superadmin' : (myRole === 'admin' && tRole === 'user'));
+        const canEditRow = isSuper || tRank <= myRank;
+        const canEditRole = !isSelf && isSuper;
+        // 封禁权限：自身禁用；仅超级管理员可封禁或解封普通用户与管理员
+        const canEditBan = !isSelf && isSuper && tRole !== 'superadmin';
         let roleOptions = '';
-        if (myRole === 'superadmin' && !isSelf) {
+        if (isSuper && !isSelf) {
           roleOptions = `<option value="user"${tRole === 'user' ? ' selected' : ''}>普通</option>
               <option value="admin"${tRole === 'admin' ? ' selected' : ''}>管理员</option>
               <option value="superadmin"${tRole === 'superadmin' ? ' selected' : ''}>超级管理员</option>`;
@@ -1823,11 +1828,11 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
         }
         const roleTitle = isSelf
           ? '不能修改当前登录账号的角色'
-          : (canEditRole ? '调整该账号角色' : '管理员不能调整其他管理员或超级管理员的角色');
+          : (canEditRole ? '调整该账号角色' : '仅超级管理员可调整角色');
         const banTitle = isSelf
           ? '不能封禁当前登录账号'
-          : (canEditBan ? '封禁后该账号无法登录或连接对局' : '无权封禁该角色账号');
-        const canEditScore = myRole === 'superadmin';
+          : (canEditBan ? '封禁后该账号无法登录或连接对局' : '仅超级管理员可封禁或解封账号');
+        const canEditScore = isSuper;
         return `<tr data-idx="${idx}" data-username="${escapeHtml(u.username)}" data-orig-score="${Number(u.score) || 0}" data-orig-vip="${u.vip ? '1' : '0'}" data-orig-role="${tRole}" data-orig-banned="${isBanned ? '1' : '0'}">
           <td style="white-space:nowrap;">${escapeHtml(u.username)}${tRole === 'superadmin' ? ' <small class="admin-role-super">[超级管理员]</small>' : tRole === 'admin' ? ' <small class="admin-role-admin">[管理员]</small>' : ''}${isSelf ? ' <small class="admin-role-self">(我)</small>' : ''}<small class="admin-banned-tag" style="${isBanned ? '' : 'display:none;'}">[已封禁]</small></td>
           <td><input type="number" class="admin-input-score" value="${Number(u.score) || 0}" step="1"${canEditScore ? '' : ' disabled title="仅超级管理员可修改积分"'}></td>
@@ -1841,9 +1846,9 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
           <td><button type="button" class="site-stats-btn admin-save-btn" disabled>保存</button></td>
         </tr>`;
       }).join('');
-      const actorBanner = myRole === 'superadmin'
-        ? '<div class="admin-actor-banner">当前身份：<b>超级管理员</b>（拥有全部权限：可修改积分、VIP、角色与封禁状态）</div>'
-        : '<div class="admin-actor-banner">当前身份：<b>管理员</b>（可开关 VIP、设置管理员与封禁普通用户，不可修改积分或操作管理员/超管）</div>';
+      const actorBanner = isSuper
+        ? '<div class="admin-actor-banner">当前身份：<b>超级管理员</b>（拥有全部权限：可修改积分、VIP、角色与封禁状态，并可管理运营概览、公告、反馈、安全审计与 AI 引擎）</div>'
+        : '<div class="admin-actor-banner">当前身份：<b>管理员</b>（仅保留开通/管理 VIP 权限，其余管理权限仅超级管理员可用）</div>';
       body.innerHTML = `${actorBanner}<div style="display:flex;gap:8px;margin-bottom:10px;">
         <input id="adminSearchInput" class="admin-search-input" value="${escapeHtml(keyword)}" placeholder="搜索用户名或邮箱...">
         <button type="button" class="site-stats-btn" id="adminSearchBtn">搜索</button>
@@ -1882,10 +1887,12 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
           const curVip = vipChk.checked ? '1' : '0';
           const curRole = roleSel.value;
           const curBan = banChk.checked ? '1' : '0';
-          const changed = (myRole === 'superadmin' && Number.isFinite(curScore) && curScore !== origScore)
-            || curVip !== tr.dataset.origVip
-            || curRole !== tr.dataset.origRole
-            || curBan !== tr.dataset.origBanned;
+          const changed = isSuper
+            ? ((Number.isFinite(curScore) && curScore !== origScore)
+              || curVip !== tr.dataset.origVip
+              || curRole !== tr.dataset.origRole
+              || curBan !== tr.dataset.origBanned)
+            : (curVip !== tr.dataset.origVip);
           saveBtn.disabled = !changed;
           saveBtn.classList.toggle('dirty', changed);
           saveBtn.textContent = changed ? '保存*' : '保存';
@@ -1911,8 +1918,8 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
           const vip = !!(vipChk && vipChk.checked);
           const role = roleSel ? roleSel.value : tr.dataset.origRole;
           const banned = !!(banChk && banChk.checked);
-          const payload = { username, vip, role, banned };
-          if (myRole === 'superadmin') {
+          const payload = isSuper ? { username, vip, role, banned } : { username, vip };
+          if (isSuper) {
             const score = parseInt(tr.querySelector('.admin-input-score').value, 10);
             if (!Number.isFinite(score)) {
               showNotification('积分必须是有效整数', 'error');
@@ -2214,9 +2221,15 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
       showNotification('仅管理员可访问', 'error');
       return;
     }
+    const isSuperAdmin = getSuperAdminEnabledFromSession();
+    if (!isSuperAdmin && tab !== 'users') tab = 'users';
     const overlay = ensureAdminModalDom();
     overlay.dataset.tab = tab;
     overlay.classList.add('show');
+    ['adminTabStats', 'adminTabAnnouncement', 'adminTabFeedbacks', 'adminTabSecurity'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = isSuperAdmin ? '' : 'none';
+    });
     document.getElementById('adminTabUsers').classList.toggle('active', tab === 'users');
     document.getElementById('adminTabStats').classList.toggle('active', tab === 'stats');
     document.getElementById('adminTabAnnouncement').classList.toggle('active', tab === 'announcement');
@@ -2226,7 +2239,9 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
     const hint = document.getElementById('adminFootHint');
     if (hint) {
       hint.textContent = tab === 'users'
-        ? '提示：修改积分、VIP、角色或封禁状态后，点击右侧「保存」生效'
+        ? (isSuperAdmin
+          ? '提示：修改积分、VIP、角色或封禁状态后，点击右侧「保存」生效'
+          : '提示：勾选或取消 VIP 后，点击右侧「保存」生效')
         : (tab === 'announcement'
           ? '提示：公告保存后立即在登录页与四大游戏大厅顶部生效'
           : (tab === 'security' ? '提示：实时监控高频发包、跨站 WS、伪造牌型、AI 刷算力与图片魔数校验' : ''));
