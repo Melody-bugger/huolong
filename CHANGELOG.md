@@ -564,3 +564,20 @@
   - `eslint.config.js` → `app/eslint.config.js`，同步更新 `package.json` `lint` 命令与 `ignores` 路径。
 - **全量同步文档**：更新 `AGENTS.md`、`README.md`、`DEPLOY.md`。
 - **验证结果**：`npx eslint --config app/eslint.config.js --print-config app/server.js` 规则生效；`node --check app/scripts/smart-engine-update.js`、`npm run lint`（0 报错）、`npm run test:rules`（13/13 通过）、`npm run verify`（167/167 全部通过）。
+
+
+---
+
+## [阶段 44] 升级 `update-engines.bat` 支持新电脑拉取代码后一键安装与更新三大 AI 引擎
+- **入口脚本升级（`update-engines.bat`）**：
+  - 增加 Node.js 常见安装路径兜底与 `node_modules` 缺失自动 `npm install`；
+  - 透传全部命令行参数（如 `--check`、`--katago` / `--pikafish` / `--rapfi`、`--models`、`--strong-model`、`--no-tune`、`--opencl` / `--cuda` / `--cpu`、`--force`）。
+- **安装与更新引擎重构（`app/scripts/smart-engine-update.js`）**：
+  - 新增本地三引擎就绪状态体检（可执行文件 + 权重模型 + 配置文件），新机缺失任意组件时自动触发全新安装并平铺部署至 `app/engines/{katago,pikafish,rapfi}/`；
+  - 修复 `httpGet` 301/302/307/308 自动跳转（Rapfi 仓库迁移至 `dotb1ue/rapfi`）、下载流等待 `finish` 刷盘、KataGo 版本号 `v` 前缀重复下载及 `runKatagoTuning` 工作目录与模型路径问题；
+  - 优先调用 Windows 原生 `tar.exe` 解压 `.zip` / `.7z`（回退 7-Zip / Bandizip / PowerShell），支持 `GITHUB_MIRROR` 自定义镜像与直连失败自动切备用源；
+  - 新增 `ensureKatagoModels` 从 `katagotraining.org` 自动下载轻量官方权重（`b10c384`/`b10c512`，原子 `.part` 落盘）并支持 `--strong-model`；
+  - 严格落实 `--check` 只读检查，不下载不写盘。
+- **动态模型识别（`app/engines/katago/index.js`）**：
+  - `getAvailableModels()` 自动扫描目录内已安装的官方 `.bin`/`.bin.gz` 模型并按轻量优先排序；`setCurrentModel()` 增加单层文件名正则白名单与存在性校验，拦截任何路径穿越请求。
+- **验证与文档同步**：同步更新 `README.md`、`DEPLOY.md`；`node --check`、`npm run lint`、`npm run test:rules`、`npm run verify` 与 `node app/scripts/smart-engine-update.js --check` 实测全部通过。

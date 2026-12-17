@@ -46,14 +46,40 @@ const MODEL_LIST = [
 let _currentModelName = null;
 
 /**
- * 获取所有可用的 KataGo 模型
+ * 获取所有可用的 KataGo 模型（合并预设清单与目录中自动下载的官方模型）
  * @returns {Array<{name: string, label: string, desc: string, exists: boolean}>}
  */
 function getAvailableModels() {
-  return MODEL_LIST.map(m => ({
-    ...m,
-    exists: fs.existsSync(path.join(ENGINE_DIR, m.name))
-  })).filter(m => m.exists);
+  if (!fs.existsSync(ENGINE_DIR)) return [];
+  const files = fs.readdirSync(ENGINE_DIR).filter(f => {
+    const low = f.toLowerCase();
+    return (low.endsWith('.bin') || low.endsWith('.bin.gz'))
+      && !low.includes('tune')
+      && !low.endsWith('.part');
+  });
+
+  const presetMap = new Map(MODEL_LIST.map(m => [m.name, m]));
+  const items = files.map((name) => {
+    const preset = presetMap.get(name);
+    let sizeMB = 0;
+    try {
+      sizeMB = Math.round(fs.statSync(path.join(ENGINE_DIR, name)).size / (1024 * 1024));
+    } catch (_) {}
+    if (preset) {
+      return { ...preset, sizeMB, exists: true };
+    }
+    const isLight = /b10c384|b10c512|b18c384/i.test(name);
+    return {
+      name,
+      label: isLight ? `官方轻量模型 (${sizeMB || '?'}MB)` : `官方强力模型 (${sizeMB || '?'}MB)`,
+      desc: `${sizeMB || '?'}MB，自动下载官方模型`,
+      priority: isLight ? 1 : 2,
+      sizeMB,
+      exists: true
+    };
+  });
+
+  return items.sort((a, b) => (a.priority - b.priority) || (a.sizeMB - b.sizeMB));
 }
 
 /**
@@ -61,8 +87,8 @@ function getAvailableModels() {
  */
 function getCurrentModel() {
   if (_currentModelName) return _currentModelName;
-  
-  // 默认返回第一个存在的模型
+
+  // 默认返回第一个存在的模型（按优先级与体积从小到大）
   const available = getAvailableModels();
   return available.length > 0 ? available[0].name : null;
 }
@@ -73,20 +99,19 @@ function getCurrentModel() {
  * @returns {boolean} 是否设置成功
  */
 function setCurrentModel(modelName) {
-  const allowed = MODEL_LIST.some(m => m.name === modelName);
-  if (!allowed) {
+  const raw = String(modelName || '').trim();
+  // 严格安全校验：禁止任何路径穿越与非法字符，仅允许单层 .bin / .bin.gz 文件名
+  if (!raw || raw.includes('/') || raw.includes('\\') || raw.includes('..') || !/^[A-Za-z0-9._-]+\.bin(?:\.gz)?$/i.test(raw)) {
     console.error(`[KataGo] 非法模型名称: ${modelName}`);
     return false;
   }
-  const modelPath = path.join(ENGINE_DIR, modelName);
-  if (!fs.existsSync(modelPath)) {
-    console.error(`[KataGo] 模型不存在: ${modelName}`);
+  const available = getAvailableModels();
+  if (!available.some(m => m.name === raw)) {
+    console.error(`[KataGo] 模型不存在或未就绪: ${raw}`);
     return false;
   }
-  
-  const prevModel = _currentModelName;
-  _currentModelName = modelName;
-  console.log(`[KataGo] 已切换模型: ${modelName}`);
+  _currentModelName = raw;
+  console.log(`[KataGo] 已切换模型: ${raw}`);
   return true;
 }
 

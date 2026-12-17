@@ -120,3 +120,15 @@ npm run verify
 # 线上平滑重启（SQLite 会话持久化，已登录玩家无需重新登录）
 pm2 reload deploy/ecosystem.config.js --env production
 ```
+
+### 5. 新电脑快速拉起与一键下载本地 AI 引擎（Windows）
+从 Git 拉取仓库后（仓库默认不包含大型 `.exe`/权重文件），直接运行根目录 `update-engines.bat` 即可一键完成依赖安装、显卡识别、三大引擎与权重下载平铺部署及 KataGo 调优：
+```powershell
+# 一键安装依赖 + 下载/更新全部缺失引擎与权重（推荐新机首次执行）
+.\update-engines.bat
+
+# 常用可选参数：
+.\update-engines.bat --check         # 只读检查本地引擎就绪状态与远端最新版本
+.\update-engines.bat --no-tune       # 跳过耗时的 KataGo OpenCL 调优
+.\update-engines.bat --strong-model  # 额外下载 KataGo 最强棋力大模型 (~200MB)
+```
