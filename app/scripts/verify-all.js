@@ -906,6 +906,42 @@ async function runTests(tempDb) {
           stdio: 'ignore'
         });
       }
+
+      // 9.6 攉龙协商散局（被拒+冷却拦截）与本队投降（+10/-10 结算）
+      const initiatorS = sockets[turnIdx];
+      const rejecterS = sockets[(turnIdx + 1) % 4];
+      const voteStartP = rejecterS.waitFor((m) => m.type === 'exitVoteStarted' && m.mode === 'abort', 3000, 'hl abort vote start');
+      initiatorS.sendJson({ type: 'requestExitVote', mode: 'abort' });
+      const voteStarted = await voteStartP;
+      assert(voteStarted.totalRequired === 3, '攉龙协商散局需其余 3 名真人全部同意');
+
+      const voteEndP = initiatorS.waitFor((m) => m.type === 'exitVoteEnded' && m.passed === false, 3000, 'hl abort vote rejected');
+      rejecterS.sendJson({ type: 'respondExitVote', agree: false });
+      await voteEndP;
+
+      initiatorS.sendJson({ type: 'requestExitVote', mode: 'abort' });
+      const voteCdErr = await initiatorS.waitFor((m) => m.type === 'error' && String(m.message || '').includes('冷却'), 2000, 'hl vote cooldown');
+      assert(voteCdErr && voteCdErr.type === 'error', '攉龙散局投票被拒后触发 60 秒防骚扰冷却拦截');
+
+      const surrInitiatorIdx = (turnIdx + 1) % 4;
+      const surrPartnerIdx = (turnIdx + 3) % 4;
+      const surrStartP = sockets[surrPartnerIdx].waitFor((m) => m.type === 'exitVoteStarted' && m.mode === 'surrender', 3000, 'hl surrender start');
+      sockets[surrInitiatorIdx].sendJson({ type: 'requestExitVote', mode: 'surrender' });
+      const surrStarted = await surrStartP;
+      assert(surrStarted.totalRequired === 1, '攉龙本队投降仅需对家 1 人同意');
+
+      const abortedAll4 = Promise.all(
+        sockets.map((s, idx) => s.waitFor((m) => m.type === 'gameAborted' && m.reason === 'surrender', 3000, `hl p${idx + 1} surrender aborted`))
+      );
+      sockets[surrPartnerIdx].sendJson({ type: 'respondExitVote', agree: true });
+      const abortedMsgs = await abortedAll4;
+      assert(
+        abortedMsgs.length === 4 &&
+        abortedMsgs[0].scoreChanges &&
+        abortedMsgs[0].scoreChanges[names[surrInitiatorIdx]] === -10 &&
+        abortedMsgs[0].scoreChanges[names[turnIdx]] === 10,
+        '攉龙本队投降对家同意后全桌中止并按胜方 +10 / 负方 -10 结算'
+      );
     }
 
     for (let i = 0; i < 4; i++) {
@@ -1631,9 +1667,11 @@ async function runTests(tempDb) {
       assert(
         gamePage.status === 200 &&
         gamePage.raw.includes('<meta name="viewport"') &&
+        gamePage.raw.includes('user-scalable=yes') &&
         gamePage.raw.includes('@media') &&
-        gamePage.raw.includes('100dvh'),
-        `/${g}/game.html 包含 viewport、@media 响应式与 100dvh 移动端适配`
+        gamePage.raw.includes('100dvh') &&
+        (g !== 'huolong' || gamePage.raw.includes('pinch-zoom')),
+        `/${g}/game.html 包含 viewport、允许双指缩放与 100dvh 移动端适配规则`
       );
     }
   }

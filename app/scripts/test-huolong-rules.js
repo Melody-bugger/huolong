@@ -225,11 +225,15 @@ test('getHintCards 跟副牌：VIP 压牌选最小可赢牌、压不过垫最小
     { id: 's9', suit: 'spade', value: '9', isJoker: false }
   ];
 
-  // 对手出红桃 9，VIP 应选最小能压过的红桃 J（而非红桃 A）
+  // 对手出红桃 9：处于尾家（后位无对手）时，VIP 应选最小能压过的红桃 J 省牌（而非红桃 A）
   const gsWin = {
     trumpSuit: 'spade',
     currentLevel: '3',
-    roundPlays: [{ position: 'right', cards: [{ id: 'rh9', suit: 'heart', value: '9', isJoker: false }] }]
+    roundPlays: [
+      { position: 'right', cards: [{ id: 'rh9', suit: 'heart', value: '9', isJoker: false }] },
+      { position: 'top', cards: [{ id: 'th4', suit: 'heart', value: '4', isJoker: false }] },
+      { position: 'left', cards: [{ id: 'lh7', suit: 'heart', value: '7', isJoker: false }] }
+    ]
   };
   const winHint = bot.getHintCards({ hand, position: 'bottom' }, gsWin, { isVip: true });
   assertLegalPlay(hand, winHint.cardIds, gsWin);
@@ -890,6 +894,81 @@ test('VIP 军师对抗基础策略基准测试：多局对称残局模拟 VIP �
     vipTotalPayoff >= basicTotalPayoff,
     `对称残局对抗 VIP 军师队收益应优于或持平基础策略队 (vip=${vipTotalPayoff}, basic=${basicTotalPayoff})`
   );
+});
+
+test('VIP 军师防跑分：最后一人（对手）可能藏分时出大稳控防跑分', () => {
+  const hand = [
+    { id: '0heartJ', suit: 'heart', value: 'J', isJoker: false },
+    { id: '0heartA', suit: 'heart', value: 'A', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false }
+  ];
+  // 自己第 3 家，后位第 4 家对手 left 仍可能持红桃分牌（5/10/K）
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 8, left: 9, bottom: 3, right: 8 },
+    roundPlays: [
+      { position: 'top', cards: [{ id: '1heart4', suit: 'heart', value: '4', isJoker: false }] },
+      { position: 'right', cards: [{ id: '1heart9', suit: 'heart', value: '9', isJoker: false }] }
+    ]
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.deepStrictEqual(hint.cardIds, ['0heartA']);
+  assert.ok(hint.analysis.lastOppHasScoreProb > 0, '识别最后一人对手可能藏分');
+});
+
+test('VIP 军师第 2 家架桥：第 2 家且场外仍有同门分牌时出大接应后位对家', () => {
+  const hand = [
+    { id: '0heartJ', suit: 'heart', value: 'J', isJoker: false },
+    { id: '0heartA', suit: 'heart', value: 'A', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 9, left: 9, bottom: 3, right: 8 },
+    roundPlays: [
+      { position: 'right', cards: [{ id: '1heart8', suit: 'heart', value: '8', isJoker: false }] }
+    ]
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.deepStrictEqual(hint.cardIds, ['0heartA']);
+  assert.ok(hint.analysis.partnerHasScoreProb > 0, '第 2 家准确评估后位对家藏分概率');
+});
+
+test('VIP 军师对家无分信号：上一次同门对家未出分，则不大改出最小压制省牌', () => {
+  const hand = [
+    { id: '0heartJ', suit: 'heart', value: 'J', isJoker: false },
+    { id: '0heartA', suit: 'heart', value: 'A', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 9, left: 9, bottom: 3, right: 8 },
+    // 历史上一轮红桃我方领先，对家 top 跟了 0 分牌红桃 4
+    playedHistory: [
+      { position: 'bottom', leadSuit: 'heart', leadIsMain: false, cards: [{ id: '2heartA', suit: 'heart', value: 'A', isJoker: false }] },
+      { position: 'right', leadSuit: 'heart', leadIsMain: false, cards: [{ id: '2heart6', suit: 'heart', value: '6', isJoker: false }] },
+      { position: 'top', leadSuit: 'heart', leadIsMain: false, cards: [{ id: '2heart4', suit: 'heart', value: '4', isJoker: false }] },
+      { position: 'left', leadSuit: 'heart', leadIsMain: false, cards: [{ id: '2heart7', suit: 'heart', value: '7', isJoker: false }] }
+    ],
+    roundPlays: [
+      { position: 'right', cards: [{ id: '1heart8', suit: 'heart', value: '8', isJoker: false }] }
+    ]
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.strictEqual(hint.analysis.partnerNoScoreSignal, true);
+  assert.deepStrictEqual(hint.cardIds, ['0heartJ']);
 });
 
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

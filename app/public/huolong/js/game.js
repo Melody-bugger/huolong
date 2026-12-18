@@ -95,6 +95,7 @@ function initHandPointerSelection() {
   container.dataset.pointerSelectionInited = '1';
 
   container.addEventListener('pointerdown', (e) => {
+    if (!e.isPrimary) { resetHandDragState(); return; }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (handDragState.active) return;
 
@@ -492,8 +493,23 @@ function onMessage(msg) {
       break;
 
     case 'gameAborted':
+      closeExitGameModal();
+      hideExitVoteBar();
+      setExitGameBtnVisible(false);
       showNotification(msg.message, 'error', 4000);
       setTimeout(() => returnToRoom(), 3000);
+      break;
+
+    case 'exitVoteStarted':
+      handleExitVoteStarted(msg);
+      break;
+
+    case 'exitVoteUpdated':
+      handleExitVoteUpdated(msg);
+      break;
+
+    case 'exitVoteEnded':
+      handleExitVoteEnded(msg);
       break;
 
     case 'forceReturnLobby':
@@ -656,6 +672,9 @@ function handleGameStarted(msg) {
 
   const lrBtn0 = document.getElementById('lastRoundBtn');
   if (lrBtn0) lrBtn0.style.display = 'none';
+  hideExitVoteBar();
+  closeExitGameModal();
+  setExitGameBtnVisible(true);
   updateGameSideButtons();
 
   updatePlayerNames(msg.players);
@@ -802,6 +821,12 @@ function applyGameState(gs, pos, playerIndex) {
     applyJokerClaimReconnectState(gs);
   } else if (gs.phase === 'playing') {
     setCurrentTurn(gs.currentTurn);
+  }
+  setExitGameBtnVisible(gs.phase !== 'end');
+  if (gs.activeVote) {
+    handleExitVoteStarted(gs.activeVote);
+  } else {
+    hideExitVoteBar();
   }
 
   addMessage('系统', '重连成功，游戏状态已恢复');
@@ -1685,6 +1710,9 @@ function handleNewRound(msg) {
 
 function handleGameEnd(msg) {
   hideVipHintBanner();
+  hideExitVoteBar();
+  closeExitGameModal();
+  setExitGameBtnVisible(false);
   clearPlayTurnCountdown();
   resetHandDragState();
   gameState.selectedCardIds = new Set();
@@ -2009,6 +2037,150 @@ function returnToRoom() {
       }
     })
     .catch(() => { location.href = '/login.html'; });
+}
+
+// ===================== 投降 / 协商散局 / 强制逃跑 =====================
+let exitVoteCountdownTimer = null;
+let exitVoteState = null;
+let forceEscapeArmed = false;
+let forceEscapeArmTimer = null;
+
+function setExitGameBtnVisible(visible) {
+  const btn = document.getElementById('exitGameBtn');
+  if (btn) btn.style.display = visible ? '' : 'none';
+}
+
+function resetForceEscapeConfirm() {
+  forceEscapeArmed = false;
+  if (forceEscapeArmTimer) {
+    clearTimeout(forceEscapeArmTimer);
+    forceEscapeArmTimer = null;
+  }
+  const btn = document.getElementById('forceEscapeBtn');
+  const title = document.getElementById('forceEscapeTitle');
+  if (btn) btn.classList.remove('armed');
+  if (title) title.textContent = '🚪 强制逃跑';
+}
+
+function openExitGameModal() {
+  if (gameState.phase === 'end') return;
+  resetForceEscapeConfirm();
+  const hasOtherHumans = (gameState.players || []).some((p, idx) => idx !== gameState.myIndex && p && !p.isBot);
+  const desc = document.getElementById('forceEscapeDesc');
+  if (desc) {
+    desc.textContent = hasOtherHumans
+      ? '立即强退并中止对局！同桌有真人玩家，您将 -300 分，其余真人各 +100 分。'
+      : '立即退出当前人机对局（同桌无其他真人，不扣分）。';
+  }
+  const modal = document.getElementById('exitGameModal');
+  if (modal) modal.style.display = 'flex';
+}
+
+function closeExitGameModal() {
+  resetForceEscapeConfirm();
+  const modal = document.getElementById('exitGameModal');
+  if (modal) modal.style.display = 'none';
+}
+
+function submitExitVote(mode) {
+  if (!socket) return;
+  closeExitGameModal();
+  socket.send('requestExitVote', { mode });
+}
+
+function confirmForceEscape() {
+  if (!socket) return;
+  if (!forceEscapeArmed) {
+    forceEscapeArmed = true;
+    const btn = document.getElementById('forceEscapeBtn');
+    const title = document.getElementById('forceEscapeTitle');
+    if (btn) btn.classList.add('armed');
+    if (title) title.textContent = '⚠️ 再次点击确认强制逃跑';
+    if (forceEscapeArmTimer) clearTimeout(forceEscapeArmTimer);
+    forceEscapeArmTimer = setTimeout(() => resetForceEscapeConfirm(), 4000);
+    return;
+  }
+  closeExitGameModal();
+  socket.send('forceEscape', {});
+}
+
+function hideExitVoteBar() {
+  exitVoteState = null;
+  if (exitVoteCountdownTimer) {
+    clearInterval(exitVoteCountdownTimer);
+    exitVoteCountdownTimer = null;
+  }
+  const bar = document.getElementById('exitVoteBar');
+  if (bar) {
+    bar.style.display = 'none';
+    bar.innerHTML = '';
+  }
+}
+
+function renderExitVoteBar() {
+  const bar = document.getElementById('exitVoteBar');
+  if (!bar || !exitVoteState) return;
+  const remainSec = Math.max(0, Math.ceil((exitVoteState.expiresAt - Date.now()) / 1000));
+  const modeLabel = exitVoteState.mode === 'surrender' ? '本队投降（负方 -10 / 胜方 +10）' : '协商无损散局（0 分变动）';
+  const needMyVote = Array.isArray(exitVoteState.requiredVoters) &&
+    exitVoteState.requiredVoters.includes(gameState.myIndex) &&
+    !(Array.isArray(exitVoteState.agreedList) && exitVoteState.agreedList.includes(gameState.myIndex));
+
+  const actionHtml = needMyVote
+    ? `<div class="exit-vote-actions">
+        <button type="button" class="btn-exit-agree" onclick="respondExitVote(true)">同意</button>
+        <button type="button" class="btn-exit-reject" onclick="respondExitVote(false)">拒绝</button>
+      </div>`
+    : `<span class="vip-hint-pill">已同意 ${Number(exitVoteState.agreedCount) || 0}/${Number(exitVoteState.totalRequired) || 1}</span>`;
+
+  bar.innerHTML = `
+    <span class="vip-hint-tag">🏳️ ${escapeHtml(modeLabel)}</span>
+    <span class="exit-vote-msg">${escapeHtml(exitVoteState.initiatorName || '')} 发起申请（剩余 ${remainSec}s）</span>
+    ${actionHtml}
+  `;
+  bar.style.display = 'flex';
+}
+
+function handleExitVoteStarted(msg) {
+  exitVoteState = {
+    mode: msg.mode,
+    initiatorName: msg.initiatorName,
+    requiredVoters: msg.requiredVoters || [],
+    agreedCount: msg.agreedCount || 0,
+    agreedList: msg.agreedList || [],
+    totalRequired: msg.totalRequired || 1,
+    expiresAt: msg.expiresAt || (Date.now() + 20000)
+  };
+  renderExitVoteBar();
+  if (exitVoteCountdownTimer) clearInterval(exitVoteCountdownTimer);
+  exitVoteCountdownTimer = setInterval(() => {
+    if (!exitVoteState) {
+      clearInterval(exitVoteCountdownTimer);
+      exitVoteCountdownTimer = null;
+      return;
+    }
+    renderExitVoteBar();
+  }, 1000);
+}
+
+function handleExitVoteUpdated(msg) {
+  if (!exitVoteState) return;
+  exitVoteState.agreedCount = msg.agreedCount || 0;
+  exitVoteState.agreedList = msg.agreedList || [];
+  renderExitVoteBar();
+}
+
+function handleExitVoteEnded(msg) {
+  hideExitVoteBar();
+  if (msg && msg.message) {
+    showNotification(msg.message, msg.passed ? 'success' : 'info', 2500);
+    addMessage('系统', msg.message);
+  }
+}
+
+function respondExitVote(agree) {
+  if (!socket) return;
+  socket.send('respondExitVote', { agree: !!agree });
 }
 
 function returnToLobby() {
