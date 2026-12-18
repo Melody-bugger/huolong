@@ -446,9 +446,11 @@ async function runTests(tempDb) {
   assert(fbOk.status === 200 && fbOk.json?.ok === true, '玩家反馈成功写入 SQLite feedbacks 表');
 
   const adminUsers = await request('GET', `/api/admin/users?q=${encodeURIComponent(u2Name)}`, { headers: u4.headers });
+  const adminU2Row = adminUsers.json?.users?.find(u => u.username === u2Name);
   assert(
-    adminUsers.status === 200 && adminUsers.json?.users?.some(u => u.username === u2Name),
-    '管理员后台可正常搜索用户列表用于开通 VIP'
+    adminUsers.status === 200 && adminU2Row &&
+    String(adminU2Row.email || '').includes('***'),
+    '普通管理员搜索用户列表返回 200 且他人邮箱已脱敏保护隐私'
   );
 
   // 验证三级角色（superadmin > admin > user）规则：
@@ -493,6 +495,8 @@ async function runTests(tempDb) {
   assert(rpCfg.status === 200 && rpCfg.json?.config?.timeoutSec > 0, '超级管理员 GET /api/gomoku/rapfi/config 正常');
   assert(pfCfg.status === 200 && pfCfg.json?.config?.depth > 0, '超级管理员 GET /api/xiangqi/pikafish/config 正常');
   assert(superFb.status === 200 && superFb.json?.feedbacks?.some(f => f.message === '自动化测试反馈入库'), '超级管理员 GET /api/admin/feedbacks 可读取玩家反馈');
+  const superU2Row = adminUsersMeta.json?.users?.find(u => u.username === u2Name);
+  assert(superU2Row && !String(superU2Row.email || '').includes('***'), '超级管理员 GET /api/admin/users 可查看完整邮箱');
 
   const superPromoteAdmin = await request('POST', '/api/admin/user', { headers: u4.headers, body: { username: u2Name, role: 'admin' } });
   const adminTouchSuper = await request('POST', '/api/admin/user', { headers: u2.headers, body: { username: u4Name, vip: true } });

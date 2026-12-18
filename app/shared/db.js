@@ -30,6 +30,8 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA busy_timeout = 5000;
+    PRAGMA temp_store = MEMORY;
+    PRAGMA cache_size = -16000;
 
     CREATE TABLE IF NOT EXISTS users (
       username TEXT PRIMARY KEY,
@@ -55,6 +57,7 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
       last_seen_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
+    CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(last_seen_at);
 
     CREATE TABLE IF NOT EXISTS match_records (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -67,6 +70,7 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
       ended_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_match_records_ended ON match_records(ended_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_match_records_game_ended ON match_records(game, ended_at DESC);
 
     CREATE TABLE IF NOT EXISTS match_players (
       match_id INTEGER NOT NULL,
@@ -194,6 +198,10 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
   }
 
   const stmtSelectAllUsers = db.prepare('SELECT * FROM users ORDER BY rowid ASC');
+  const stmtSearchUsersAll = db.prepare('SELECT * FROM users ORDER BY created_at DESC LIMIT ?');
+  const stmtSearchUsersLike = db.prepare(
+    "SELECT * FROM users WHERE LOWER(username) LIKE ? ESCAPE '\\' OR LOWER(email) LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT ?"
+  );
   const stmtSelectUser = db.prepare('SELECT * FROM users WHERE username = ?');
   const stmtSelectUserByEmail = db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1');
   const stmtUpsertUser = db.prepare(`
@@ -327,6 +335,16 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
     dbFile,
     getAllUsers() {
       return stmtSelectAllUsers.all().map(rowToUser);
+    },
+    searchUsers(keyword = '', limit = 100) {
+      const lim = Math.max(1, Math.min(200, Number(limit) || 100));
+      const q = String(keyword || '').trim().toLowerCase();
+      if (!q) {
+        return stmtSearchUsersAll.all(lim).map(rowToUser);
+      }
+      const escaped = q.replace(/[\\%_]/g, ch => `\\${ch}`);
+      const pat = `%${escaped}%`;
+      return stmtSearchUsersLike.all(pat, pat, lim).map(rowToUser);
     },
     getUserByName(username) {
       const uname = String(username || '').trim();

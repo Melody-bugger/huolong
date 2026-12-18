@@ -50,7 +50,7 @@
 
 ## 2. `sessions`（会话表）
 
-索引：`idx_sessions_username(username)`。默认有效期 7 天（`SESSION_TTL_MS` 可调），WS 心跳自动续期。
+索引：`idx_sessions_username(username)`、`idx_sessions_last_seen(last_seen_at)`。默认有效期 7 天（`SESSION_TTL_MS` 可调），WS 心跳自动续期；SQLite 连接启用 `temp_store = MEMORY` 与 `cache_size = -16000` 加速千人并发查询。
 
 | 字段 | 类型 / 默认 | 作用与取值 |
 | --- | --- | --- |
@@ -63,7 +63,7 @@
 
 ## 3. `match_records` & `match_players`（战绩表）
 
-索引：`idx_match_records_ended(ended_at DESC)`、`idx_match_players_user(username, match_id DESC)`。
+索引：`idx_match_records_ended(ended_at DESC)`、`idx_match_records_game_ended(game, ended_at DESC)`、`idx_match_players_user(username, match_id DESC)`。
 
 | 表 / 字段 | 类型 / 默认 | 作用与取值 |
 | --- | --- | --- |

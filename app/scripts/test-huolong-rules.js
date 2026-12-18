@@ -971,4 +971,272 @@ test('VIP 军师对家无分信号：上一次同门对家未出分，则不大�
   assert.deepStrictEqual(hint.cardIds, ['0heartJ']);
 });
 
+test('比赛级 AI：智能埋底优先清光无分短副牌造绝门', () => {
+  const hand = [
+    { id: 'd4', suit: 'diamond', value: '4', isJoker: false },
+    { id: 'd7', suit: 'diamond', value: '7', isJoker: false },
+    { id: 'c3', suit: 'club', value: '3', isJoker: false },
+    { id: 'c4', suit: 'club', value: '4', isJoker: false },
+    { id: 'c6', suit: 'club', value: '6', isJoker: false },
+    { id: 'c8', suit: 'club', value: '8', isJoker: false },
+    { id: 'c9', suit: 'club', value: '9', isJoker: false },
+    { id: 'cJ', suit: 'club', value: 'J', isJoker: false },
+    { id: 'sA', suit: 'spade', value: 'A', isJoker: false }
+  ];
+  const buried = bot.getAutoBuryCards({ hand }, { trumpSuit: 'spade', currentLevel: 'A' });
+  assert.strictEqual(buried.length, 6);
+  assert.ok(buried.includes('d4') && buried.includes('d7'), '优先扣光 2 张方块短门造绝门');
+  assert.ok(!buried.includes('sA'), '绝不误扣主 A');
+});
+
+test('比赛级 AI：首出禁送非绝顶小副牌对子双倍分', () => {
+  const hand = [
+    { id: '0club4', suit: 'club', value: '4', isJoker: false },
+    { id: '1club4', suit: 'club', value: '4', isJoker: false },
+    { id: '0heart6', suit: 'heart', value: '6', isJoker: false },
+    { id: '0spade7', suit: 'spade', value: '7', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 20,
+    bankerPosition: 'right',
+    handCounts: { top: 10, left: 10, bottom: 4, right: 10 },
+    roundPlays: []
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.strictEqual(hint.cardIds.length, 1, '首出不乱出非绝顶小副牌对子');
+});
+
+test('比赛级 AI：禁拿无保护 K 强压 Q 撞对手 A 送 10 分', () => {
+  const hand = [
+    { id: '0club6', suit: 'club', value: '6', isJoker: false },
+    { id: '0clubK', suit: 'club', value: 'K', isJoker: false },
+    { id: '0heart7', suit: 'heart', value: '7', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 30,
+    bankerPosition: 'right',
+    handCounts: { top: 12, left: 12, bottom: 3, right: 11 },
+    roundPlays: [
+      { position: 'right', cards: [{ id: '0clubQ', suit: 'club', value: 'Q', isJoker: false }] }
+    ]
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.deepStrictEqual(hint.cardIds, ['0club6']);
+});
+
+test('比赛级 AI：0 分墩缺门禁拿常主对子 2+2 超毙浪费稀缺高主', () => {
+  const hand = [
+    { id: '0diamond2', suit: 'diamond', value: '2', isJoker: false },
+    { id: '1diamond2', suit: 'diamond', value: '2', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false },
+    { id: '0club7', suit: 'club', value: '7', isJoker: false },
+    { id: '0spade6', suit: 'spade', value: '6', isJoker: false },
+    { id: '0spade8', suit: 'spade', value: '8', isJoker: false },
+    { id: '0spade9', suit: 'spade', value: '9', isJoker: false },
+    { id: '0spadeJ', suit: 'spade', value: 'J', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 8, left: 7, bottom: 8, right: 7 },
+    roundPlays: [
+      { position: 'top', cards: [{ id: '0heart9', suit: 'heart', value: '9', isJoker: false }, { id: '1heart9', suit: 'heart', value: '9', isJoker: false }] },
+      { position: 'left', cards: [{ id: '0spadeA', suit: 'spade', value: 'A', isJoker: false }, { id: '1spadeA', suit: 'spade', value: 'A', isJoker: false }] }
+    ]
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.ok(!hint.cardIds.includes('0diamond2') && !hint.cardIds.includes('1diamond2'), '0 分墩不浪费常主 2 对子超毙');
+});
+
+test('V1 策略：干净压牌用 J 压 9 绝不用 10 分牌压后位送分', () => {
+  const hand = [
+    { id: '0heart10', suit: 'heart', value: '10', isJoker: false },
+    { id: '0heartJ', suit: 'heart', value: 'J', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 10, left: 10, bottom: 3, right: 9 },
+    roundPlays: [
+      { position: 'right', cards: [{ id: '0heart9', suit: 'heart', value: '9', isJoker: false }] }
+    ]
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.deepStrictEqual(hint.cardIds, ['0heartJ'], '用 0 分 J 干净压制 9，不送 10 分');
+});
+
+test('V1 策略：垫牌保大牌 A/小王并优先清短门造断门', () => {
+  const hand = [
+    { id: '0SJ', suit: 'joker', value: 'SJ', isJoker: true, jokerType: 'small' },
+    { id: '0clubA', suit: 'club', value: 'A', isJoker: false },
+    { id: '0club3', suit: 'club', value: '3', isJoker: false },
+    { id: '1club3', suit: 'club', value: '3', isJoker: false },
+    { id: '0diamond4', suit: 'diamond', value: '4', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 30,
+    bankerPosition: 'right',
+    handCounts: { top: 8, left: 8, bottom: 5, right: 7 },
+    roundPlays: [
+      { position: 'right', cards: [{ id: '0heartA', suit: 'heart', value: 'A', isJoker: false }] }
+    ]
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.deepStrictEqual(hint.cardIds, ['0diamond4'], '优先垫短门单张无分小牌造断门，绝不垫 A/小王');
+});
+
+test('V2 策略：对手全断主时庄家停止领出主牌内耗', () => {
+  const hand = [
+    { id: '0spadeA', suit: 'spade', value: 'A', isJoker: false },
+    { id: '0spadeK', suit: 'spade', value: 'K', isJoker: false },
+    { id: '0heartA', suit: 'heart', value: 'A', isJoker: false },
+    { id: '0club6', suit: 'club', value: '6', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 40,
+    bankerPosition: 'bottom',
+    handCounts: { top: 10, left: 10, bottom: 4, right: 10 },
+    playedHistory: [
+      { position: 'top', leadSuit: '__main__', leadIsMain: true, cards: [{ id: '1spade9', suit: 'spade', value: '9', isJoker: false }] },
+      { position: 'right', leadSuit: '__main__', leadIsMain: true, cards: [{ id: '1club4', suit: 'club', value: '4', isJoker: false }] },
+      { position: 'bottom', leadSuit: '__main__', leadIsMain: true, cards: [{ id: '1spade7', suit: 'spade', value: '7', isJoker: false }] },
+      { position: 'left', leadSuit: '__main__', leadIsMain: true, cards: [{ id: '1diamond4', suit: 'diamond', value: '4', isJoker: false }] }
+    ],
+    roundPlays: []
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.ok(!rules.isMainCard(hand.find(c => c.id === hint.cardIds[0]), 'spade', '3'), '对手全断主后停止领主牌内耗');
+});
+
+test('V2 策略：递刀喂对家毙（对家已断某门副牌且仍有主牌时领出该门小牌）', () => {
+  const hand = [
+    { id: '0diamond4', suit: 'diamond', value: '4', isJoker: false },
+    { id: '0club7', suit: 'club', value: '7', isJoker: false },
+    { id: '0spadeJ', suit: 'spade', value: 'J', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 8, left: 8, bottom: 3, right: 8 },
+    playedHistory: [
+      { position: 'right', leadSuit: 'diamond', leadIsMain: false, cards: [{ id: '1diamondA', suit: 'diamond', value: 'A', isJoker: false }] },
+      { position: 'bottom', leadSuit: 'diamond', leadIsMain: false, cards: [{ id: '1diamond6', suit: 'diamond', value: '6', isJoker: false }] },
+      { position: 'left', leadSuit: 'diamond', leadIsMain: false, cards: [{ id: '1diamond8', suit: 'diamond', value: '8', isJoker: false }] },
+      { position: 'top', leadSuit: 'diamond', leadIsMain: false, cards: [{ id: '1spade6', suit: 'spade', value: '6', isJoker: false }] }
+    ],
+    roundPlays: []
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.deepStrictEqual(hint.cardIds, ['0diamond4'], '对家已知断方块且有主牌，领出方块 4 递刀喂毙');
+});
+
+test('V3 策略：残局末 2 墩锁定唯一绝顶大主留作最后一墩抠底/保底', () => {
+  const hand = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0heart4', suit: 'heart', value: '4', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 120,
+    bankerPosition: 'right',
+    handCounts: { top: 2, left: 2, bottom: 2, right: 2 },
+    roundPlays: []
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.deepStrictEqual(hint.cardIds, ['0heart4'], '残局仅剩 2 张时先出红桃 4，留绝顶大王拿末墩抠底');
+});
+
+test('全生命周期接管与 V3 默认接入校验（亮主、扣王、强主扣底、默认算法）', () => {
+  // 1. shouldBotDeclareJoker：已有亮主时仅大王>=2且有主牌支撑才反亮
+  assert.strictEqual(
+    bot.shouldBotDeclareJoker(
+      { hand: [{ id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' }] },
+      { currentLevel: '3', dealRound: 10, declarer: { playerIdx: 1 } }
+    ),
+    false
+  );
+  assert.strictEqual(
+    bot.shouldBotDeclareJoker(
+      {
+        hand: [
+          { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+          { id: '1BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+          { id: '0SJ', suit: 'joker', value: 'SJ', isJoker: true, jokerType: 'small' },
+          { id: '0club3', suit: 'club', value: '3', isJoker: false }
+        ]
+      },
+      { currentLevel: '3', dealRound: 15, declarer: { playerIdx: 1 } }
+    ),
+    true
+  );
+
+  // 2. getAutoJokerClaimCount：2 张大王且主牌>=10 才索 1 张，否则 0
+  assert.strictEqual(
+    bot.getAutoJokerClaimCount(
+      { hand: [{ id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' }] },
+      { trumpSuit: 'spade', currentLevel: '3' }
+    ),
+    0
+  );
+
+  // 3. getAutoBuryCards：主牌 >=15 且王/级牌 >=4 时允许埋掉短门散 5/10（不埋 K/A）
+  const strongHand = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0SJ', suit: 'joker', value: 'SJ', isJoker: true, jokerType: 'small' },
+    { id: '0spade3', suit: 'spade', value: '3', isJoker: false },
+    { id: '0heart3', suit: 'heart', value: '3', isJoker: false },
+    ...Array.from({ length: 12 }, (_, i) => ({ id: `s${i}`, suit: 'spade', value: '6', isJoker: false })),
+    { id: 'd5', suit: 'diamond', value: '5', isJoker: false },
+    { id: 'c4', suit: 'club', value: '4', isJoker: false },
+    { id: 'c6', suit: 'club', value: '6', isJoker: false },
+    { id: 'c7', suit: 'club', value: '7', isJoker: false },
+    { id: 'c8', suit: 'club', value: '8', isJoker: false },
+    { id: 'c9', suit: 'club', value: '9', isJoker: false }
+  ];
+  const buriedStrong = bot.getAutoBuryCards({ hand: strongHand }, { trumpSuit: 'spade', currentLevel: '3' });
+  assert.strictEqual(buriedStrong.length, 6);
+  assert.ok(buriedStrong.includes('d5'), '强主手牌允许埋短门散 5');
+
+  // 4. getHintCards 默认走 V3，与显式 algoVersion: "v3" 一致
+  const sampleHand = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0heart4', suit: 'heart', value: '4', isJoker: false }
+  ];
+  const sampleGs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 120,
+    bankerPosition: 'right',
+    handCounts: { top: 2, left: 2, bottom: 2, right: 2 },
+    roundPlays: []
+  };
+  const hDefault = bot.getHintCards({ hand: sampleHand, position: 'bottom' }, sampleGs, { isVip: true });
+  const hV3 = bot.getHintCards({ hand: sampleHand, position: 'bottom' }, sampleGs, { isVip: true, algoVersion: 'v3' });
+  assert.deepStrictEqual(hDefault.cardIds, hV3.cardIds);
+});
+
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

@@ -725,3 +725,72 @@
   - 新增 `requestExitVote` / `respondExitVote` / `forceEscape` 协议与防骚扰机制（每局最多发起 2 次、被拒/超时 60 秒冷却、20 秒非阻塞投票提示条、重连恢复未结束投票）；
   - 支持「本队投降（对家同意，-10/+10）」「协商无损散局（全桌真人同意，0 分）」「强制逃跑（二次点击防误触，-300/+100；纯人机均不扣分）」。
 - **验证结果**：`npm run lint` **0 报错**、`npm run test:rules` **60/60 通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **208/208 全部通过**、`npm audit --omit=dev` **0 漏洞**。
+
+
+---
+
+## [阶段 55] 第一轮迭代：攉龙并发竞态与定时器彻底加固
+- **`app/games/huolong/index.js`、`settlement.js`**：
+  - 新增统一 `clearAllGameTimers(gs, players)` 清理函数，集中清理 `dealTimer`、`declareTimer`、`playTurnTimer`、`activeVote.timer` 与玩家 `_trusteeInterval`，并在全部重置 `room.gameState = null` 路径统一调用；
+  - 为 `handlePlayCards`、`executeAutoPlay` 与 `endRound` 的异步 `setTimeout` 回调统一加入 `room.gameState === gs` 代际守卫，杜绝投降/散局/强退后重开新局被旧局延时回调污染。
+
+---
+
+## [阶段 56] 第二轮迭代：千人在线数据库性能与最小权限隐私加固
+- **`app/shared/db.js`、`app/shared/index.js`、`DATABASE.md`、`README.md`**：
+  - 为 SQLite 连接补充 `PRAGMA temp_store = MEMORY` 与 `cache_size = -16000`，新增 `idx_sessions_last_seen` 与 `idx_match_records_game_ended` 索引；
+  - 新增预编译 `searchUsers(keyword, limit)`（SQL 层 `LIKE` + 通配符转义与条数截断），替代全表读入内存过滤，彻底消除高用户量下的 OOM 隐患；
+  - `GET /api/admin/users` 对普通管理员（`admin`）仅返回脱敏邮箱（`maskEmail`），仅超级管理员（`superadmin`）可查看完整邮箱。
+- **测试扩展（`app/scripts/test-db-unit.js`、`verify-all.js`）**：新增 `searchUsers` 单测与普通管理员邮箱脱敏端到端回归断言。
+
+---
+
+## [阶段 57] 第三轮迭代：4 套主题真实对比度修复、VIP 军师战报升级与规则书同步
+- **4 套主题对比度与移动端布局修复（`app/public/huolong/game.html`、`js/game.js`）**：
+  - 修复 `.vip-hint-banner` 引用不存在 CSS 变量导致的浅色/护眼/淡黄 3 套主题白字撞白底缺陷，统一切换为 `style.css` 真实语义变量（`--panel-text`、`--panel-border`、`--panel-bg`、`--score-pos`、`--score-neg`），并在 `@media (max-width: 768px)` 下为 `.game-controls` 开启 `flex-wrap: wrap` 防止 5 按钮溢出；
+  - VIP 军师战报条新增「对家上次无分·省牌」「末家藏分 %」「对家藏分 %」信号胶囊。
+- **玩家端规则书全量对齐（`app/games/huolong/rules.md`）**：补齐 `2` 常主（共 63 张主）、单/对/三张、同牌力先出者胜、120 分换庄、抠底与大王×3 级升级、打通（±100）、局内投降/散局/强制逃跑及 VIP 军师与双指缩放说明。
+- **最终验收结果**：`npm run lint` **0 报错**、`npm run test:rules` **61/61 通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **209/209 全部通过（失败 0 项）**、`npm audit --omit=dev` **0 漏洞**。
+
+
+---
+
+## [阶段 58] 攉龙 AI 实战棋力脱胎换骨升级：机器人/托管接入军师引擎 + 6 项比赛级战术修复
+- **根本原因修复（`app/games/huolong/index.js`、`bot.js`）**：
+  - 将 `executeAutoPlay`（全站攉龙机器人与断线/手动托管）从只会出最小单张的旧 `getAutoPlayCards` 切换为 `hint-ai` 军师引擎（抽出公共零泄露 `buildPublicHintGs`，8ms/10 局轻量推演预算）；
+  - 升级庄家机器人埋底 `getAutoBuryCards`：优先整门清光无分短副牌造绝门，保留完整对子/三张与 `A`。
+- **6 项比赛级战术修复（`app/games/huolong/hint-ai.js`）**：
+  - 首出禁送非绝顶小副牌对子双倍分；残门（场外剩余 ≤ 10 张）慎领 10 分副牌防毙；
+  - 跟牌禁拿无保护 `K`/`10` 硬撞对手 `A`；0 分墩缺门禁浪费常主 `2` 对子等高主超毙；
+  - 修正非尾家误标「尾家稳健顺分」文案；升级 PIMC `fastLeadPlay` / `fastFollowPlay` 前瞻质量并支持可配置推演预算。
+- **对抗实测与单测扩展（`app/scripts/test-huolong-rules.js`、`README.md`、`CHANGELOG.md`）**：
+  - 新增 4 项比赛级 AI 专项单测（智能埋底造断门、禁送小对子、禁拿 `K` 撞 `A`、禁拿 `2+2` 0 分超毙）；4 局完整 39 张真实对抗实测中，新版比赛级 AI 场均抓分 **210 分** vs 旧版基础 AI **90 分**（4 局全胜）。
+- **验证结果**：`npm run lint` **0 报错**、`npm run test:rules` **65/65 通过**（攉龙 36 + 棋类 14 + SQLite 8 + 安全 7）、`npm run test:mobile` **32/32 通过**、`npm run verify` **209/209 全部通过（失败 0 项）**、`npm audit --omit=dev` **0 漏洞**。
+
+---
+
+## [阶段 59] 攉龙 AI V1 进阶：干净压牌、保大牌清短门与禁无意义压队友
+- **`app/games/huolong/hint-ai.js`、`app/scripts/test-huolong-rules.js`**：
+  - 支持 `options.algoVersion`（`stage58 | v1 | v2 | v3`，默认 `v3`）；
+  - 新增干净压牌候选 `beat_clean_min` 与非绝顶带分压制惩罚（如优先用 `J` 压 `9` 而非用 `10` 送分）；
+  - 修复垫牌/补牌中为保低点数小对子而误丢 `A`/小王的缺陷，确立「非主 -> 0 分 -> `<Q` 闲牌 -> 短门单张造断门 -> 不拆对子」顺序；
+  - 禁止尾家或对家已稳赢时无意义覆盖队友，中盘 0 分主牌墩保护 `2`/级牌/王牌。
+
+---
+
+## [阶段 60] 攉龙 AI V2 进阶：2v2 角色感知清主、递刀喂对家毙与保绝顶 K
+- **`app/games/huolong/hint-ai.js`、`app/games/huolong/bot.js`、`app/games/huolong/index.js`**：
+  - 新增 `countOppsWithTrump`：对手全断主时立即停止领出主牌内耗；庄家强主主动清主，闲家避免替庄家清主；
+  - 新增「递刀喂对家毙」：对家已知断某副牌且仍有主牌时，主动领出该门 0 分小牌喂对家毙牌；
+  - 顺分时若场外 `A` 已出尽，优先保留绝顶 `K` 而先顺 `10`；
+  - 全生命周期接管升级：新增 `shouldBotDeclareJoker`（绝不反亮对家）、`getAutoJokerClaimCount`（同步覆盖 `isBot` 与 `autoPlay` 托管玩家），`getAutoBuryCards` 在强主（`>=15` 主且 `>=4` 顶主）时允许埋短门散 `5`/`10`。
+
+---
+
+## [阶段 61] 攉龙 AI V3 进阶：残局末墩绝顶大主锁底、复式发牌基准测试与全量回归
+- **`app/games/huolong/hint-ai.js`、`app/scripts/benchmark-huolong-ai.js`、`package.json`、`AGENTS.md`**：
+  - V3（全站默认）新增：残局最后 2 墩唯一绝顶大主锁底（先出副牌留大主拿末墩抠底/保底）、垫牌止损严禁误丢唯一绝顶大主、绝顶主牌对子/三张高效率清主、闲家中前盘保留大小王、零毙牌风险绝顶副牌兑现、中前盘非 `A` 领赢时收紧 10 分牌顺分阈值（`> 22%`），以及残局 PIMC 推演世界数翻倍（最高 24 世界）与全版本统一确定性 `cleanBeat` 模拟底座；
+  - 新增 `npm run test:ai-bench`（16 副牌 × 2 局交换庄闲复式对比基准）：`v1 vs stage58` **+4.13**（2胜/13平/1负）、`v2 vs v1` **+4.25**（5胜/10平/1负）、`v3 vs v2` **+0.63**（2胜/13平/1负）、`v3 vs stage58` **+4.25**（5胜/9平/2负）、`v3 vs basic` **+43.63**（14胜/1平/1负），全量通过；
+  - 写入 `AGENTS.md` 第 5 节命令与第 6 节长期记忆（以后每次 AI 策略优化必须跑复式对比测试并逐一核查服务端全部机器人/托管/提示入口）；
+  - `app/scripts/test-huolong-rules.js` 新增 6 项 V1–V3 与全生命周期接管单测（攉龙单测增至 42 项）。
+- **验证结果**：`npm run lint` **0 报错**、`npm run test:rules` **71/71 通过**（攉龙 42 + 棋类 14 + SQLite 8 + 安全 7）、`npm run test:ai-bench` **5 组复式对比全胜**、`npm run test:mobile` **32/32 通过**、`npm run verify` **209/209 全部通过（失败 0 项）**、`npm audit --omit=dev` **0 漏洞**。

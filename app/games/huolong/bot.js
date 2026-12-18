@@ -10,25 +10,88 @@ const { computeVipHint } = require('./hint-ai');
 
 function getAutoBuryCards(player, gs) {
   const { trumpSuit, currentLevel } = gs;
-  const hand = [...(player.hand || [])];
-  // 优先扣非主牌中点数小的非分牌
-  hand.sort((a, b) => {
-    const aMain = isMainCard(a, trumpSuit, currentLevel);
-    const bMain = isMainCard(b, trumpSuit, currentLevel);
-    if (aMain !== bMain) return aMain ? 1 : -1;
-    // 有分的排后面（尽量不扣分牌）
-    const aScore = getCardScore(a.value), bScore = getCardScore(b.value);
-    if (aScore !== bScore) return aScore - bScore;
-    return getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel);
-  });
   const seen = new Set();
   const unique = [];
-  for (const card of hand) {
+  for (const card of (player.hand || [])) {
     if (!card || !card.id || seen.has(card.id)) continue;
     seen.add(card.id);
     unique.push(card);
   }
-  return unique.slice(0, 6).map(c => c.id);
+  if (unique.length <= 6) return unique.map(c => c.id);
+
+  // 统计各副牌花色分布与同张数（用于整门清光造断门 + 不拆对子/三张）
+  const offSuitGroups = { spade: [], heart: [], diamond: [], club: [] };
+  const identicalCounts = new Map();
+  for (const c of unique) {
+    const key = `${c.suit}|${c.value}`;
+    identicalCounts.set(key, (identicalCounts.get(key) || 0) + 1);
+    if (!isMainCard(c, trumpSuit, currentLevel) && offSuitGroups[c.suit]) {
+      offSuitGroups[c.suit].push(c);
+    }
+  }
+
+  const pickedIds = [];
+  const pickedSet = new Set();
+
+  // 1. 优先整门清光无分短副牌（造绝门以便第1墩即主牌毙牌）
+  const shortCleanSuits = Object.entries(offSuitGroups)
+    .filter(([, list]) => list.length > 0 && list.length <= 6 && list.every(c => getCardScore(c.value) === 0 && c.value !== 'A'))
+    .sort((a, b) => a[1].length - b[1].length);
+  for (const [, list] of shortCleanSuits) {
+    if (pickedIds.length + list.length <= 6) {
+      for (const c of list) {
+        if (!pickedSet.has(c.id)) {
+          pickedSet.add(c.id);
+          pickedIds.push(c.id);
+        }
+      }
+    }
+  }
+
+  // 2. 强主兜底策略：主牌极厚（>=15 张且 >=4 张王/级牌）时，允许顺手埋掉短门散 5/10（绝不埋 K/A）
+  if (pickedIds.length < 6) {
+    const trumpCount = unique.filter(c => isMainCard(c, trumpSuit, currentLevel)).length;
+    const topTrumpCount = unique.filter(c => c.jokerType || c.value === currentLevel).length;
+    if (trumpCount >= 15 && topTrumpCount >= 4) {
+      const loosePointSuits = Object.entries(offSuitGroups)
+        .filter(([, list]) => list.length > 0 && list.length <= 2 && list.every(c => c.value === '5' || c.value === '10' || getCardScore(c.value) === 0))
+        .sort((a, b) => a[1].length - b[1].length);
+      for (const [, list] of loosePointSuits) {
+        const avail = list.filter(c => !pickedSet.has(c.id));
+        if (avail.length > 0 && pickedIds.length + avail.length <= 6) {
+          for (const c of avail) {
+            pickedSet.add(c.id);
+            pickedIds.push(c.id);
+          }
+        }
+      }
+    }
+  }
+
+  // 3. 剩余槽位：非主非分优先 -> 孤张优先(不拆对/三) -> 保留 A -> 按牌力从小到大
+  if (pickedIds.length < 6) {
+    const rest = unique.filter(c => !pickedSet.has(c.id));
+    rest.sort((a, b) => {
+      const aMain = isMainCard(a, trumpSuit, currentLevel);
+      const bMain = isMainCard(b, trumpSuit, currentLevel);
+      if (aMain !== bMain) return aMain ? 1 : -1;
+      const aScore = getCardScore(a.value), bScore = getCardScore(b.value);
+      if (aScore !== bScore) return aScore - bScore;
+      const aCnt = identicalCounts.get(`${a.suit}|${a.value}`) || 1;
+      const bCnt = identicalCounts.get(`${b.suit}|${b.value}`) || 1;
+      if (aCnt !== bCnt) return aCnt - bCnt;
+      const aAce = a.value === 'A' ? 1 : 0;
+      const bAce = b.value === 'A' ? 1 : 0;
+      if (aAce !== bAce) return aAce - bAce;
+      return getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel);
+    });
+    for (const c of rest) {
+      if (pickedIds.length >= 6) break;
+      pickedIds.push(c.id);
+    }
+  }
+
+  return pickedIds.slice(0, 6);
 }
 
 function getAutoPlayCards(player, gs) {
@@ -108,7 +171,7 @@ function getHintCards(player, gs, options = {}) {
       roundPlays
     });
   } else {
-    const vipRes = computeVipHint(player, gs);
+    const vipRes = computeVipHint(player, gs, options);
     rawIds = vipRes.cardIds;
     analysis = vipRes.analysis || null;
   }
@@ -127,8 +190,51 @@ function getHintCards(player, gs, options = {}) {
   return { cardIds, strategy, analysis };
 }
 
+/**
+ * 机器人/托管亮主决策（首局抢亮阶段）
+ */
+function shouldBotDeclareJoker(player, gs) {
+  const hand = (player && Array.isArray(player.hand)) ? player.hand : [];
+  if (hand.length === 0 || !gs) return false;
+  const bigJokerCount = hand.filter(c => c.jokerType === 'big').length;
+  if (bigJokerCount < 1) return false;
+
+  const hasDeclarer = gs.declarer && typeof gs.declarer.playerIdx === 'number';
+  const levelCount = hand.filter(c => c.value === gs.currentLevel).length;
+  const smallJokerCount = hand.filter(c => c.jokerType === 'small').length;
+  const suitCounts = { spade: 0, heart: 0, diamond: 0, club: 0 };
+  for (const c of hand) {
+    if (!c.jokerType && suitCounts[c.suit] !== undefined) suitCounts[c.suit]++;
+  }
+  const maxSuitCount = Math.max(0, ...Object.values(suitCounts));
+
+  if (hasDeclarer) {
+    // 已有他人亮主时，需 >= 2 张大王且具备一定主牌/级牌支撑才反亮
+    return bigJokerCount >= 2 && (smallJokerCount + levelCount >= 2 || maxSuitCount >= 5);
+  }
+
+  if (bigJokerCount >= 2) return true;
+  const dealRound = Number(gs.dealRound || 0);
+  if (dealRound >= 20) return true;
+  return levelCount >= 2 || maxSuitCount >= 5;
+}
+
+/**
+ * 机器人/托管扣王索牌数量决策
+ */
+function getAutoJokerClaimCount(player, gs) {
+  const hand = (player && Array.isArray(player.hand)) ? player.hand : [];
+  if (hand.length === 0 || !gs) return 0;
+  const bigJokerCount = hand.filter(c => c.jokerType === 'big').length;
+  if (bigJokerCount < 2) return 0;
+  const trumpCount = hand.filter(c => isMainCard(c, gs.trumpSuit, gs.currentLevel)).length;
+  return trumpCount >= 10 ? 1 : 0;
+}
+
 module.exports = {
   getAutoBuryCards,
   getAutoPlayCards,
-  getHintCards
+  getHintCards,
+  shouldBotDeclareJoker,
+  getAutoJokerClaimCount
 };

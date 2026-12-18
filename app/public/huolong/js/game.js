@@ -1496,12 +1496,19 @@ function showVipHintBanner(analysis) {
   const masterTag = analysis.isMasterCard ? '<span class="vip-hint-pill is-low">绝顶必赢</span>' : '';
   const worldsTag = worlds > 0 ? `<span class="vip-hint-pill">推演 ${worlds} 局</span>` : '';
   const scoreTag = trickScore > 0 ? `<span class="vip-hint-pill">本墩 ${trickScore} 分</span>` : '';
+  const partnerSignalTag = analysis.partnerNoScoreSignal
+    ? '<span class="vip-hint-pill">对家上次无分·省牌</span>'
+    : (Number(analysis.lastOppHasScoreProb) >= 35
+      ? `<span class="vip-hint-pill is-mid">末家藏分 ${Number(analysis.lastOppHasScoreProb)}%</span>`
+      : (Number(analysis.partnerHasScoreProb) >= 35
+        ? `<span class="vip-hint-pill is-low">对家藏分 ${Number(analysis.partnerHasScoreProb)}%</span>`
+        : ''));
   const sitText = analysis.situationText ? `<div class="vip-hint-sit">局势：${escapeHtml(analysis.situationText)}</div>` : '';
 
   el.innerHTML = `
     <span class="vip-hint-tag">🧠 ${escapeHtml(analysis.actionLabel || 'VIP 军师')}</span>
     <span class="vip-hint-pill ${probCls}">被压概率 ${beatProb}%</span>
-    ${masterTag}${scoreTag}${worldsTag}
+    ${masterTag}${scoreTag}${partnerSignalTag}${worldsTag}
     <span class="vip-hint-reason">${escapeHtml(analysis.reason || '')}</span>
     <button type="button" class="vip-hint-close" aria-label="关闭建议" onclick="hideVipHintBanner()">×</button>
     ${sitText}
