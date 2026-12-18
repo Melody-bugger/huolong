@@ -700,3 +700,13 @@
 - **前端 VIP 军师战报条（`app/public/huolong/game.html`、`js/game.js`）**：新增 `#vipHintBanner` 展示动作标签、策略理由、被压概率彩色胶囊、本墩分值、推演局数与坐庄局势，适配 4 套主题与 375px 手机端且自动清理过期建议。
 - **单测、联机回归与文档（`app/scripts/test-huolong-rules.js`、`verify-all.js`、`README.md`、`CHANGELOG.md`）**：新增 7 项 VIP 超人类军师专项单测与多局对称对抗基准验证，并在 `verify-all.js` 校验 `playHint` 战报字段与普通用户 `analysis === null` 隔离。
 - **验证结果**：`npm run lint` **0 报错**、`npm run test:rules` **57/57 通过**（攉龙 29 + 棋类 14 + SQLite 7 + 安全 7）、`npm run test:mobile` **32/32 通过**、`npm run verify` **204/204 全部通过（失败 0 项）**、`npm audit --omit=dev` **0 漏洞**。
+
+
+---
+
+## [阶段 54] 修复新机引擎更新脚本解压、GitHub 限流降级与 KataGo 权重校验
+- **问题修复（`app/scripts/smart-engine-update.js`）**：
+  - **Windows 解压工具自动发现与参数修复**：新增 `discoverArchiversFromWindowsRegistry()` 从注册表自动发现非默认目录安装的 Bandizip / 7-Zip，支持 `BANDIZIP_PATH` / `SEVENZIP_PATH` 环境变量覆盖，并修正 `bz.exe` 解压参数为 `x -y -aoa -o:<destDir> <archive>`，彻底解决 `.7z` 解压失败问题。
+  - **GitHub Release 免 API 网页解析降级**：新增 `fetchGithubLatestRelease()` 与 `httpGetRedirectLocation()`，支持可选 `GITHUB_TOKEN` / `GH_TOKEN` 请求头；当 `api.github.com` 触发 HTTP 403 限流时自动降级为 `releases/latest` 重定向 + `expanded_assets` HTML 解析，保障三大引擎稳定获取下载源。
+  - **KataGo 轻量模型筛选与防误删**：修正 `ensureKatagoModels()` 严格按 `b10c384nbt` / `b10c384` / `b10c512` 优先级匹配轻量模型（避免误选 `b11c768` 大模型）；新增 `verifyGzipFile()` 流式校验 `.bin.gz` 完整性；`smokeTestKatago()` 默认超时提升至 `120s` 且首次 OpenCL 编译超时不再误删已通过完整性校验的模型文件。
+- **本机验证**：运行 `node app/scripts/smart-engine-update.js --no-tune` 完成 KataGo 轻量模型（`kata1-tf2-b10c384-s2941M-d5872M.bin.gz`）、Pikafish（`Pikafish-2026-09-06`）与 Rapfi（`250615`）下载、Bandizip `.7z` 解压与项目启停健康检查，三引擎全绿就绪。

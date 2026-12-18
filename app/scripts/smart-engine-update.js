@@ -28,7 +28,8 @@ const net = require('net');
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
-const { spawn, execSync } = require('child_process');
+const zlib = require('zlib');
+const { spawn, execSync, execFileSync } = require('child_process');
 
 // 目录路径
 const ROOT_DIR = path.join(__dirname, '..', '..');
@@ -254,19 +255,20 @@ function inspectEngineReadiness() {
 
 // ========== 三引擎真实进程冒烟测试 ==========
 
-function smokeTestKatago(modelFileName = null) {
+function smokeTestKatago(modelFileName = null, timeoutMs = 120000) {
   return new Promise((resolve) => {
     const katagoExe = findEngineExe(KATAGO_DIR, ['katago.exe', 'KataGo.exe']);
     const cfgPath = path.join(KATAGO_DIR, 'default_gtp.cfg');
     const models = listKatagoModels();
     const chosenModel = modelFileName || models[0] || null;
     if (!katagoExe || !chosenModel || !fs.existsSync(cfgPath)) {
-      resolve({ ok: false, reason: 'missing_files' });
+      resolve({ ok: false, reason: 'missing_files', stderr: '' });
       return;
     }
 
     const modelPath = path.join(KATAGO_DIR, chosenModel);
     let out = '';
+    let errOut = '';
     let settled = false;
     const proc = spawn(katagoExe, ['gtp', '-model', modelPath, '-config', cfgPath], {
       cwd: KATAGO_DIR,
@@ -279,16 +281,20 @@ function smokeTestKatago(modelFileName = null) {
       settled = true;
       clearTimeout(timer);
       try { proc.kill(); } catch (_) {}
-      resolve(res);
+      resolve({ ...res, stderr: errOut.slice(-500) });
     };
 
-    const timer = setTimeout(() => finish({ ok: false, reason: 'timeout' }), 35000);
+    const timer = setTimeout(() => finish({ ok: false, reason: 'timeout' }), timeoutMs);
 
     proc.stdout.on('data', (chunk) => {
       out += chunk.toString();
       if (/=\s*KataGo/i.test(out)) {
         finish({ ok: true, model: chosenModel });
       }
+    });
+    proc.stderr.on('data', (chunk) => {
+      errOut += chunk.toString();
+      if (errOut.length > 4000) errOut = errOut.slice(-2000);
     });
     proc.on('error', (err) => finish({ ok: false, reason: err.message }));
     proc.on('exit', (code) => {
@@ -411,23 +417,27 @@ function smokeTestRapfi() {
 
 // ========== 网络请求与多源下载 ==========
 
-function httpGet(url, redirectCount = 0) {
+function httpGet(url, redirectCount = 0, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
     if (redirectCount > 5) {
       reject(new Error('HTTP 重定向次数过多'));
       return;
     }
+    const headers = {
+      'User-Agent': 'huolong-engine-updater/2.0',
+      Accept: 'application/json',
+      ...extraHeaders
+    };
+    const ghToken = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+    if (url.includes('api.github.com') && ghToken && !headers.Authorization) {
+      headers.Authorization = `Bearer ${ghToken.trim()}`;
+    }
     const lib = url.startsWith('https') ? https : http;
-    const req = lib.get(url, {
-      headers: {
-        'User-Agent': 'huolong-engine-updater/2.0',
-        Accept: 'application/json'
-      }
-    }, (res) => {
+    const req = lib.get(url, { headers }, (res) => {
       if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location) {
         const nextUrl = new URL(res.headers.location, url).toString();
         res.resume();
-        httpGet(nextUrl, redirectCount + 1).then(resolve).catch(reject);
+        httpGet(nextUrl, redirectCount + 1, extraHeaders).then(resolve).catch(reject);
         return;
       }
       let data = '';
@@ -446,6 +456,90 @@ function httpGet(url, redirectCount = 0) {
       reject(new Error('请求超时'));
     });
   });
+}
+
+function httpGetRedirectLocation(url) {
+  return new Promise((resolve, reject) => {
+    const lib = url.startsWith('https') ? https : http;
+    const req = lib.get(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        Accept: 'text/html'
+      }
+    }, (res) => {
+      res.resume();
+      resolve({
+        statusCode: res.statusCode,
+        location: res.headers.location ? new URL(res.headers.location, url).toString() : ''
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(20000, () => {
+      req.destroy();
+      reject(new Error('请求重定向超时'));
+    });
+  });
+}
+
+async function fetchGithubLatestRelease(owner, repo, opts = {}) {
+  const latestApi = `https://api.github.com/repos/${owner}/${repo}/releases/latest`;
+  let apiErr = null;
+  try {
+    const raw = await httpGet(latestApi);
+    return JSON.parse(raw);
+  } catch (err) {
+    apiErr = err;
+    if (opts.allowPrereleaseFallback && String(err.message || '').includes('HTTP 404')) {
+      try {
+        const listRaw = await httpGet(`https://api.github.com/repos/${owner}/${repo}/releases?per_page=3`);
+        const list = JSON.parse(listRaw);
+        if (Array.isArray(list) && list.length > 0) return list[0];
+      } catch (listErr) {
+        apiErr = listErr;
+      }
+    }
+  }
+
+  logWarning(`GitHub API 获取 ${owner}/${repo} 失败 (${apiErr.message})，切换免 API 网页解析降级...`);
+
+  let tag = '';
+  try {
+    const redir = await httpGetRedirectLocation(`https://github.com/${owner}/${repo}/releases/latest`);
+    const m = (redir.location || '').match(/\/releases\/tag\/([^/?#]+)/);
+    if (m) tag = decodeURIComponent(m[1]);
+  } catch (_) {}
+
+  if (!tag) {
+    const releasesHtml = await httpGet(`https://github.com/${owner}/${repo}/releases`, 0, { Accept: 'text/html' });
+    const m = releasesHtml.match(/\/releases\/tag\/([^"/?#]+)/);
+    if (m) tag = decodeURIComponent(m[1]);
+  }
+
+  if (!tag) {
+    throw new Error(`无法解析 ${owner}/${repo} 最新版本标签 (API 错误: ${apiErr.message})`);
+  }
+
+  const expandedUrl = `https://github.com/${owner}/${repo}/releases/expanded_assets/${encodeURIComponent(tag)}`;
+  const assetsHtml = await httpGet(expandedUrl, 0, { Accept: 'text/html' });
+  const seen = new Set();
+  const assets = [];
+  const re = /href="([^"]*\/releases\/download\/[^"]+)"/g;
+  let match;
+  while ((match = re.exec(assetsHtml)) !== null) {
+    const href = match[1];
+    if (seen.has(href)) continue;
+    seen.add(href);
+    const cleanPath = href.split('?')[0];
+    assets.push({
+      name: decodeURIComponent(path.basename(cleanPath)),
+      browser_download_url: href.startsWith('http') ? href : `https://github.com${href}`
+    });
+  }
+
+  if (assets.length === 0) {
+    throw new Error(`网页解析未找到 ${owner}/${repo} (${tag}) 的资产列表 (API 错误: ${apiErr.message})`);
+  }
+  return { tag_name: tag, assets };
 }
 
 function buildDownloadCandidates(url) {
@@ -615,6 +709,53 @@ async function downloadFile(url, destPath, label = '下载') {
 
 // ========== 通用归档解压（支持 .zip 与 .7z） ==========
 
+function discoverArchiversFromWindowsRegistry() {
+  const result = { bandizip: [], sevenZip: [] };
+  if (process.platform !== 'win32') return result;
+
+  try {
+    const psPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+    if (!fs.existsSync(psPath)) return result;
+    const psScript = [
+      "$ErrorActionPreference='SilentlyContinue'",
+      "$paths=@('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*')",
+      "Get-ItemProperty $paths | Where-Object { $_.DisplayName -match 'Bandizip|7-Zip' } | ForEach-Object { \"$($_.DisplayName)|$($_.InstallLocation)|$($_.DisplayIcon)\" }",
+      "foreach($k in @('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Bandizip.exe','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Bandizip.exe')){ $v=(Get-ItemProperty $k).'(default)'; if($v){ \"Bandizip||$v\" } }",
+      "foreach($k in @('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\7zFM.exe','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\7zFM.exe')){ $v=(Get-ItemProperty $k).'(default)'; if($v){ \"7-Zip||$v\" } }"
+    ].join('; ');
+    const out = execFileSync(psPath, ['-NoProfile', '-Command', psScript], {
+      encoding: 'utf8',
+      timeout: 8000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+
+    const addDir = (list, dirPath, exeName) => {
+      if (!dirPath) return;
+      const cleaned = dirPath.trim().replace(/^"|"$/g, '').split(',')[0].trim();
+      if (!cleaned) return;
+      const baseDir = cleaned.toLowerCase().endsWith('.exe') ? path.dirname(cleaned) : cleaned;
+      const exePath = path.join(baseDir, exeName);
+      if (fs.existsSync(exePath)) list.push(exePath);
+    };
+
+    for (const line of String(out || '').split(/\r?\n/)) {
+      const parts = line.split('|');
+      if (parts.length < 3) continue;
+      const [name, loc, icon] = parts;
+      if (/bandizip/i.test(name)) {
+        addDir(result.bandizip, loc, 'bz.exe');
+        addDir(result.bandizip, icon, 'bz.exe');
+      } else if (/7-zip/i.test(name)) {
+        addDir(result.sevenZip, loc, '7z.exe');
+        addDir(result.sevenZip, icon, '7z.exe');
+      }
+    }
+  } catch (_) {}
+
+  return result;
+}
+
 function extractArchive(archivePath, destDir) {
   logInfo(`正在解压: ${path.basename(archivePath)}`);
   ensureDir(destDir);
@@ -622,60 +763,78 @@ function extractArchive(archivePath, destDir) {
   const isZip = low.endsWith('.zip');
 
   if (process.platform === 'win32') {
+    const errors = [];
+    const discovered = discoverArchiversFromWindowsRegistry();
+
     try {
-      execSync(`tar -xf "${archivePath}" -C "${destDir}"`, { stdio: 'pipe', windowsHide: true });
+      execFileSync('tar', ['-xf', archivePath, '-C', destDir], { stdio: 'pipe', windowsHide: true });
       logInfo('使用系统内置 tar 解压成功');
       return;
-    } catch (_) {}
+    } catch (err) {
+      errors.push(`tar: ${(err.stderr ? err.stderr.toString().trim() : err.message).slice(0, 100)}`);
+    }
 
-    const sevenZipCandidates = [
+    const sevenZipCandidates = Array.from(new Set([
+      process.env.SEVENZIP_PATH || '',
       '7z',
       'C:\\Program Files\\7-Zip\\7z.exe',
-      'C:\\Program Files (x86)\\7-Zip\\7z.exe'
-    ];
+      'C:\\Program Files (x86)\\7-Zip\\7z.exe',
+      ...discovered.sevenZip
+    ].filter(Boolean)));
     for (const cmd of sevenZipCandidates) {
       if (cmd !== '7z' && !fs.existsSync(cmd)) continue;
       try {
-        execSync(`"${cmd}" x "${archivePath}" -o"${destDir}" -y`, { stdio: 'pipe', windowsHide: true });
-        logInfo('使用 7-Zip 解压成功');
+        execFileSync(cmd, ['x', archivePath, `-o${destDir}`, '-y'], { stdio: 'pipe', windowsHide: true });
+        logInfo(`使用 7-Zip 解压成功: ${cmd}`);
         return;
-      } catch (_) {}
+      } catch (err) {
+        errors.push(`7z(${cmd}): ${(err.stderr ? err.stderr.toString().trim() : err.message).slice(0, 100)}`);
+      }
     }
 
-    const bandiPaths = [
+    const bandiCandidates = Array.from(new Set([
+      process.env.BANDIZIP_PATH || '',
+      'bz',
       'C:\\Program Files\\Bandizip\\bz.exe',
       'C:\\Program Files (x86)\\Bandizip\\bz.exe',
       path.join(process.env.LOCALAPPDATA || '', 'Bandizip', 'bz.exe'),
-      path.join(process.env.PROGRAMFILES || '', 'Bandizip', 'bz.exe')
-    ];
-    for (const bzPath of bandiPaths) {
-      if (fs.existsSync(bzPath)) {
-        try {
-          execSync(`"${bzPath}" x -y "${archivePath}" "${destDir}"`, { stdio: 'pipe', windowsHide: true });
-          logInfo('使用 BandiZip 解压成功');
-          return;
-        } catch (_) {}
+      path.join(process.env.PROGRAMFILES || '', 'Bandizip', 'bz.exe'),
+      ...discovered.bandizip
+    ].filter(Boolean)));
+    for (const bzPath of bandiCandidates) {
+      if (bzPath !== 'bz' && !fs.existsSync(bzPath)) continue;
+      try {
+        execFileSync(bzPath, ['x', '-y', '-aoa', `-o:${destDir}`, archivePath], { stdio: 'pipe', windowsHide: true });
+        logInfo(`使用 Bandizip 解压成功: ${bzPath}`);
+        return;
+      } catch (err) {
+        errors.push(`Bandizip(${bzPath}): ${(err.stderr ? err.stderr.toString().trim() : err.message).slice(0, 100)}`);
       }
     }
 
     if (isZip) {
       try {
-        execSync(
-          `powershell -NoProfile -Command "Expand-Archive -LiteralPath '${archivePath}' -DestinationPath '${destDir}' -Force"`,
-          { stdio: 'pipe', windowsHide: true }
-        );
+        const psPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+        const safeSrc = archivePath.replace(/'/g, "''");
+        const safeDst = destDir.replace(/'/g, "''");
+        execFileSync(psPath, ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${safeSrc}' -DestinationPath '${safeDst}' -Force`], {
+          stdio: 'pipe',
+          windowsHide: true
+        });
         logInfo('使用 PowerShell Expand-Archive 解压成功');
         return;
-      } catch (_) {}
+      } catch (err) {
+        errors.push(`Expand-Archive: ${(err.stderr ? err.stderr.toString().trim() : err.message).slice(0, 100)}`);
+      }
     }
 
-    throw new Error('解压失败：请确保使用 Windows 10/11 内置 tar，或安装 7-Zip / Bandizip');
+    throw new Error(`解压失败（可设置环境变量 BANDIZIP_PATH 或 SEVENZIP_PATH 指定路径）: ${errors.join(' | ')}`);
   }
 
   if (isZip) {
-    execSync(`unzip -o "${archivePath}" -d "${destDir}"`, { stdio: 'pipe' });
+    execFileSync('unzip', ['-o', archivePath, '-d', destDir], { stdio: 'pipe' });
   } else {
-    execSync(`7z x "${archivePath}" -o"${destDir}" -y`, { stdio: 'pipe' });
+    execFileSync('7z', ['x', archivePath, `-o${destDir}`, '-y'], { stdio: 'pipe' });
   }
 }
 
@@ -868,8 +1027,7 @@ async function checkKatagoUpdate(gpuInfo, opts = {}) {
   logInfo('========================================');
 
   try {
-    const data = await httpGet('https://api.github.com/repos/lightvector/KataGo/releases/latest');
-    const release = JSON.parse(data);
+    const release = await fetchGithubLatestRelease('lightvector', 'KataGo');
     const latestVersion = release.tag_name || '';
     const latestNorm = normalizeSemver(latestVersion);
     logInfo(`官方最新版本: ${latestVersion}`);
@@ -993,6 +1151,54 @@ async function checkKatagoUpdate(gpuInfo, opts = {}) {
   }
 }
 
+function verifyGzipFile(filePath, minBytes = 1024 * 1024, isGzip = true) {
+  return new Promise((resolve, reject) => {
+    try {
+      const stat = fs.statSync(filePath);
+      if (stat.size < minBytes) {
+        reject(new Error(`文件体积过小 (${stat.size} 字节)，可能下载不完整或被拦截`));
+        return;
+      }
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    if (!isGzip) {
+      resolve();
+      return;
+    }
+
+    let outBytes = 0;
+    let settled = false;
+    const rs = fs.createReadStream(filePath);
+    const gunzip = zlib.createGunzip();
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      try { rs.destroy(); } catch (_) {}
+      try { gunzip.destroy(); } catch (_) {}
+      reject(new Error(`gzip 完整性校验失败: ${err.message}`));
+    };
+
+    rs.on('error', fail);
+    gunzip.on('error', fail);
+    gunzip.on('data', (chunk) => { outBytes += chunk.length; });
+    gunzip.on('end', () => {
+      if (settled) return;
+      settled = true;
+      if (outBytes <= 0) {
+        reject(new Error('gzip 解压内容为空'));
+        return;
+      }
+      resolve();
+    });
+
+    rs.pipe(gunzip);
+  });
+}
+
 async function ensureKatagoModels(opts = {}) {
   logInfo('\n检查 KataGo 权重模型...');
   const localModels = listKatagoModels();
@@ -1007,19 +1213,30 @@ async function ensureKatagoModels(opts = {}) {
   try {
     const [lightJson, latestJson] = await Promise.all([
       httpGet('https://katagotraining.org/api/networks/?format=json&network_size=b10c384nbt&limit=5').catch(() => '{}'),
-      httpGet('https://katagotraining.org/api/networks/?format=json&limit=20')
+      httpGet('https://katagotraining.org/api/networks/?format=json&limit=50')
     ]);
     const lightList = (JSON.parse(lightJson || '{}').results) || [];
     const latestList = (JSON.parse(latestJson || '{}').results) || [];
 
-    const lightCandidate =
-      lightList.find(n => n.model_file)
-      || latestList.find(n => /b10c384/i.test(n.name || '') && n.model_file)
-      || latestList.find(n => /b10c512/i.test(n.name || '') && n.model_file)
-      || latestList.find(n => n.model_file);
+    const seenNames = new Set();
+    const allList = [];
+    for (const item of [...latestList, ...lightList]) {
+      if (!item || !item.model_file) continue;
+      const key = item.name || item.model_file;
+      if (seenNames.has(key)) continue;
+      seenNames.add(key);
+      allList.push(item);
+    }
 
-    const strongCandidate = latestList.find(n => /b11c768|b18c384|b28c512/i.test(n.name || '') && n.model_file)
-      || latestList.find(n => n.model_file);
+    const lightCandidate =
+      allList.find(n => /b10c384nbt/i.test(n.name || ''))
+      || allList.find(n => /b10c384/i.test(n.name || ''))
+      || allList.find(n => /b10c512/i.test(n.name || ''))
+      || allList.find(n => /b18c384/i.test(n.name || ''))
+      || allList.find(n => n.model_file);
+
+    const strongCandidate = allList.find(n => /b11c768|b18c384|b28c512/i.test(n.name || '') && n.model_file)
+      || allList.find(n => n.model_file);
 
     const toDownload = [];
     if ((!hasAny || opts.forceModels || opts.force) && lightCandidate) {
@@ -1059,26 +1276,39 @@ async function ensureKatagoModels(opts = {}) {
       const partPath = `${destPath}.part`;
       try {
         await downloadFile(fileUrl, partPath, `下载 ${item.label}`);
+        await verifyGzipFile(partPath, 1024 * 1024, fileName.toLowerCase().endsWith('.gz'));
         fs.renameSync(partPath, destPath);
 
         // 用真实 KataGo 进程测试新下载模型是否能正常加载响应
+        let canDeleteOld = true;
         if (findEngineExe(KATAGO_DIR, ['katago.exe', 'KataGo.exe'])) {
           logInfo(`正在测试新下载权重: ${fileName} ...`);
           const smoke = await smokeTestKatago(fileName);
-          if (!smoke.ok) {
-            try { if (fs.existsSync(destPath)) fs.unlinkSync(destPath); } catch (_) {}
-            throw new Error(`新模型 ${fileName} 测试失败 (${smoke.reason})，已删除损坏文件并保留旧模型`);
+          if (smoke.ok) {
+            logSuccess(`新模型 ${fileName} 测试通过！`);
+          } else if (smoke.reason === 'timeout') {
+            canDeleteOld = false;
+            logWarning(`新模型 ${fileName} 已通过 gzip 完整性校验并保留，但首次 GTP 启动超时（常见于新机首次 OpenCL 编译/未调优），请稍后运行 --verify-only 或 --tune 验证`);
+          } else {
+            const stderrText = smoke.stderr || '';
+            if (/corrupt|invalid|failed to (load|parse)|unsupported.*model|incompatible.*model/i.test(stderrText)) {
+              try { if (fs.existsSync(destPath)) fs.unlinkSync(destPath); } catch (_) {}
+              throw new Error(`新模型 ${fileName} 测试失败 (${smoke.reason})，已删除损坏文件并保留旧模型`);
+            }
+            canDeleteOld = false;
+            logWarning(`新模型 ${fileName} 已通过 gzip 完整性校验并保留，但 KataGo 进程测试异常 (${smoke.reason}${stderrText ? `: ${stderrText.slice(-160)}` : ''})；若当前显卡 OpenCL 不兼容，可运行 update-engines.bat --cpu 切换 CPU 版`);
           }
-          logSuccess(`新模型 ${fileName} 测试通过！`);
         }
 
         // 测试通过后自动删除同级别旧权重文件
-        for (const oldM of oldSameTierModels) {
-          try {
-            fs.unlinkSync(path.join(KATAGO_DIR, oldM));
-            deletedOldFiles.push(oldM);
-            logSuccess(`已自动删除旧权重: ${oldM}`);
-          } catch (_) {}
+        if (canDeleteOld) {
+          for (const oldM of oldSameTierModels) {
+            try {
+              fs.unlinkSync(path.join(KATAGO_DIR, oldM));
+              deletedOldFiles.push(oldM);
+              logSuccess(`已自动删除旧权重: ${oldM}`);
+            } catch (_) {}
+          }
         }
         downloaded.push(fileName);
       } finally {
@@ -1114,8 +1344,7 @@ async function checkPikafishUpdate(opts = {}) {
   logInfo('========================================');
 
   try {
-    const data = await httpGet('https://api.github.com/repos/official-pikafish/Pikafish/releases/latest');
-    const release = JSON.parse(data);
+    const release = await fetchGithubLatestRelease('official-pikafish', 'Pikafish');
     const latestVersion = release.tag_name || '';
     logInfo(`官方最新版本: ${latestVersion}`);
 
@@ -1229,15 +1458,7 @@ async function checkPikafishUpdate(opts = {}) {
 // ========== Rapfi 安装与更新（测试无误后删旧） ==========
 
 async function fetchRapfiRelease() {
-  try {
-    const raw = await httpGet('https://api.github.com/repos/dotb1ue/rapfi/releases/latest');
-    return JSON.parse(raw);
-  } catch (_) {
-    const rawList = await httpGet('https://api.github.com/repos/dotb1ue/rapfi/releases?per_page=3');
-    const list = JSON.parse(rawList);
-    if (Array.isArray(list) && list.length > 0) return list[0];
-    throw new Error('未获取到 Rapfi Release 列表');
-  }
+  return fetchGithubLatestRelease('dotb1ue', 'rapfi', { allowPrereleaseFallback: true });
 }
 
 async function checkRapfiUpdate(opts = {}) {
