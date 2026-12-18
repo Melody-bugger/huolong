@@ -182,6 +182,19 @@ try {
     assert.ok(list.length === 1 && list[0].message === '反馈测试内容' && list[0].images[0] === '/uploads/a.png');
   });
 
+  test('searchUsers 按 SQL 层过滤、截断及 LIKE 通配符安全转义', () => {
+    store.upsertUser({ username: 'Wild_User%1', email: 'wild_1@example.com', passwordHash: 'x' });
+    const allLim = store.searchUsers('', 2);
+    assert.strictEqual(allLim.length, 2, '空关键词按 limit 截断');
+
+    const byName = store.searchUsers('wild_user%', 10);
+    assert.strictEqual(byName.length, 1, '% 与 _ 通配符转义后仅精确匹配目标账号');
+    assert.strictEqual(byName[0].username, 'Wild_User%1');
+
+    const byMail = store.searchUsers('alice@', 10);
+    assert.ok(byMail.some(u => u.username === 'Alice'));
+  });
+
   console.log(`\nSQLite 数据库层单元测试完成: 通过 ${passed} 项\n`);
 } finally {
   store.close();

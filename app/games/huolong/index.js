@@ -41,7 +41,7 @@ const {
   bottomCardsClientPayload,
   pickCardsFromBottomForJokerClaim
 } = require('./rules');
-const { getAutoBuryCards, getAutoPlayCards, getHintCards } = require('./bot');
+const { getAutoBuryCards, getAutoPlayCards, getHintCards, shouldBotDeclareJoker, getAutoJokerClaimCount } = require('./bot');
 const { registerHuolongRoutes } = require('./routes');
 const { createSettlementHandlers } = require('./settlement');
 
@@ -555,6 +555,7 @@ function handleIdentify(ws, msg) {
           });
         } catch (_) {}
 
+        clearAllGameTimers(room.gameState, room.players);
         room.players = [];
         room.status = 'waiting';
         room.gameState = null;
@@ -910,12 +911,7 @@ function clearAllBotsIfRoomHasNoHumans(room, roomId) {
     });
   } catch (_) {}
 
-  if (room.gameState) {
-    try {
-      if (room.gameState.dealTimer) clearInterval(room.gameState.dealTimer);
-      if (room.gameState.declareTimer) clearTimeout(room.gameState.declareTimer);
-    } catch (_) {}
-  }
+  clearAllGameTimers(room.gameState, room.players);
   room.players = [];
   room.status = 'waiting';
   room.gameState = null;
@@ -965,10 +961,7 @@ function handleLeaveRoom(ws) {
         console.error('处理逃跑积分时出错', { roomId: rid, error: e.message });
       }
 
-      if (room.gameState?.declareTimer) clearTimeout(room.gameState.declareTimer);
-      if (room.gameState?.dealTimer) clearInterval(room.gameState.dealTimer);
-      clearPlayTurnTimer(room.gameState);
-      clearExitVoteTimer(room.gameState);
+      clearAllGameTimers(room.gameState, room.players);
       room.status = 'waiting';
       room.gameState = null;
       // 游戏中途有人离开，重置跨局状态
@@ -1104,9 +1097,7 @@ function handleDisconnect(ws) {
             const delta = -300 + 100 * (n - 1);
             humanPlayers.forEach(p => userStore.adjustUserScore(p.name, delta));
           }
-          if (room.gameState?.dealTimer) clearInterval(room.gameState.dealTimer);
-          if (room.gameState?.declareTimer) clearTimeout(room.gameState.declareTimer);
-          clearPlayTurnTimer(room.gameState);
+          clearAllGameTimers(room.gameState, room.players);
         }
 
         broadcastToRoom(roomId, {
@@ -1168,6 +1159,7 @@ function handleDisconnect(ws) {
       });
       console.warn('掉线超时，游戏作废', { roomId, playerName: player.name });
 
+      clearAllGameTimers(room.gameState, room.players);
       // 清除所有玩家的房间状态
       room.players.forEach(p => {
         if (p.playerId) {
@@ -1373,10 +1365,11 @@ function tryBotAutoDeclareJoker(roomId, playerIdx) {
   }
 
   const hasDeclarer = gs.declarer && typeof gs.declarer.playerIdx === 'number';
-  if (hasDeclarer && gs.declarer.playerIdx !== playerIdx) {
-    // 他人已亮主，仅在有 2+ 张大王时自动反亮
-    if (bigJokerCount < 2) return;
+  if (hasDeclarer) {
+    // 自己或对家已亮主，绝不反亮
+    if (gs.declarer.playerIdx === playerIdx || (gs.declarer.playerIdx % 2) === (playerIdx % 2)) return;
   }
+  if (!shouldBotDeclareJoker(player, gs)) return;
 
   handleDeclareJoker(player.ws, {});
 }
@@ -2096,13 +2089,14 @@ function broadcastJokerClaimUpdate(room, roomId) {
 
 function scheduleBotJokerClaim(room, roomId, playerIdx) {
   const player = room.players[playerIdx];
-  if (!player || !player.isBot) return;
+  if (!player || (!player.isBot && !player.autoPlay)) return;
   setTimeout(() => {
     const r = rooms[roomId];
     if (!r || !r.gameState || r.gameState.phase !== 'jokerClaim') return;
     const choices = r.gameState.jokerClaimChoices || [];
     if (choices[playerIdx] !== null && choices[playerIdx] !== undefined) return;
-    applyJokerClaimChoice(r, roomId, playerIdx, 0, player.ws);
+    const claimCount = getAutoJokerClaimCount(player, r.gameState);
+    applyJokerClaimChoice(r, roomId, playerIdx, claimCount, player.ws);
   }, 400 + playerIdx * 200);
 }
 
@@ -2406,7 +2400,10 @@ function handlePlayCards(ws, msg) {
   });
 
   if (gs.roundPlays.length === 4) {
-    setTimeout(() => endRound(room, ws.roomId), 800);
+    setTimeout(() => {
+      if (room.gameState !== gs) return;
+      endRound(room, ws.roomId);
+    }, 800);
   } else {
     // 出牌顺序：上家 → 左家 → 下家 → 右家（按物理座位顺序）
     gs.currentTurn = getNextPlayerBySeat(room, playerIdx);
@@ -2420,7 +2417,7 @@ function handlePlayCards(ws, msg) {
     const nextPlayer = room.players[gs.currentTurn];
     if (nextPlayer && nextPlayer.autoPlay) {
       setTimeout(() => {
-        if (gs.phase === 'playing' && gs.currentTurn === room.players.indexOf(nextPlayer)) {
+        if (room.gameState === gs && gs.phase === 'playing' && gs.currentTurn === room.players.indexOf(nextPlayer)) {
           executeAutoPlay(room, ws.roomId, gs.currentTurn);
         }
       }, 1000);
@@ -2449,7 +2446,7 @@ function handleAutoPlay(ws) {
       const playerIdx = room.players.indexOf(player);
       if (gs.currentTurn === playerIdx) {
         setTimeout(() => {
-          if (gs.phase === 'playing' && gs.currentTurn === playerIdx) {
+          if (room.gameState === gs && gs.phase === 'playing' && gs.currentTurn === playerIdx) {
             executeAutoPlay(room, ws.roomId, playerIdx);
           }
         }, 800);
@@ -2472,7 +2469,11 @@ function executeAutoPlay(room, roomId, playerIdx) {
   const player = room.players[playerIdx];
   if (!player || player.hand.length === 0) return;
 
-  const cardIds = getAutoPlayCards(player, gs);
+  const hintGs = buildPublicHintGs(room, gs, playerIdx);
+  let cardIds = getHintCards(player, hintGs, { isVip: true, maxThinkMs: 8, worldCount: 10 }).cardIds;
+  if (!Array.isArray(cardIds) || cardIds.length === 0) {
+    cardIds = getAutoPlayCards(player, gs);
+  }
   if (!cardIds || cardIds.length === 0) return;
 
   // 模拟出牌（复用 handlePlayCards 的内部逻辑）
@@ -2498,7 +2499,10 @@ function executeAutoPlay(room, roomId, playerIdx) {
   });
 
   if (gs.roundPlays.length === 4) {
-    setTimeout(() => endRound(room, roomId), 800);
+    setTimeout(() => {
+      if (room.gameState !== gs) return;
+      endRound(room, roomId);
+    }, 800);
   } else {
     // 使用与正常出牌相同的物理座位顺序（固定逆时针）
     gs.currentTurn = getNextPlayerBySeat(room, playerIdx);
@@ -2511,7 +2515,7 @@ function executeAutoPlay(room, roomId, playerIdx) {
     const nextPlayer = room.players[gs.currentTurn];
     if (nextPlayer && nextPlayer.autoPlay) {
       setTimeout(() => {
-        if (gs.phase === 'playing' && gs.currentTurn === room.players.indexOf(nextPlayer)) {
+        if (room.gameState === gs && gs.phase === 'playing' && gs.currentTurn === room.players.indexOf(nextPlayer)) {
           executeAutoPlay(room, roomId, gs.currentTurn);
         }
       }, 1000);
@@ -2590,6 +2594,29 @@ function recordPlayedHistory(gs, playerIdx, player, cards) {
   });
 }
 
+function buildPublicHintGs(room, gs, playerIdx) {
+  // 严格仅传入公开牌桌与玩家本人合法可见的信息，杜绝透视他人手牌或隐藏底牌
+  const bottomPayload = bottomCardsClientPayload(gs, playerIdx);
+  const handCounts = {};
+  room.players.forEach((p) => {
+    if (p && p.position) handCounts[p.position] = Array.isArray(p.hand) ? p.hand.length : 0;
+  });
+  const bankerPlayer = (typeof gs.bankerIndex === 'number' && gs.bankerIndex >= 0) ? room.players[gs.bankerIndex] : null;
+  return {
+    trumpSuit: gs.trumpSuit,
+    currentLevel: gs.currentLevel,
+    roundPlays: gs.roundPlays,
+    playedHistory: gs.playedHistory || [],
+    idleScore: gs.idleScore || 0,
+    bankerPosition: bankerPlayer ? bankerPlayer.position : null,
+    handCounts,
+    visibleBottomCards: bottomPayload.bottomVisible ? bottomPayload.peekBottomCards : null,
+    bottomBigJokers: bottomPayload.bottomVisible && Array.isArray(bottomPayload.peekBottomCards)
+      ? bottomPayload.peekBottomCards.filter(c => c && c.jokerType === 'big').length
+      : 0
+  };
+}
+
 function handleRequestHint(ws) {
   const room = rooms[ws.roomId];
   const gs = room && room.gameState;
@@ -2609,28 +2636,8 @@ function handleRequestHint(ws) {
   const found = uname ? userStore.findUserByName(uname) : null;
   const isVip = !!(found && found.user && found.user.vip);
 
-  // 严格仅传入公开牌桌与玩家本人合法可见的信息，杜绝透视他人手牌或隐藏底牌
-  const bottomPayload = bottomCardsClientPayload(gs, playerIdx);
-  const handCounts = {};
-  room.players.forEach((p) => {
-    if (p && p.position) handCounts[p.position] = Array.isArray(p.hand) ? p.hand.length : 0;
-  });
-  const bankerPlayer = (typeof gs.bankerIndex === 'number' && gs.bankerIndex >= 0) ? room.players[gs.bankerIndex] : null;
-  const hintGs = {
-    trumpSuit: gs.trumpSuit,
-    currentLevel: gs.currentLevel,
-    roundPlays: gs.roundPlays,
-    playedHistory: gs.playedHistory || [],
-    idleScore: gs.idleScore || 0,
-    bankerPosition: bankerPlayer ? bankerPlayer.position : null,
-    handCounts,
-    visibleBottomCards: bottomPayload.bottomVisible ? bottomPayload.peekBottomCards : null,
-    bottomBigJokers: bottomPayload.bottomVisible && Array.isArray(bottomPayload.peekBottomCards)
-      ? bottomPayload.peekBottomCards.filter(c => c && c.jokerType === 'big').length
-      : 0
-  };
-
-  const { cardIds, strategy, analysis } = getHintCards(player, hintGs, { isVip });
+  const hintGs = buildPublicHintGs(room, gs, playerIdx);
+  const { cardIds, strategy, analysis } = getHintCards(player, hintGs, { isVip, maxThinkMs: 18, worldCount: 18 });
   sendTo(ws, {
     type: 'playHint',
     cardIds,
@@ -2648,14 +2655,34 @@ function clearExitVoteTimer(gs) {
   if (gs) gs.activeVote = null;
 }
 
+function clearAllGameTimers(gs, players) {
+  if (gs) {
+    if (gs.dealTimer) {
+      clearInterval(gs.dealTimer);
+      gs.dealTimer = null;
+    }
+    if (gs.declareTimer) {
+      clearTimeout(gs.declareTimer);
+      gs.declareTimer = null;
+    }
+    clearPlayTurnTimer(gs);
+    clearExitVoteTimer(gs);
+  }
+  if (Array.isArray(players)) {
+    players.forEach((p) => {
+      if (p && p._trusteeInterval) {
+        clearInterval(p._trusteeInterval);
+        delete p._trusteeInterval;
+      }
+    });
+  }
+}
+
 function executeExitVote(room, roomId, mode, initiatorIdx, initiatorName) {
   const gs = room && room.gameState;
   if (!room || !gs) return;
 
-  if (gs.declareTimer) clearTimeout(gs.declareTimer);
-  if (gs.dealTimer) clearInterval(gs.dealTimer);
-  clearPlayTurnTimer(gs);
-  clearExitVoteTimer(gs);
+  clearAllGameTimers(gs, room.players);
 
   const per = room.persistent;
   const playersSnapshot = room.players.slice();

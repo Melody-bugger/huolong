@@ -16,6 +16,7 @@
     "test:rules": "node app/scripts/test-huolong-rules.js && node app/scripts/test-board-rules.js && node app/scripts/test-db-unit.js && node app/scripts/test-security-unit.js",
     "test:db": "node app/scripts/test-db-unit.js",
     "test:security": "node app/scripts/test-security-unit.js",
+    "test:ai-bench": "node app/scripts/benchmark-huolong-ai.js",
     "test:mobile": "node app/scripts/test-mobile-ui.js",
     "verify": "node app/scripts/verify-all.js"
   },

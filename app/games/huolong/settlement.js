@@ -119,13 +119,17 @@ function createSettlementHandlers(ctx) {
     });
 
     if (room.players[0].hand.length === 0) {
-      setTimeout(() => endGame(room, roomId), 2000);
+      setTimeout(() => {
+        if (room.gameState !== gs) return;
+        endGame(room, roomId);
+      }, 2000);
       return;
     }
 
     gs.roundPlays = [];
 
     setTimeout(() => {
+      if (room.gameState !== gs) return;
       broadcastToRoom(roomId, {
         type: 'newRound',
         currentTurn: winner,
@@ -138,7 +142,7 @@ function createSettlementHandlers(ctx) {
       const nextPlayer = room.players[winner];
       if (nextPlayer && nextPlayer.autoPlay) {
         setTimeout(() => {
-          if (gs.phase === 'playing' && gs.currentTurn === winner) {
+          if (room.gameState === gs && gs.phase === 'playing' && gs.currentTurn === winner) {
             executeAutoPlay(room, roomId, winner);
           }
         }, 1000);
@@ -151,6 +155,8 @@ function createSettlementHandlers(ctx) {
   function endGame(room, roomId) {
     const gs = room.gameState;
     if (!gs) return;
+    if (gs.dealTimer) { clearInterval(gs.dealTimer); gs.dealTimer = null; }
+    if (gs.declareTimer) { clearTimeout(gs.declareTimer); gs.declareTimer = null; }
     clearPlayTurnTimer(gs);
     if (gs.activeVote && gs.activeVote.timer) {
       clearTimeout(gs.activeVote.timer);

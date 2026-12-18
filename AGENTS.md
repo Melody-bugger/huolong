@@ -89,6 +89,7 @@
   - 下载/更新引擎：`.\update-engines.bat`
   - 静态检查：`npm run lint`
   - 规则与单元单测：`npm run test:rules`（含独立 `npm run test:db`、`npm run test:security`）
+  - 攉龙 AI 复式对比测试：`npm run test:ai-bench`
   - 手机端画面测试：`npm run test:mobile`
   - 全量回归：`npm run verify`
   - 依赖安全审计：`npm audit --omit=dev`
@@ -124,6 +125,7 @@
 - **2026-12-17**：权限红线定版：普通管理员（`admin`）仅保留开通/管理 VIP 权限，其余所有管理权限（改分、任免角色、封禁、运营概览、全站公告、玩家反馈、安全审计、他人棋谱复盘与三大棋类 AI 引擎配置）仅归超级管理员（`superadmin`）；普通用户仅正常使用。
 - **2026-12-17**：攉龙 VIP 智能出牌提示已升级为 `app/games/huolong/hint-ai.js` 三层超人类军师引擎（公共记牌断门 + 超几何被压概率 + 120 分坐庄/抠底局势 + 18ms 约束 PIMC 推演），后续维护严禁偷看他人隐藏手牌或未公开底牌。
 - **2026-12-17**：每次开发收尾或准备换机时，AI 必须主动完成全套防坑与交接准备，无需负责人提醒：自动核对并同步全部文档与长期记忆（`AGENTS.md`/`README.md`/`CHANGELOG.md`/`DATABASE.md`/`DEPLOY.md`）、清理遗留临时/备份目录并检查 `.gitignore`、对 `data/huolong.db` 执行 SQLite WAL 落盘检查点（确保 `busy: 0` 且无未落盘增量）、核对 `git status` 干干净净只保留应提交文件（Git 推送由负责人自行操作或按明确指示执行）。
+- **2026-12-18**：每次对游戏 AI 或出牌策略进行优化时，必须至少推进多版本对照并执行复式发牌（Duplicate Deal）对比测试（`npm run test:ai-bench`）验证新版显著优于旧版，且必须逐一核查服务端所有机器人/托管/提示入口，确保新策略 100% 接入生效，严禁出现改了策略但未实际调用的情况。
 
 ---
 

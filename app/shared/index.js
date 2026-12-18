@@ -25,6 +25,15 @@ function writeUsers(users) {
   return sqliteStore.saveAllUsers(users);
 }
 
+function searchUsers(keyword = '', limit = 100) {
+  try {
+    return sqliteStore.searchUsers(keyword, limit);
+  } catch (e) {
+    console.error('SQLite 搜索用户列表失败', { error: e.message });
+    return [];
+  }
+}
+
 const ALL_GAMES = ['huolong', 'gomoku', 'xiangqi', 'go'];
 
 function parseGameListEnv(raw, fallback) {
@@ -425,6 +434,7 @@ const users = {
   getEnabledGames,
   getCdnBaseUrl,
   readUsers,
+  searchUsers,
   writeUsers,
   findUserByName,
   findUserByEmail,
@@ -1182,15 +1192,15 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     if (!sess) return;
     const actor = users.findUserByName(sess.username).user;
     const actorRole = users.normalizeRole(actor && actor.role);
+    const isSuper = actorRole === 'superadmin';
     const q = String(req.query.q || '').trim().toLowerCase();
-    const list = users.readUsers()
-      .filter(u => !q || u.username.toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q))
-      .slice(0, 100)
+    const list = users.searchUsers(q, 100)
       .map(u => {
         const score = Number(u.score) || 0;
+        const rawEmail = u.email || '';
         return {
           username: u.username,
-          email: u.email || '',
+          email: isSuper ? rawEmail : (rawEmail ? maskEmail(rawEmail) : ''),
           role: users.normalizeRole(u.role),
           vip: users.normalizeVip(u.vip),
           banned: !!u.banned,
