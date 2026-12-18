@@ -152,6 +152,10 @@ function createSettlementHandlers(ctx) {
     const gs = room.gameState;
     if (!gs) return;
     clearPlayTurnTimer(gs);
+    if (gs.activeVote && gs.activeVote.timer) {
+      clearTimeout(gs.activeVote.timer);
+      gs.activeVote = null;
+    }
 
     const per = room.persistent;
     const bankerIdx = gs.bankerIndex;

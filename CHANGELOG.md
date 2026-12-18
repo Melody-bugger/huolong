@@ -710,3 +710,18 @@
   - **GitHub Release 免 API 网页解析降级**：新增 `fetchGithubLatestRelease()` 与 `httpGetRedirectLocation()`，支持可选 `GITHUB_TOKEN` / `GH_TOKEN` 请求头；当 `api.github.com` 触发 HTTP 403 限流时自动降级为 `releases/latest` 重定向 + `expanded_assets` HTML 解析，保障三大引擎稳定获取下载源。
   - **KataGo 轻量模型筛选与防误删**：修正 `ensureKatagoModels()` 严格按 `b10c384nbt` / `b10c384` / `b10c512` 优先级匹配轻量模型（避免误选 `b11c768` 大模型）；新增 `verifyGzipFile()` 流式校验 `.bin.gz` 完整性；`smokeTestKatago()` 默认超时提升至 `120s` 且首次 OpenCL 编译超时不再误删已通过完整性校验的模型文件。
 - **本机验证**：运行 `node app/scripts/smart-engine-update.js --no-tune` 完成 KataGo 轻量模型（`kata1-tf2-b10c384-s2941M-d5872M.bin.gz`）、Pikafish（`Pikafish-2026-09-06`）与 Rapfi（`250615`）下载、Bandizip `.7z` 解压与项目启停健康检查，三引擎全绿就绪。
+
+
+---
+
+## [阶段 54] 手机端自由放缩、攉龙军师防跑分/对家信号升级与对局投降退出三合一
+- **手机端支持双指放缩画面（全站 14 个 HTML + `gomoku/css/style.css` + `huolong/game.html` / `game.js`）**：
+  - 全站页面 `viewport` 统一放开 `maximum-scale=5.0, user-scalable=yes`；
+  - `gomoku/css/style.css` 与 `huolong/game.html` 的 `touch-action` 放行 `pinch-zoom`；`huolong/js/game.js` 增加 `!e.isPrimary` 拦截，双指缩放手牌区不误选牌。
+- **攉龙 VIP 军师防跑分与对家信号升级（`app/games/huolong/hint-ai.js`、`app/scripts/test-huolong-rules.js`）**：
+  - 新增 `unknownScoreByBucket` / `unknownScoreCountByBucket` 统计各花色场外剩余分牌，并记录 `partnerNoScoreBuckets`（上一次同门我方领先/首出时对家是否出过分牌）；
+  - 最后一人（对手）可能藏分时出大稳控防跑分，第 2 家在场外仍有同门分牌时出大牌为后位对家架桥，若上一次同门对家未出分则不大改出最小压制省牌；新增 3 项专项单测。
+- **攉龙对局内「🏳️ 投降 / 退出」三合一（`app/games/huolong/index.js`、`settlement.js`、`game.html`、`game.js`、`verify-all.js`）**：
+  - 新增 `requestExitVote` / `respondExitVote` / `forceEscape` 协议与防骚扰机制（每局最多发起 2 次、被拒/超时 60 秒冷却、20 秒非阻塞投票提示条、重连恢复未结束投票）；
+  - 支持「本队投降（对家同意，-10/+10）」「协商无损散局（全桌真人同意，0 分）」「强制逃跑（二次点击防误触，-300/+100；纯人机均不扣分）」。
+- **验证结果**：`npm run lint` **0 报错**、`npm run test:rules` **60/60 通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **208/208 全部通过**、`npm audit --omit=dev` **0 漏洞**。

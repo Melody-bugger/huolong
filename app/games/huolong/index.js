@@ -418,6 +418,9 @@ function handleMessage(ws, msg) {
     case 'playCards':    return handlePlayCards(ws, msg);
     case 'autoPlay':     return handleAutoPlay(ws);
     case 'requestHint':  return handleRequestHint(ws);
+    case 'requestExitVote': return handleRequestExitVote(ws, msg);
+    case 'respondExitVote': return handleRespondExitVote(ws, msg);
+    case 'forceEscape':  return handleForceEscape(ws);
     case 'quickChat':    return handleQuickChat(ws, msg);
     case 'chat':         return handleChat(ws, msg);
   }
@@ -450,6 +453,16 @@ function buildReconnectGameState(room, playerIndex) {
     teamLevels: room.persistent.teamLevels,
     scores: room.persistent.scores,
     isFirstGame: room.persistent.isFirstGame,
+    activeVote: gs.activeVote ? {
+      mode: gs.activeVote.mode,
+      initiatorName: gs.activeVote.initiatorName,
+      initiatorPosition: gs.activeVote.initiatorPosition,
+      requiredVoters: gs.activeVote.requiredVoters,
+      agreedCount: gs.activeVote.agreed.size,
+      agreedList: Array.from(gs.activeVote.agreed),
+      totalRequired: gs.activeVote.requiredVoters.length,
+      expiresAt: gs.activeVote.expiresAt
+    } : null,
     // 出牌 / 扣王阶段：便于重连后「底牌」按钮与扣王弹窗
     ...((gs.phase === 'playing' || gs.phase === 'jokerClaim') ? (() => {
       const choices = gs.jokerClaimChoices || [];
@@ -954,6 +967,8 @@ function handleLeaveRoom(ws) {
 
       if (room.gameState?.declareTimer) clearTimeout(room.gameState.declareTimer);
       if (room.gameState?.dealTimer) clearInterval(room.gameState.dealTimer);
+      clearPlayTurnTimer(room.gameState);
+      clearExitVoteTimer(room.gameState);
       room.status = 'waiting';
       room.gameState = null;
       // 游戏中途有人离开，重置跨局状态
@@ -2622,6 +2637,242 @@ function handleRequestHint(ws) {
     strategy,
     analysis: isVip ? analysis : null
   });
+}
+
+// ===================== 投降 / 协商散局 / 强制逃跑 =====================
+function clearExitVoteTimer(gs) {
+  if (gs && gs.activeVote && gs.activeVote.timer) {
+    clearTimeout(gs.activeVote.timer);
+    gs.activeVote.timer = null;
+  }
+  if (gs) gs.activeVote = null;
+}
+
+function executeExitVote(room, roomId, mode, initiatorIdx, initiatorName) {
+  const gs = room && room.gameState;
+  if (!room || !gs) return;
+
+  if (gs.declareTimer) clearTimeout(gs.declareTimer);
+  if (gs.dealTimer) clearInterval(gs.dealTimer);
+  clearPlayTurnTimer(gs);
+  clearExitVoteTimer(gs);
+
+  const per = room.persistent;
+  const playersSnapshot = room.players.slice();
+  const hasOtherHumans = shouldApplyDisconnectScore(playersSnapshot, playersSnapshot[initiatorIdx]);
+
+  if (mode === 'surrender') {
+    const initiatorTeamId = getTeamOfPlayer(room, initiatorIdx);
+    const winnerTeamId = 1 - initiatorTeamId;
+    const bankerIdx = typeof gs.bankerIndex === 'number' && gs.bankerIndex >= 0 ? gs.bankerIndex : 0;
+    const bankerTeamId = getTeamOfPlayer(room, bankerIdx);
+    const winnerTeamIsIdle = winnerTeamId !== bankerTeamId;
+
+    const scoreChanges = {};
+    if (hasOtherHumans) {
+      per.scores[winnerTeamId] = (per.scores[winnerTeamId] || 0) + 10;
+      per.scores[initiatorTeamId] = (per.scores[initiatorTeamId] || 0) - 10;
+      playersSnapshot.forEach((p, idx) => {
+        if (!p || !p.name || p.isBot) return;
+        const delta = getTeamOfPlayer(room, idx) === winnerTeamId ? 10 : -10;
+        userStore.adjustUserScore(p.name, delta);
+        scoreChanges[p.name] = delta;
+      });
+    }
+    try {
+      if (typeof userStore.recordMatch === 'function') {
+        userStore.recordMatch({
+          game: GAME,
+          roomId,
+          winner: winnerTeamIsIdle ? 'idle' : 'banker',
+          players: playersSnapshot.map(p => ({ name: p.name, position: p.position, isBot: !!p.isBot })),
+          scoreChanges
+        });
+      }
+    } catch (e) {
+      console.error('记录投降战绩失败', { roomId, error: e.message });
+    }
+
+    if (typeof gs.bankerIndex === 'number' && gs.bankerIndex >= 0) {
+      per.bankerIndex = winnerTeamIsIdle ? getNextPlayerBySeat(room, bankerIdx) : getPartnerIndex(room, bankerIdx);
+      per.isFirstGame = false;
+      if (gs.trumpSuit) per.trumpSuit = gs.trumpSuit;
+    }
+
+    room.status = 'waiting';
+    room.gameState = null;
+    room.players.forEach(p => { p.autoPlay = false; });
+
+    const scoreDesc = hasOtherHumans ? '（负方各 -10 分，胜方各 +10 分）' : '（纯人机局不扣分）';
+    broadcastToRoom(roomId, {
+      type: 'gameAborted',
+      reason: 'surrender',
+      winnerTeam: winnerTeamIsIdle ? 'idle' : 'banker',
+      scoreChanges,
+      message: `${initiatorName} 所在队伍已投降${scoreDesc}`
+    });
+  } else {
+    room.status = 'waiting';
+    room.gameState = null;
+    room.players.forEach(p => { p.autoPlay = false; });
+
+    broadcastToRoom(roomId, {
+      type: 'gameAborted',
+      reason: 'abort',
+      message: '全桌已同意协商散局，本局无积分变动'
+    });
+  }
+
+  broadcastRoomList();
+}
+
+function handleRequestExitVote(ws, msg) {
+  const room = rooms[ws.roomId];
+  const gs = room && room.gameState;
+  if (!room || room.status !== 'playing' || !gs || gs.phase === 'end') return;
+
+  const playerIdx = room.players.findIndex(p => p.ws === ws || p.playerId === ws.playerId);
+  if (playerIdx === -1) return;
+  const player = room.players[playerIdx];
+
+  const mode = msg && (msg.mode === 'surrender' || msg.mode === 'abort') ? msg.mode : null;
+  if (!mode) return sendTo(ws, { type: 'error', message: '无效的退出方式' });
+
+  if (gs.activeVote) {
+    return sendTo(ws, { type: 'error', message: '当前已有退出投票正在进行，请稍候' });
+  }
+
+  const now = Date.now();
+  gs._voteCounts = gs._voteCounts || {};
+  gs._voteCooldownUntil = gs._voteCooldownUntil || {};
+  const uname = player.name;
+
+  if ((gs._voteCounts[uname] || 0) >= 2) {
+    return sendTo(ws, { type: 'error', message: '本局发起投票次数已达上限（最多 2 次）' });
+  }
+  if (gs._voteCooldownUntil[uname] && now < gs._voteCooldownUntil[uname]) {
+    const waitSec = Math.ceil((gs._voteCooldownUntil[uname] - now) / 1000);
+    return sendTo(ws, { type: 'error', message: `投票冷却中，请 ${waitSec} 秒后再试` });
+  }
+
+  const requiredVoters = [];
+  if (mode === 'surrender') {
+    const partnerIdx = getPartnerIndex(room, playerIdx);
+    const partner = room.players[partnerIdx];
+    if (partner && !partner.isBot && partnerIdx !== playerIdx) {
+      requiredVoters.push(partnerIdx);
+    }
+  } else {
+    room.players.forEach((p, idx) => {
+      if (idx !== playerIdx && p && !p.isBot) requiredVoters.push(idx);
+    });
+  }
+
+  gs._voteCounts[uname] = (gs._voteCounts[uname] || 0) + 1;
+
+  if (requiredVoters.length === 0) {
+    executeExitVote(room, ws.roomId, mode, playerIdx, player.name);
+    return;
+  }
+
+  const expiresAt = now + 20000;
+  const vote = {
+    mode,
+    initiatorIdx: playerIdx,
+    initiatorName: player.name,
+    initiatorPosition: player.position,
+    requiredVoters,
+    agreed: new Set(),
+    expiresAt,
+    timer: setTimeout(() => {
+      if (gs.activeVote !== vote) return;
+      gs.activeVote = null;
+      gs._voteCooldownUntil[uname] = Date.now() + 60000;
+      broadcastToRoom(ws.roomId, {
+        type: 'exitVoteEnded',
+        passed: false,
+        mode,
+        message: `${player.name} 发起的${mode === 'surrender' ? '本队投降' : '协商散局'}已超时未通过`
+      });
+    }, 20000)
+  };
+  gs.activeVote = vote;
+
+  broadcastToRoom(ws.roomId, {
+    type: 'exitVoteStarted',
+    mode,
+    initiatorName: player.name,
+    initiatorPosition: player.position,
+    requiredVoters,
+    agreedCount: 0,
+    agreedList: [],
+    totalRequired: requiredVoters.length,
+    expiresAt
+  });
+}
+
+function handleRespondExitVote(ws, msg) {
+  const room = rooms[ws.roomId];
+  const gs = room && room.gameState;
+  const vote = gs && gs.activeVote;
+  if (!room || !gs || !vote) return;
+
+  const playerIdx = room.players.findIndex(p => p.ws === ws || p.playerId === ws.playerId);
+  if (playerIdx === -1) return;
+  if (!vote.requiredVoters.includes(playerIdx)) {
+    return sendTo(ws, { type: 'error', message: '您无需参与本次投票表决' });
+  }
+  if (vote.agreed.has(playerIdx)) return;
+
+  const player = room.players[playerIdx];
+  const agree = !!(msg && msg.agree);
+
+  if (!agree) {
+    const mode = vote.mode;
+    const initiatorName = vote.initiatorName;
+    clearExitVoteTimer(gs);
+    gs._voteCooldownUntil = gs._voteCooldownUntil || {};
+    gs._voteCooldownUntil[initiatorName] = Date.now() + 60000;
+    broadcastToRoom(ws.roomId, {
+      type: 'exitVoteEnded',
+      passed: false,
+      mode,
+      rejectedBy: player.name,
+      message: `${player.name} 拒绝了 ${initiatorName} 的${mode === 'surrender' ? '投降请求' : '协商散局请求'}，对局继续`
+    });
+    return;
+  }
+
+  vote.agreed.add(playerIdx);
+  if (vote.agreed.size >= vote.requiredVoters.length) {
+    const { mode, initiatorIdx, initiatorName } = vote;
+    clearExitVoteTimer(gs);
+    executeExitVote(room, ws.roomId, mode, initiatorIdx, initiatorName);
+    return;
+  }
+
+  broadcastToRoom(ws.roomId, {
+    type: 'exitVoteUpdated',
+    mode: vote.mode,
+    agreedCount: vote.agreed.size,
+    agreedList: Array.from(vote.agreed),
+    totalRequired: vote.requiredVoters.length
+  });
+}
+
+function handleForceEscape(ws) {
+  if (!ws.roomId) return;
+  const room = rooms[ws.roomId];
+  if (!room || room.status !== 'playing') {
+    return handleLeaveRoom(ws);
+  }
+  const player = room.players.find(p => p.ws === ws || (ws.playerId && p.playerId === ws.playerId));
+  const hasOtherHumans = shouldApplyDisconnectScore(room.players, player);
+  sendTo(ws, {
+    type: 'forceReturnLobby',
+    message: hasOtherHumans ? '您已强制逃跑（-300 分，其余真人各 +100 分）' : '您已退出人机对局（不扣分）'
+  });
+  handleLeaveRoom(ws);
 }
 
 // ===================== 启动服务器 =====================

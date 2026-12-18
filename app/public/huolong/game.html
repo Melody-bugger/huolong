@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
   <title>攉龙 - 游戏中</title>
   <link rel="stylesheet" href="css/style.css">
   <style>
@@ -159,7 +159,7 @@
       flex-wrap: nowrap;
       user-select: none;
       -webkit-user-select: none;
-      touch-action: pan-y;
+      touch-action: pan-y pinch-zoom;
     }
 
     .hand-container .card {
@@ -1052,6 +1052,57 @@
       }
       .vip-hint-reason { flex-basis: 100%; }
     }
+    /* 投降/散局投票提示条与退出三合一弹窗 */
+    .exit-vote-bar {
+      width: 100%;
+      max-width: 680px;
+      margin: 4px auto 6px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: var(--panel-bg, rgba(16, 26, 42, 0.94));
+      border: 1px solid var(--panel-border, rgba(207, 169, 78, 0.45));
+      color: var(--text-white, #eef2f7);
+      font-size: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 10px;
+      box-sizing: border-box;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+    }
+    .exit-vote-msg { flex: 1 1 180px; min-width: 0; line-height: 1.4; }
+    .exit-vote-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .btn-exit-agree, .btn-exit-reject {
+      padding: 4px 11px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .btn-exit-agree { background: #16a34a; color: #fff; }
+    .btn-exit-reject { background: rgba(220, 38, 38, 0.16); color: #ef4444; border-color: rgba(220, 38, 38, 0.45); }
+    .exit-option-list { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 4px; }
+    .exit-option-btn {
+      width: 100%;
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--panel-border, rgba(207, 169, 78, 0.35));
+      background: var(--surface-subtle, rgba(255, 255, 255, 0.05));
+      color: var(--text-white, inherit);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .exit-option-btn:hover { border-color: var(--gold, #cfa94e); }
+    .exit-option-btn.is-danger { border-color: rgba(220, 38, 38, 0.45); background: rgba(220, 38, 38, 0.08); }
+    .exit-option-btn.is-danger.armed { border-color: #ef4444; background: rgba(220, 38, 38, 0.22); }
+    .exit-option-title { font-size: 14px; font-weight: 700; color: var(--gold-light, #f0d47e); }
+    .exit-option-btn.is-danger .exit-option-title { color: #f87171; }
+    .exit-option-desc { font-size: 12px; color: var(--text-dim, #94a3b8); line-height: 1.4; }
   </style>
 </head>
 <body class="page-game">
@@ -1157,6 +1208,7 @@
         <span id="buryCountDisplay" style="color:var(--gold-light);font-size:14px;">已选 0/6 张</span>
         <button class="btn-gold" id="buryConfirmBtn" onclick="confirmBury()" title="确认扣底 (快捷键 Enter)" disabled>确认扣底</button>
       </div>
+      <div class="exit-vote-bar" id="exitVoteBar" style="display:none;" role="alert" aria-live="polite"></div>
       <div class="vip-hint-banner" id="vipHintBanner" style="display:none;" role="status" aria-live="polite"></div>
       <div class="game-controls">
         <button class="btn-play" id="playBtn" onclick="playSelectedCards()" title="出牌 (快捷键 Enter / Space)" disabled>出牌</button>
@@ -1165,6 +1217,7 @@
           <button type="button" class="btn-quick-chat" id="quickChatBtn" onclick="toggleQuickChatPanel()">💬 快捷语</button>
         </div>
         <button class="btn-auto" id="autoPlayBtn" onclick="toggleAutoPlay()">托管</button>
+        <button type="button" class="btn-side" id="exitGameBtn" onclick="openExitGameModal()" style="display:none;" title="投降、协商散局或强制逃跑">🏳️ 投降/退出</button>
       </div>
       <div class="quick-chat-panel" id="quickChatPanel" aria-label="快捷短语面板">
         <div class="quick-chat-header">
@@ -1221,6 +1274,31 @@
         <div style="margin-top:14px;">
           <button class="btn-back" type="button" onclick="onJokerClaimSkip()">不扣</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 投降 / 协商散局 / 强制逃跑弹窗 -->
+  <div class="modal-overlay" id="exitGameModal" style="display:none;" onclick="if(event.target===this) closeExitGameModal()">
+    <div class="modal-box" onclick="event.stopPropagation()">
+      <div class="modal-title">🏳️ 投降或退出对局</div>
+      <p class="modal-desc" id="exitModalSubtitle">请选择退出方式，避免误操作造成大额扣分：</p>
+      <div class="exit-option-list">
+        <button type="button" class="exit-option-btn" onclick="submitExitVote('surrender')">
+          <span class="exit-option-title">🏳️ 本队投降</span>
+          <span class="exit-option-desc">需对家同意（机器人自动同意）。判本队负（负方各 -10 分，胜方各 +10 分；纯人机局不扣分）。</span>
+        </button>
+        <button type="button" class="exit-option-btn" onclick="submitExitVote('abort')">
+          <span class="exit-option-title">🤝 协商无损散局</span>
+          <span class="exit-option-desc">需同桌其余真人玩家全部同意。双方 0 分变动直接散局返回房间。</span>
+        </button>
+        <button type="button" class="exit-option-btn is-danger" id="forceEscapeBtn" onclick="confirmForceEscape()">
+          <span class="exit-option-title" id="forceEscapeTitle">🚪 强制逃跑</span>
+          <span class="exit-option-desc" id="forceEscapeDesc">立即强退并中止对局！有真人对手时您 -300 分，其余真人各 +100 分；纯人机局不扣分。</span>
+        </button>
+      </div>
+      <div style="text-align:right; margin-top:12px;">
+        <button type="button" class="btn-back" onclick="closeExitGameModal()">继续对局</button>
       </div>
     </div>
   </div>

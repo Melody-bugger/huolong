@@ -194,24 +194,35 @@ function buildPublicMemory(player, gs) {
   const fullDeck = createDeck();
   const unknownCards = [];
   const unknownByBucket = { __main__: [], spade: [], heart: [], diamond: [], club: [] };
+  const unknownScoreByBucket = { __main__: 0, spade: 0, heart: 0, diamond: 0, club: 0 };
+  const unknownScoreCountByBucket = { __main__: 0, spade: 0, heart: 0, diamond: 0, club: 0 };
   let remainingOutsideScore = 0;
 
   for (const card of fullDeck) {
     if (seenIds.has(card.id)) continue;
     unknownCards.push(card);
-    remainingOutsideScore += getCardScore(card.value);
+    const sc = getCardScore(card.value);
+    remainingOutsideScore += sc;
     const b = getBucket(card, trumpSuit, currentLevel);
     if (!unknownByBucket[b]) unknownByBucket[b] = [];
     unknownByBucket[b].push(card);
+    unknownScoreByBucket[b] = (unknownScoreByBucket[b] || 0) + sc;
+    if (sc > 0) unknownScoreCountByBucket[b] = (unknownScoreCountByBucket[b] || 0) + 1;
   }
 
-  // 断门推断：合并历史每墩 + 当前轮已出牌
+  // 断门推断 + 对家上一次同门出分信号推断
   const knownVoids = { top: new Set(), left: new Set(), bottom: new Set(), right: new Set() };
-  const recordVoidFromTrick = (trickPlays) => {
+  const partnerNoScoreBuckets = new Set();
+  const partnerPos = OPPOSITE_POSITION[player.position];
+
+  const analyzeTrickSignals = (trickPlays) => {
     if (!Array.isArray(trickPlays) || trickPlays.length === 0) return;
     const lead = trickPlays[0];
     if (!lead || !Array.isArray(lead.cards) || lead.cards.length === 0) return;
-    const leadBucket = getBucket(lead.cards[0], trumpSuit, currentLevel);
+    const leadBucket = (lead.leadIsMain !== undefined || lead.leadSuit)
+      ? (lead.leadIsMain ? '__main__' : lead.leadSuit)
+      : getBucket(lead.cards[0], trumpSuit, currentLevel);
+
     for (let i = 1; i < trickPlays.length; i++) {
       const p = trickPlays[i];
       if (!p || !p.position || !Array.isArray(p.cards) || !knownVoids[p.position]) continue;
@@ -219,22 +230,44 @@ function buildPublicMemory(player, gs) {
         knownVoids[p.position].add(leadBucket);
       }
     }
+
+    // 检查对家在“我方已出牌并领先”或“我方首出”的轮次中是否出了分牌
+    if (partnerPos && trickPlays.length >= 2) {
+      const partnerIdxInTrick = trickPlays.findIndex(p => p && p.position === partnerPos);
+      if (partnerIdxInTrick > 0) {
+        const prefixWinner = findCurrentRoundWinner(trickPlays.slice(0, partnerIdxInTrick), trumpSuit, currentLevel);
+        const myIdxInTrick = trickPlays.findIndex(p => p && p.position === player.position);
+        const partnerPlay = trickPlays[partnerIdxInTrick];
+        const partnerScore = (partnerPlay.cards || []).reduce((s, c) => s + getCardScore(c && c.value), 0);
+        const myTeamLeadingBeforePartner = prefixWinner && prefixWinner.play &&
+          (prefixWinner.play.position === player.position || (myIdxInTrick >= 0 && myIdxInTrick < partnerIdxInTrick && isPartnerPos(player.position, prefixWinner.play.position)));
+        if (myTeamLeadingBeforePartner) {
+          if (partnerScore === 0) partnerNoScoreBuckets.add(leadBucket);
+          else partnerNoScoreBuckets.delete(leadBucket);
+        }
+      }
+    }
   };
 
-  // 将 playedHistory 按每轮（首出位置变更或满4人）分段扫描
+  // 将 playedHistory 按“4人一墩”或“leadSuit 切换”分组扫描，同时记录断门与对家未出分信号
+  let curTrick = [];
   for (let i = 0; i < playedHistory.length; i++) {
     const item = playedHistory[i];
     if (!item || !item.position || !Array.isArray(item.cards) || item.cards.length === 0) continue;
     if (item.leadSuit || item.leadIsMain !== undefined) {
-      const leadBucket = item.leadIsMain ? '__main__' : item.leadSuit;
-      if (leadBucket && item.cards.some(c => getBucket(c, trumpSuit, currentLevel) !== leadBucket)) {
-        if (knownVoids[item.position]) knownVoids[item.position].add(leadBucket);
+      const itemBucket = item.leadIsMain ? '__main__' : item.leadSuit;
+      if (itemBucket && item.cards.some(c => getBucket(c, trumpSuit, currentLevel) !== itemBucket)) {
+        if (knownVoids[item.position]) knownVoids[item.position].add(itemBucket);
       }
-    } else if (i % 4 === 0) {
-      recordVoidFromTrick(playedHistory.slice(i, i + 4));
+    }
+    curTrick.push(item);
+    if (curTrick.length === 4) {
+      analyzeTrickSignals(curTrick);
+      curTrick = [];
     }
   }
-  recordVoidFromTrick(roundPlays);
+  if (curTrick.length > 0) analyzeTrickSignals(curTrick);
+  analyzeTrickSignals(roundPlays);
 
   // 公开各座位剩余张数
   const seatHandCounts = {};
@@ -252,7 +285,10 @@ function buildPublicMemory(player, gs) {
   return {
     unknownCards,
     unknownByBucket,
+    unknownScoreByBucket,
+    unknownScoreCountByBucket,
     knownVoids,
+    partnerNoScoreBuckets,
     seatHandCounts,
     hiddenBottomCount: visibleBottom ? 0 : 6,
     playedScore,
@@ -737,6 +773,9 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
 
   let utility = 0;
   let expectedScoreGain = 0;
+  let partnerNoScoreSignal = false;
+  let lastOppHasScoreProb = 0;
+  let partnerHasScoreProb = 0;
 
   if (isLead) {
     // 期望得分/控场：低被压率高价值牌领出
@@ -800,8 +839,59 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
       const swingBase = prevTeamWinning ? cardScore : (memory.tableScore * 2 + cardScore);
       expectedScoreGain = winProb * (swingBase * scoreStakes) - (1 - winProb) * (totalTrickScore * 1.3 * scoreStakes);
       const tempoBonus = prevTeamWinning ? 2 : (isEndgame && needKouDiProtect ? 14 : 9);
-      const conserveBonus = (cand.kind === 'beat_min' && memory.tableScore < 10) ? 4.5 : 0;
-      const wasteTopPenalty = (cand.kind === 'beat_top' && memory.tableScore === 0) ? 6 : 0;
+      let conserveBonus = (cand.kind === 'beat_min' && memory.tableScore < 10) ? 4.5 : 0;
+      let wasteTopPenalty = (cand.kind === 'beat_top' && memory.tableScore === 0) ? 6 : 0;
+
+      // 防跑分 + 第二家为对家架桥出大 + 上次同门对家未出分则不大
+      const remainingOppsHere = remainingActors.filter(pos => !isPartnerPos(player.position, pos));
+      const remainingPartnerHere = remainingActors.find(pos => isPartnerPos(player.position, pos)) || null;
+      const lastSeat = remainingActors.length > 0 ? remainingActors[remainingActors.length - 1] : null;
+      const lastSeatIsOpp = !!(lastSeat && !isPartnerPos(player.position, lastSeat));
+      const isSecondSeat = roundPlays.length === 1;
+      const suitScoreTotal = (memory.unknownScoreByBucket && memory.unknownScoreByBucket[leadBucket]) || 0;
+      const suitScoreCards = (memory.unknownScoreCountByBucket && memory.unknownScoreCountByBucket[leadBucket]) || 0;
+      const offScoreCards = Math.max(0, memory.unknownCards.filter(c => getCardScore(c.value) > 0 && !isMainCard(c, trumpSuit, currentLevel)).length);
+      const totalUnknown = Math.max(1, memory.unknownCards.length);
+      partnerNoScoreSignal = !!(memory.partnerNoScoreBuckets && memory.partnerNoScoreBuckets.has(leadBucket));
+
+      if (remainingOppsHere.length > 0 && suitScoreCards > 0) {
+        if (lastSeatIsOpp) {
+          const lastVoidLead = !!(memory.knownVoids[lastSeat] && memory.knownVoids[lastSeat].has(leadBucket));
+          const targetCnt = lastVoidLead ? offScoreCards : suitScoreCards;
+          lastOppHasScoreProb = hypergeomAtLeastOne(totalUnknown, targetCnt, memory.seatHandCounts[lastSeat] || 0);
+        }
+        if (isSecondSeat && remainingPartnerHere && !partnerNoScoreSignal) {
+          const pVoidLead = !!(memory.knownVoids[remainingPartnerHere] && memory.knownVoids[remainingPartnerHere].has(leadBucket));
+          const targetCnt = pVoidLead ? offScoreCards : suitScoreCards;
+          partnerHasScoreProb = hypergeomAtLeastOne(totalUnknown, targetCnt, memory.seatHandCounts[remainingPartnerHere] || 0);
+        }
+      }
+
+      const isRuff = cand.kind === 'ruff_min' || cand.kind === 'ruff_top';
+      const antiRunFactor = (effIsMain || isRuff) ? 0 : 1.0;
+      let antiRunTriggered = false;
+      if (partnerNoScoreSignal && memory.tableScore < 10 && !effIsMain) {
+        // 上一次同门对家没出分，不大：强力偏向最小压制省牌
+        if (cand.kind === 'beat_min') conserveBonus += 8;
+        if (cand.kind === 'beat_top') wasteTopPenalty += 8;
+      } else if (!partnerNoScoreSignal && antiRunFactor > 0 && remainingOppsHere.length > 0 && suitScoreTotal > 0 && winProb > 0.35) {
+        const antiRunBonus = lastSeatIsOpp
+          ? lastOppHasScoreProb * (memory.tableScore > 0 ? 24 : 20) * (winProb - 0.35) * antiRunFactor * scoreStakes
+          : 0;
+        const partnerBridgeBonus = (isSecondSeat && remainingPartnerHere)
+          ? partnerHasScoreProb * 24 * (winProb - 0.35) * antiRunFactor * scoreStakes
+          : 0;
+        const bonusSum = antiRunBonus + partnerBridgeBonus;
+        if ((lastOppHasScoreProb > 0.25 || partnerHasScoreProb > 0.25) && !effIsMain) {
+          conserveBonus = 0;
+          wasteTopPenalty = 0;
+        }
+        if (bonusSum > 2.5 && !effIsMain) {
+          antiRunTriggered = true;
+        }
+        utility += bonusSum;
+      }
+
       utility += expectedScoreGain + winProb * tempoBonus + conserveBonus - wasteTopPenalty - cardSpendCost - splitPenalty * 0.7;
 
       if (cand.kind === 'ruff_min' || cand.kind === 'ruff_top') {
@@ -814,6 +904,18 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
         reason = memory.tableScore > 0
           ? `缺门用最小主牌抢夺桌面 ${memory.tableScore} 分`
           : '副牌缺门以主牌毙牌夺取先手';
+      } else if (partnerNoScoreSignal && memory.tableScore < 10 && !effIsMain) {
+        actionLabel = '省牌控节奏';
+        reason = '上一次同门对家未出分，以最小可赢牌压制节省大牌';
+      } else if (antiRunTriggered) {
+        actionLabel = '出大防跑分';
+        if (isSecondSeat && partnerHasScoreProb > 0.2 && lastOppHasScoreProb > 0.2) {
+          reason = '第2家抢大控牌，既接对家送分又防末家跑分';
+        } else if (isSecondSeat && partnerHasScoreProb > 0.2) {
+          reason = '第2家出大牌架桥，接应后位对家送分';
+        } else {
+          reason = '后位末家仍可能藏分，出大牌稳控防跑分';
+        }
       } else if (prevTeamWinning) {
         actionLabel = '压牌保驾稳赢';
         reason = `队友牌力偏危（后位被压 ${Math.round(beatInfo.oppBeatProb * 100)}%），补压稳住本墩`;
@@ -865,7 +967,10 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
     totalTrickScore,
     expectedScoreGain,
     actionLabel,
-    reason
+    reason,
+    partnerNoScoreSignal,
+    lastOppHasScoreProb,
+    partnerHasScoreProb
   };
 }
 
@@ -1218,7 +1323,10 @@ function computeVipHint(player, gs) {
     remainingOutsideScore: memory.remainingOutsideScore,
     knownVoidHits: best.beatInfo.knownVoidHits,
     rolloutWorlds: pimc.worldsUsed,
-    isMasterCard: best.beatInfo.isMasterCard
+    isMasterCard: best.beatInfo.isMasterCard,
+    partnerNoScoreSignal: !!best.partnerNoScoreSignal,
+    lastOppHasScoreProb: Math.round(clamp(0, 100, (best.lastOppHasScoreProb || 0) * 100)),
+    partnerHasScoreProb: Math.round(clamp(0, 100, (best.partnerHasScoreProb || 0) * 100))
   };
 
   return {
