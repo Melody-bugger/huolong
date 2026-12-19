@@ -1366,8 +1366,8 @@ function tryBotAutoDeclareJoker(roomId, playerIdx) {
 
   const hasDeclarer = gs.declarer && typeof gs.declarer.playerIdx === 'number';
   if (hasDeclarer) {
-    // 自己或对家已亮主，绝不反亮
-    if (gs.declarer.playerIdx === playerIdx || (gs.declarer.playerIdx % 2) === (playerIdx % 2)) return;
+    // 自己或对家已亮主，绝不反亮（严格按物理座位分队）
+    if (gs.declarer.playerIdx === playerIdx || getTeamOfPlayer(room, gs.declarer.playerIdx) === getTeamOfPlayer(room, playerIdx)) return;
   }
   if (!shouldBotDeclareJoker(player, gs)) return;
 
@@ -2095,7 +2095,11 @@ function scheduleBotJokerClaim(room, roomId, playerIdx) {
     if (!r || !r.gameState || r.gameState.phase !== 'jokerClaim') return;
     const choices = r.gameState.jokerClaimChoices || [];
     if (choices[playerIdx] !== null && choices[playerIdx] !== undefined) return;
-    const claimCount = getAutoJokerClaimCount(player, r.gameState);
+    const amBankerTeam = getTeamOfPlayer(r, playerIdx) === getTeamOfPlayer(r, r.gameState.bankerIndex);
+    const claimCount = getAutoJokerClaimCount(player, {
+      trumpSuit: r.gameState.trumpSuit,
+      currentLevel: r.gameState.currentLevel
+    }, { amBankerTeam });
     applyJokerClaimChoice(r, roomId, playerIdx, claimCount, player.ws);
   }, 400 + playerIdx * 200);
 }

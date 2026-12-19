@@ -1,20 +1,20 @@
 /**
  * 攉龙 AI 复式发牌（Duplicate Deal）多版本对照基准测试
  * 同一副牌交换庄闲座位各打一局，彻底消除发牌运气偏差，严格检验各代策略净收益提升。
- * 运行：npm run test:ai-bench
+ * 运行：npm run test:ai-bench（可通过 BENCH_DEALS=32 调整副数）
  */
 const assert = require('assert');
 const {
   SUITS,
   LEVEL_ORDER,
   createDeck,
+  isMainCard,
   getCardScore
 } = require('../games/huolong/rules');
 const { getAutoBuryCards, getHintCards } = require('../games/huolong/bot');
 const {
   SEAT_TURN_ORDER,
   findCurrentRoundWinner,
-  isPartnerPos,
   evaluateTerminalPayoff
 } = require('../games/huolong/hint-ai');
 
@@ -45,11 +45,12 @@ function generateDeals(count) {
     const deck = seededShuffle(createDeck(), rng);
     const trumpSuit = SUITS[i % SUITS.length];
     const currentLevel = LEVEL_ORDER[(i * 3) % LEVEL_ORDER.length];
+    // 按 SEAT_TURN_ORDER ['top', 'left', 'bottom', 'right'] 依次切分 39 张手牌
     const baseHands = {
       top: deck.slice(0, 39),
-      right: deck.slice(39, 78),
+      left: deck.slice(39, 78),
       bottom: deck.slice(78, 117),
-      left: deck.slice(117, 156)
+      right: deck.slice(117, 156)
     };
     const rawBottom = deck.slice(156, 162);
     // 庄家（top）使用统一智能扣底，确保双方在同一手牌起点对抗
@@ -64,9 +65,9 @@ function generateDeals(count) {
       currentLevel,
       hands: {
         top: bankerHand,
-        right: baseHands.right,
+        left: baseHands.left,
         bottom: baseHands.bottom,
-        left: baseHands.left
+        right: baseHands.right
       },
       bottomCards: buriedCards
     });
@@ -74,18 +75,19 @@ function generateDeals(count) {
   return deals;
 }
 
-function playSingleDeal(deal, bankerAlgo, idleAlgo) {
+function playSingleDeal(deal, bankerAlgo, idleAlgo, hintOpts = {}) {
   const hands = {
     top: [...deal.hands.top],
-    right: [...deal.hands.right],
+    left: [...deal.hands.left],
     bottom: [...deal.hands.bottom],
-    left: [...deal.hands.left]
+    right: [...deal.hands.right]
   };
   const bankerPosition = 'top';
-  const playerRoundScores = [0, 0, 0, 0]; // 索引按 SEAT_TURN_ORDER: top=0, right=1, bottom=2, left=3
-  const playHistory = [];
+  let idleScore = 0;
+  const playedHistory = [];
   let leaderIdx = 0; // 庄家首攻
   let lastWinnerPos = 'top';
+  const bottomBigJokers = deal.bottomCards.filter(c => c.jokerType === 'big').length;
 
   for (let trick = 0; trick < 39; trick++) {
     if (hands[SEAT_TURN_ORDER[leaderIdx]].length === 0) break;
@@ -96,15 +98,24 @@ function playSingleDeal(deal, bankerAlgo, idleAlgo) {
       const isBankerTeam = pos === 'top' || pos === 'bottom';
       const algo = isBankerTeam ? bankerAlgo : idleAlgo;
       const isVip = algo !== 'basic';
+      // 严格对齐 bottomCardsClientPayload：无大王仅庄家可见，含大王全员可见
+      const canSeeBottom = pos === bankerPosition || bottomBigJokers > 0;
 
       const gs = {
         trumpSuit: deal.trumpSuit,
         currentLevel: deal.currentLevel,
         bankerPosition,
         roundPlays,
-        playHistory,
-        playerRoundScores,
-        visibleBottomCards: null
+        playedHistory,
+        idleScore,
+        handCounts: {
+          top: hands.top.length,
+          left: hands.left.length,
+          bottom: hands.bottom.length,
+          right: hands.right.length
+        },
+        visibleBottomCards: canSeeBottom ? deal.bottomCards : null,
+        bottomBigJokers: canSeeBottom ? bottomBigJokers : 0
       };
       const player = {
         position: pos,
@@ -113,8 +124,8 @@ function playSingleDeal(deal, bankerAlgo, idleAlgo) {
       const res = getHintCards(player, gs, {
         isVip,
         algoVersion: isVip ? algo : undefined,
-        worldCount: 8,
-        maxThinkMs: 500
+        worldCount: hintOpts.worldCount ?? 8,
+        maxThinkMs: hintOpts.maxThinkMs ?? 500
       });
       const idSet = new Set(res.cardIds);
       const played = hands[pos].filter(c => idSet.has(c.id));
@@ -125,7 +136,16 @@ function playSingleDeal(deal, bankerAlgo, idleAlgo) {
       hands[pos] = hands[pos].filter(c => !playedSet.has(c.id));
 
       roundPlays.push({ position: pos, cards: played });
-      playHistory.push({ position: pos, cards: played });
+      const leadCard = (roundPlays[0] && roundPlays[0].cards && roundPlays[0].cards[0]) || played[0];
+      const leadIsMain = isMainCard(leadCard, deal.trumpSuit, deal.currentLevel);
+      playedHistory.push({
+        playerIndex: seatIdx,
+        position: pos,
+        leadSuit: leadIsMain ? '__main__' : leadCard.suit,
+        leadIsMain,
+        leadCount: roundPlays[0].cards.length,
+        cards: played
+      });
     }
 
     const winner = findCurrentRoundWinner(roundPlays, deal.trumpSuit, deal.currentLevel);
@@ -135,15 +155,15 @@ function playSingleDeal(deal, bankerAlgo, idleAlgo) {
       (sum, rp) => sum + rp.cards.reduce((s, c) => s + getCardScore(c.value), 0),
       0
     );
-    playerRoundScores[winnerIdx] += trickScore;
+    if (lastWinnerPos === 'left' || lastWinnerPos === 'right') {
+      idleScore += trickScore;
+    }
     leaderIdx = winnerIdx;
   }
 
-  const idleScore = playerRoundScores[1] + playerRoundScores[3];
   const lastIsBanker = lastWinnerPos === 'top' || lastWinnerPos === 'bottom';
   const kouDi = !lastIsBanker;
   const bottomScore = deal.bottomCards.reduce((s, c) => s + getCardScore(c.value), 0);
-  const bottomBigJokers = deal.bottomCards.filter(c => c.jokerType === 'big').length;
   const finalIdleScore = kouDi ? idleScore + bottomScore : idleScore;
 
   return {
@@ -154,7 +174,7 @@ function playSingleDeal(deal, bankerAlgo, idleAlgo) {
   };
 }
 
-function runDuplicateMatchup(deals, algoA, algoB) {
+function runDuplicateMatchup(deals, algoA, algoB, hintOpts = {}) {
   const start = Date.now();
   let totalDiff = 0;
   let winDeals = 0;
@@ -162,9 +182,9 @@ function runDuplicateMatchup(deals, algoA, algoB) {
 
   for (const deal of deals) {
     // 局 1：A 坐庄，B 坐闲
-    const m1 = playSingleDeal(deal, algoA, algoB);
+    const m1 = playSingleDeal(deal, algoA, algoB, hintOpts);
     // 局 2：B 坐庄，A 坐闲
-    const m2 = playSingleDeal(deal, algoB, algoA);
+    const m2 = playSingleDeal(deal, algoB, algoA, hintOpts);
 
     const aNet = (m1.bankerPayoff + m2.idlePayoff) / 2;
     const bNet = (m1.idlePayoff + m2.bankerPayoff) / 2;
@@ -186,8 +206,17 @@ function runDuplicateMatchup(deals, algoA, algoB) {
   };
 }
 
+function printMatchupRow(r) {
+  const sign = r.avgDiff >= 0 ? '+' : '';
+  console.log(
+    `  ${r.algoA.padEnd(8)} vs ${r.algoB.padEnd(8)} | 场均净胜分差: ${sign}${r.avgDiff.toFixed(2).padStart(6)} | 胜/平/负副数: ${r.winDeals}/${r.tieDeals}/${r.lossDeals} | 耗时: ${r.elapsedMs}ms`
+  );
+}
+
 function main() {
-  const deals = generateDeals(16);
+  const dealCount = Math.max(8, Number(process.env.BENCH_DEALS) || 64);
+  const deals = generateDeals(dealCount);
+  const detOpts = { worldCount: 8, maxThinkMs: 500 };
   const matchups = [
     ['v1', 'stage58'],
     ['v2', 'v1'],
@@ -196,16 +225,22 @@ function main() {
     ['v3', 'basic']
   ];
 
-  console.log(`\n=== 攉龙 AI 复式发牌对比基准测试（${deals.length} 副牌 × 2 局交换庄闲） ===`);
+  console.log(`\n=== 攉龙 AI 复式发牌对比基准测试（${deals.length} 副牌 × 2 局交换庄闲，确定性档位 8 世界） ===`);
   const results = [];
   for (const [a, b] of matchups) {
-    const r = runDuplicateMatchup(deals, a, b);
+    const r = runDuplicateMatchup(deals, a, b, detOpts);
     results.push(r);
-    const sign = r.avgDiff >= 0 ? '+' : '';
-    console.log(
-      `  ${r.algoA.padEnd(8)} vs ${r.algoB.padEnd(8)} | 场均净胜分差: ${sign}${r.avgDiff.toFixed(2).padStart(6)} | 胜/平/负副数: ${r.winDeals}/${r.tieDeals}/${r.lossDeals} | 耗时: ${r.elapsedMs}ms`
-    );
+    printMatchupRow(r);
   }
+
+  const onlineDeals = deals.slice(0, Math.min(32, deals.length));
+  console.log(`\n--- 线上算力对照档位（${onlineDeals.length} 副牌） ---`);
+  const botOnlineRes = runDuplicateMatchup(onlineDeals, 'v3', 'stage58', { worldCount: 10, maxThinkMs: 8 });
+  console.log('  [机器人 8ms/10世界]');
+  printMatchupRow(botOnlineRes);
+  const vipOnlineRes = runDuplicateMatchup(onlineDeals, 'v3', 'stage58', { worldCount: 18, maxThinkMs: 18 });
+  console.log('  [VIP提示 18ms/18世界]');
+  printMatchupRow(vipOnlineRes);
 
   for (const r of results) {
     assert(
@@ -213,7 +248,17 @@ function main() {
       `预期 ${r.algoA} 复式场均净胜分高于 ${r.algoB}，实际为 ${r.avgDiff.toFixed(2)}`
     );
   }
-  console.log('✅ 全部版本复式发牌对比检验通过：V3 > V2 > V1 > Stage58 > Basic！\n');
+  assert(botOnlineRes.avgDiff > 0, `预期线上机器人档位(8ms/10) v3 高于 stage58，实际为 ${botOnlineRes.avgDiff.toFixed(2)}`);
+  assert(vipOnlineRes.avgDiff > 0, `预期线上VIP档位(18ms/18) v3 高于 stage58，实际为 ${vipOnlineRes.avgDiff.toFixed(2)}`);
+  console.log('✅ 全部版本及线上算力档位复式发牌对比检验通过：V3 > V2 > V1 > Stage58 > Basic！\n');
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  generateDeals,
+  playSingleDeal,
+  runDuplicateMatchup
+};

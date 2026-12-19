@@ -1186,7 +1186,10 @@ test('全生命周期接管与 V3 默认接入校验（亮主、扣王、强主�
           { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
           { id: '1BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
           { id: '0SJ', suit: 'joker', value: 'SJ', isJoker: true, jokerType: 'small' },
-          { id: '0club3', suit: 'club', value: '3', isJoker: false }
+          { id: '0club3', suit: 'club', value: '3', isJoker: false },
+          { id: '0club6', suit: 'club', value: '6', isJoker: false },
+          { id: '0club7', suit: 'club', value: '7', isJoker: false },
+          { id: '0club8', suit: 'club', value: '8', isJoker: false }
         ]
       },
       { currentLevel: '3', dealRound: 15, declarer: { playerIdx: 1 } }
@@ -1237,6 +1240,89 @@ test('全生命周期接管与 V3 默认接入校验（亮主、扣王、强主�
   const hDefault = bot.getHintCards({ hand: sampleHand, position: 'bottom' }, sampleGs, { isVip: true });
   const hV3 = bot.getHintCards({ hand: sampleHand, position: 'bottom' }, sampleGs, { isVip: true, algoVersion: 'v3' });
   assert.deepStrictEqual(hDefault.cardIds, hV3.cardIds);
+});
+
+test('splitPenalty 主副牌区分：垫牌时优先拆小主对而非拆副牌 A 对', () => {
+  // 对手出方块 A 压不过，手牌只有 1 对小主(黑桃44)和 1 对副牌A(红桃AA)及 1 张小主5
+  // 需垫 1 张时（或者跟对子/单张）：跟单张红桃/草花缺门，需垫1张时应垫小主 4（非分非A），绝不拆红桃 AA
+  const hand = [
+    { id: '0spade4', suit: 'spade', value: '4', isJoker: false },
+    { id: '1spade4', suit: 'spade', value: '4', isJoker: false },
+    { id: '0heartA', suit: 'heart', value: 'A', isJoker: false },
+    { id: '1heartA', suit: 'heart', value: 'A', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 6, left: 6, bottom: 4, right: 5 },
+    roundPlays: [
+      { position: 'right', cards: [{ id: '0diamondA', suit: 'diamond', value: 'A', isJoker: false }] }
+    ]
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.ok(hint.cardIds[0].endsWith('spade4'), '小主牌4拆对惩罚低于副牌A对，优先垫出小主4保留AA');
+});
+
+test('shouldBotDeclareJoker 反亮花色评估：识别第2张大王后为短门时拒绝盲目反亮', () => {
+  // 第 2 张大王后面紧跟红桃 4（且全手仅 2 张红桃），即使有 2 张大王+其他花色长门也不应反亮到红桃短门
+  const shortTargetHand = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0club3', suit: 'club', value: '3', isJoker: false },
+    { id: '1BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0heart4', suit: 'heart', value: '4', isJoker: false },
+    { id: '0heart5', suit: 'heart', value: '5', isJoker: false },
+    { id: '0spade6', suit: 'spade', value: '6', isJoker: false },
+    { id: '0spade7', suit: 'spade', value: '7', isJoker: false },
+    { id: '0spade8', suit: 'spade', value: '8', isJoker: false },
+    { id: '0spade9', suit: 'spade', value: '9', isJoker: false },
+    { id: '0spadeJ', suit: 'spade', value: 'J', isJoker: false }
+  ];
+  assert.strictEqual(
+    bot.shouldBotDeclareJoker({ hand: shortTargetHand }, { currentLevel: '3', dealRound: 20, declarer: { playerIdx: 1 } }),
+    false,
+    '第2张大王后实际定主花色仅2张短门，拒绝反亮'
+  );
+
+  // 若第 2 张大王后紧跟黑桃（手牌有 5 张黑桃长门），允许反亮
+  const longTargetHand = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '1BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0spade6', suit: 'spade', value: '6', isJoker: false },
+    { id: '0spade7', suit: 'spade', value: '7', isJoker: false },
+    { id: '0spade8', suit: 'spade', value: '8', isJoker: false },
+    { id: '0spade9', suit: 'spade', value: '9', isJoker: false },
+    { id: '0spadeJ', suit: 'spade', value: 'J', isJoker: false }
+  ];
+  assert.strictEqual(
+    bot.shouldBotDeclareJoker({ hand: longTargetHand }, { currentLevel: '3', dealRound: 20, declarer: { playerIdx: 1 } }),
+    true,
+    '第2张大王后实际定主花色有5张长门，允许反亮'
+  );
+});
+
+test('getAutoJokerClaimCount 区分 2/3 张大王与庄家队/闲家队阈值', () => {
+  const mkTrumps = (n) => Array.from({ length: n }, (_, i) => ({ id: `s${i}`, suit: 'spade', value: '6', isJoker: false }));
+  // 2 张大王 + 12 张主（共 14 张主）：庄家队扣 1，闲家队（14张刚好达阈值>=14）扣 1；10 张普通主（共12张）：庄家队扣1、闲家队不扣
+  const hand12 = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '1BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    ...mkTrumps(10)
+  ];
+  assert.strictEqual(bot.getAutoJokerClaimCount({ hand: hand12 }, { trumpSuit: 'spade', currentLevel: '3' }, { amBankerTeam: true }), 1);
+  assert.strictEqual(bot.getAutoJokerClaimCount({ hand: hand12 }, { trumpSuit: 'spade', currentLevel: '3' }, { amBankerTeam: false }), 0);
+
+  // 3 张大王 + 10 张普通主（共 13 张主）：庄家/闲家均扣 2（留 1 张大王稳拿末墩）
+  const hand3BJ = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '1BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '2BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    ...mkTrumps(10)
+  ];
+  assert.strictEqual(bot.getAutoJokerClaimCount({ hand: hand3BJ }, { trumpSuit: 'spade', currentLevel: '3' }, { amBankerTeam: true }), 2);
+  assert.strictEqual(bot.getAutoJokerClaimCount({ hand: hand3BJ }, { trumpSuit: 'spade', currentLevel: '3' }, { amBankerTeam: false }), 2);
 });
 
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

@@ -205,6 +205,6 @@
 - **引擎进程池与优雅停机**：三大棋类引擎统一基于 `BaseEnginePool` 管理，支持健康状态检测、异常回收与进程退出（`SIGINT`/`SIGTERM`）时彻底释放所有子进程防止僵尸进程泄漏。
 - **健康检查与分级日志**：提供 `/health` 监控接口实时输出在线 WS 数、活跃房间数与内存占用；支持 `LOG_LEVEL` 日志分级与按需运维备份/部署（详见 `DEPLOY.md` 与 `DATABASE.md`）。
 - **攉龙三代进阶 AI 与全生命周期接管**：
-  - `app/games/huolong/hint-ai.js` 默认启用 **V3 锦标赛级策略**（支持 `options.algoVersion` 在 `stage58` / `v1` / `v2` / `v3` 间对照），依次覆盖 V1 干净压牌与保大牌清短门/禁无意义压队友、V2 庄闲角色感知清主与递刀喂对家毙、V3 残局末 2 墩绝顶大主锁底、绝顶主牌对子高效清主、闲家保留大小王与残局双倍 PIMC 推演；
-  - `app/games/huolong/bot.js` 与 `index.js` 实现全生命周期智能接管：`shouldBotDeclareJoker`（绝不反亮对家）、`getAutoJokerClaimCount`（覆盖 `isBot` 与断线/手动 `autoPlay` 玩家）、`getAutoBuryCards`（强主 `>=15` 且顶主 `>=4` 时顺手埋短门散 `5`/`10`）以及 `executeAutoPlay` / `handleRequestHint` 全量接入 V3；
-  - 提供 `npm run test:ai-bench` 16 副牌复式发牌（交换庄闲）对比基准测试，确保每次策略迭代均有可量化的净胜分提升。
+  - `app/games/huolong/hint-ai.js` 默认启用 **V3 锦标赛级策略**（支持 `options.algoVersion` 在 `stage58` / `v1` / `v2` / `v3` 间对照），依次覆盖 V1 干净压牌与保大牌清短门/禁无意义压队友、V2 庄闲角色感知清主与递刀喂对家毙、V3 残局末 2 墩绝顶大主锁底、绝顶主牌对子高效清主、闲家保留大小王、主副牌区分 `splitPenalty`、均值中心化 PIMC 量纲对齐、战术多样性候选筛选与软约束世界采样；
+  - `app/games/huolong/bot.js` 与 `index.js` 实现全生命周期智能接管：`shouldBotDeclareJoker`（结合 `getSuitForNthJoker` 实际亮出花色长度防反亮短门，严格按物理座位分队不反亮对家）、`getAutoJokerClaimCount`（区分庄闲身份、2/3 张大王与主牌厚度动态决策，覆盖 `isBot` 与 `autoPlay`）、`getAutoBuryCards`（强主 `>=15` 且顶主 `>=4` 时顺手埋短门散 `5`/`10`）以及 `executeAutoPlay` / `handleRequestHint` 全量接入 V3；
+  - 提供 `npm run test:ai-bench` **64 副牌**复式发牌（交换庄闲）对比基准测试及线上算力（`8ms/10`、`18ms/18`）对照评估，确保每次策略迭代均有可量化的净胜分提升。

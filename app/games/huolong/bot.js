@@ -4,7 +4,8 @@
 const {
   isMainCard,
   getCardScore,
-  getCardPower
+  getCardPower,
+  getSuitForNthJoker
 } = require('./rules');
 const { computeVipHint } = require('./hint-ai');
 
@@ -191,15 +192,22 @@ function getHintCards(player, gs, options = {}) {
 }
 
 /**
- * 机器人/托管亮主决策（首局抢亮阶段）
+ * 机器人/托管亮主决策（首局抢亮阶段，结合实际定主花色长度评估）
  */
 function shouldBotDeclareJoker(player, gs) {
   const hand = (player && Array.isArray(player.hand)) ? player.hand : [];
   if (hand.length === 0 || !gs) return false;
-  const bigJokerCount = hand.filter(c => c.jokerType === 'big').length;
+  const bigIndexes = [];
+  for (let i = 0; i < hand.length; i++) {
+    if (hand[i] && hand[i].jokerType === 'big') bigIndexes.push(i);
+  }
+  const bigJokerCount = bigIndexes.length;
   if (bigJokerCount < 1) return false;
 
-  const hasDeclarer = gs.declarer && typeof gs.declarer.playerIdx === 'number';
+  const hasDeclarer = Boolean(gs.declarer && typeof gs.declarer.playerIdx === 'number');
+  const declareWithCount = hasDeclarer ? 2 : 1;
+  if (hasDeclarer && bigJokerCount < 2) return false;
+
   const levelCount = hand.filter(c => c.value === gs.currentLevel).length;
   const smallJokerCount = hand.filter(c => c.jokerType === 'small').length;
   const suitCounts = { spade: 0, heart: 0, diamond: 0, club: 0 };
@@ -208,27 +216,60 @@ function shouldBotDeclareJoker(player, gs) {
   }
   const maxSuitCount = Math.max(0, ...Object.values(suitCounts));
 
+  // 检查第 declareWithCount 张大王之后是否已有非王牌，从而确定实际会亮出的花色
+  const nthBigIdx = bigIndexes[Math.min(declareWithCount - 1, bigIndexes.length - 1)];
+  let hasNonJokerAfter = false;
+  for (let i = nthBigIdx + 1; i < hand.length; i++) {
+    if (hand[i] && !hand[i].isJoker) {
+      hasNonJokerAfter = true;
+      break;
+    }
+  }
+  const targetSuit = hasNonJokerAfter ? getSuitForNthJoker(player, declareWithCount) : null;
+  const targetSuitCount = targetSuit ? (suitCounts[targetSuit] || 0) : null;
+
   if (hasDeclarer) {
-    // 已有他人亮主时，需 >= 2 张大王且具备一定主牌/级牌支撑才反亮
-    return bigJokerCount >= 2 && (smallJokerCount + levelCount >= 2 || maxSuitCount >= 5);
+    // 反亮他人时：若花色已确定，严禁反亮到短门（需 >=4 张或 >=3 张配极强王/级牌）
+    if (targetSuitCount !== null) {
+      return targetSuitCount >= 4 || (targetSuitCount >= 3 && smallJokerCount + levelCount >= 3);
+    }
+    return smallJokerCount + levelCount >= 2 || maxSuitCount >= 5;
   }
 
-  if (bigJokerCount >= 2) return true;
   const dealRound = Number(gs.dealRound || 0);
+  if (targetSuitCount !== null && targetSuitCount <= 1 && dealRound < 25 && bigJokerCount === 1) {
+    return false;
+  }
+  if (bigJokerCount >= 2) return true;
   if (dealRound >= 20) return true;
   return levelCount >= 2 || maxSuitCount >= 5;
 }
 
 /**
- * 机器人/托管扣王索牌数量决策
+ * 机器人/托管扣王索牌数量决策（区分庄闲身份、大王数与主牌厚度）
  */
-function getAutoJokerClaimCount(player, gs) {
+function getAutoJokerClaimCount(player, gs, ctx = {}) {
   const hand = (player && Array.isArray(player.hand)) ? player.hand : [];
   if (hand.length === 0 || !gs) return 0;
   const bigJokerCount = hand.filter(c => c.jokerType === 'big').length;
-  if (bigJokerCount < 2) return 0;
+  if (bigJokerCount <= 1) return 0;
+
+  const amBankerTeam = Boolean(ctx && ctx.amBankerTeam);
   const trumpCount = hand.filter(c => isMainCard(c, gs.trumpSuit, gs.currentLevel)).length;
-  return trumpCount >= 10 ? 1 : 0;
+  const smallJokerCount = hand.filter(c => c.jokerType === 'small').length;
+  const levelCount = hand.filter(c => c.value === gs.currentLevel).length;
+
+  if (bigJokerCount === 2) {
+    if (amBankerTeam) {
+      return (trumpCount >= 12 || (trumpCount >= 10 && smallJokerCount + levelCount >= 3)) ? 1 : 0;
+    }
+    return (trumpCount >= 14 || (trumpCount >= 12 && smallJokerCount + levelCount >= 3)) ? 1 : 0;
+  }
+
+  // bigJokerCount >= 3
+  if (amBankerTeam && trumpCount >= 16 && smallJokerCount >= 2) return 3;
+  if (amBankerTeam ? trumpCount >= 11 : trumpCount >= 13) return 2;
+  return trumpCount >= 9 ? 1 : 0;
 }
 
 module.exports = {

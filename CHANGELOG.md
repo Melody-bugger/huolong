@@ -794,3 +794,23 @@
   - 写入 `AGENTS.md` 第 5 节命令与第 6 节长期记忆（以后每次 AI 策略优化必须跑复式对比测试并逐一核查服务端全部机器人/托管/提示入口）；
   - `app/scripts/test-huolong-rules.js` 新增 6 项 V1–V3 与全生命周期接管单测（攉龙单测增至 42 项）。
 - **验证结果**：`npm run lint` **0 报错**、`npm run test:rules` **71/71 通过**（攉龙 42 + 棋类 14 + SQLite 8 + 安全 7）、`npm run test:ai-bench` **5 组复式对比全胜**、`npm run test:mobile` **32/32 通过**、`npm run verify` **209/209 全部通过（失败 0 项）**、`npm audit --omit=dev` **0 漏洞**。
+
+---
+
+## [阶段 62] 攉龙 AI 基准字段修复、64 副牌消融调优与 PIMC / 亮主扣王结构性升级
+- **P0 修复复式基准测试字段（`app/scripts/benchmark-huolong-ai.js`）**：
+  - 修复原基准漏传 `playedHistory`、`idleScore`、`handCounts`、`leadSuit`/`leadIsMain` 与 `visibleBottomCards` 导致零记牌/零断门推断的 Bug，全面对齐 `index.js` 的 `buildPublicHintGs` 与 `recordPlayedHistory`；
+  - 默认样本扩至 **64 副牌**（支持 `BENCH_DEALS` 配置），新增 **32 副牌线上算力对照档位**（机器人 `8ms/10世界`、VIP 提示 `18ms/18世界`）；
+  - 修复后旧版基线实测：`v1 vs stage58` `+0.31`、`v2 vs v1` `+0.31`、`v3 vs v2` **`-0.50`**（10/40/14）。
+- **64 副牌消融实验与结构性修复（`app/games/huolong/hint-ai.js`）**：
+  - 消融验证并调整负收益项：回退 V3 对 `10` 分牌 `> 0.22` 的过严顺分拦截（曾致 `-0.59` 回退），弱化 V2 庄家单张级牌强行清主（`>=11` 绝顶主再清，`+6`）与递刀权重（`+8`），保留闲家单出王限制、主对高效清主与末 2 墩大主锁底等正收益规则；
+  - 修复 `splitPenalty` 主副牌误判（主牌 3/4 拆对不再误按 `>= VALUE_RANK.Q` 高阶惩罚）与 `prevWinner.power` 主副牌阈值混淆；
+  - 统一 `utility` 与 PIMC `avgRollout` 量纲（均值中心化 + 尺度对齐增量，且仅在 `topForRollout` 内择优消除未推演候选越级 Bug），低算力预算（`<=12ms`）下避免残局候选/世界数膨胀超时，低世界数（`<3`）缩减推演权重；
+  - 新增 `selectRolloutCandidates` 首出战术多样性筛选、升级 `fastFollowPlay`/`fastLeadPlay` 感知 `knownVoids`/`120 分红线`/底牌大王，并优化 `sampleWorldHands`（预计算埋底倾向加权、按断门数分桶排序与对家行为信号软加权）。
+- **外围决策与入口修复（`app/games/huolong/bot.js`、`index.js`）**：
+  - `shouldBotDeclareJoker` 接入 `getSuitForNthJoker` 实际亮出花色长度评估，严禁盲目反亮到短门；`index.js` 改用 `getTeamOfPlayer` 按物理座位分队；
+  - `getAutoJokerClaimCount` 区分庄闲身份、2/3 张大王与主牌厚度动态决策，`scheduleBotJokerClaim` 仅传入公开 `amBankerTeam` 与主牌信息；
+  - `app/scripts/test-huolong-rules.js` 新增 3 项专项单测（攉龙单测增至 **45 项**）。
+- **复式实测对比（修复字段后 64 副牌确定性 + 32 副牌线上算力）**：
+  - 64 副牌确定性档位：`v1 vs stage58` **`+3.78`**（18/39/7）、`v2 vs v1` **`+2.88`**（11/51/2）、`v3 vs v2` **`+0.16`**（10/44/10）、`v3 vs stage58` **`+0.19`**（14/40/10）、`v3 vs basic` **`+45.59`**（63/1/0）；
+  - 32 副牌线上算力档位：`[机器人 8ms/10世界]` `v3 vs stage58` **`+2.13`**（8/20/4）、`[VIP提示 18ms/18世界]` `v3 vs stage58` **`+2.94`**（8/16/8）。
