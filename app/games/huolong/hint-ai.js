@@ -474,6 +474,11 @@ function computeBottomVsScoreTradeoff(player, gs, memory, situation, W) {
     );
   }
 
+  // 修正 keepBottomProb 末期失真：场外已无主牌且己方有主时，保底概率极高
+  if (unknownMainCount === 0 && myMainCount >= 1) {
+    keepBottomProb = Math.max(keepBottomProb, 0.90);
+  }
+
   // 3. 底牌价值因子 bottomValueFactor
   const knownBJ = memory.bottomBigJokers || 0;
   let bottomDelta, bottomValueFactor;
@@ -491,7 +496,13 @@ function computeBottomVsScoreTradeoff(player, gs, memory, situation, W) {
     bottomValueFactor = W.bottomValueFactor0 || 1.0;
   }
 
-  // 4. 三种核心情形的统一动态权衡
+  // 4. 四象限「胜/平/止损」权衡（替代原三情形）
+  
+  // 新增关键状态信号
+  const blowoutPossible = amBankerTeam
+    ? (idleScore === 0 && tricksLeft <= 12)  // 庄家视角：闲家零分且剩余墩数不多
+    : ((idleScore + memory.remainingOutsideScore + memory.tableScore) >= 300);  // 闲家视角：理论总分可达300
+  
   const scoreDefenseDoomed = idleReach120Prob >= (W.idleReach120ProbDoomed || 0.84);
   const scoreLocked = amBankerTeam
     ? (idleReach120Prob <= (W.idleReach120ProbLocked || 0.12))
@@ -502,30 +513,38 @@ function computeBottomVsScoreTradeoff(player, gs, memory, situation, W) {
     : (scoreChaseHopeless || scoreLocked);
 
   const bottomHopelessThreshold = W.bottomHopelessThreshold || 0.22;
-  const bottomContestibleThreshold = W.bottomContestibleThreshold || 0.30;
   const bottomHopeless = keepBottomProb <= bottomHopelessThreshold;
-  const bottomContestible = keepBottomProb >= bottomContestibleThreshold;
 
   let dynamicScoreStakes, bottomProtectWeight;
 
-  if (scoreLineDecided && bottomContestible) {
-    // 情形 A：保分已失守/已定局 + 保底有戏 → 转入死保底
-    if (situation.mode === 'banker_blowout_hunt') {
-      dynamicScoreStakes = 1.45;
-    } else {
-      dynamicScoreStakes = clamp(W.scoreStakesMin || 0.55, 0.72, 0.55 + keepBottomProb * 0.3);
-    }
-    bottomProtectWeight = (1.15 + keepBottomProb * 0.55) * bottomValueFactor;
-  } else if (bottomHopeless) {
-    // 情形 B：保底希望渺茫 → 果断放弃保底，优先保分/压分
-    dynamicScoreStakes = clamp(1.45, W.scoreStakesMax || 1.65, 1.45 + idleReach120Prob * 0.2);
-    bottomProtectWeight = W.bottomProtectWeightMin || 0.35;
+  // 特殊例外：庄家120已失守+底牌也基本保不住，不再死护底牌
+  const specialGiveUp = amBankerTeam && idleScore >= 120 && bottomHopeless;
+
+  if (blowoutPossible) {
+    // 象限 4：零封/300 打通冲刺局
+    dynamicScoreStakes = 1.55;
+    bottomProtectWeight = clamp(1.35, 2.20, bottomValueFactor * (1 + keepBottomProb * 0.5));
+  } else if (specialGiveUp) {
+    // 特殊例外：庄家120已失守+保底无望，及时止损
+    dynamicScoreStakes = 0.45;
+    bottomProtectWeight = 0.45;
+  } else if (scoreLineDecided && !blowoutPossible) {
+    // 象限 2：120 分已定局 · 冲抠底/死守底
+    dynamicScoreStakes = clamp(0.40, 0.65, 0.45 + 0.20 * keepBottomProb);
+    bottomProtectWeight = clamp(1.00, 2.00, (1.10 + 0.55 * keepBottomProb) * bottomValueFactor);
+  } else if (!scoreLineDecided && bottomHopeless) {
+    // 象限 3：保底无望但 120 分未定 · 保交叉止损局
+    const scoreTension = 1 - Math.abs(idleReach120Prob - 0.5);
+    dynamicScoreStakes = clamp(1.40, 1.70, 1.40 + 0.30 * scoreTension);
+    bottomProtectWeight = 0.35;  // 释放主牌保 120 分
   } else {
-    // 情形 C：双方焦灼 → 按期望收益动态平衡（平滑拱形过渡，避免断崖跳变）
-    // 使用平滑拱形：在 0.5 附近最高，两端平缓下降
-    const smoothCurve = 1 - Math.abs(idleReach120Prob - 0.5) * 0.6;
-    dynamicScoreStakes = clamp(1.25, 1.55, 1.25 + smoothCurve * 0.3);
-    bottomProtectWeight = (0.65 + keepBottomProb * 0.45) * bottomValueFactor;
+    // 象限 1：双未定 · 焦灼局（按期望收益动态平衡）
+    const scoreTension = 4 * idleReach120Prob * (1 - idleReach120Prob);
+    const bottomTension = 4 * keepBottomProb * (1 - keepBottomProb);
+    const scoreValue = 28;  // 边际分数价值
+    const bottomValue = bottomDelta;  // 边际保底价值
+    dynamicScoreStakes = clamp(0.65, 1.65, 0.70 + 0.90 * scoreTension * (scoreValue / Math.max(20, bottomValue * 0.45 + 18)));
+    bottomProtectWeight = clamp(0.35, 1.85, (0.55 + 0.75 * keepBottomProb + 0.35 * bottomTension) * bottomValueFactor);
   }
 
   // Clamp bottomProtectWeight to [min, max] before return
@@ -540,10 +559,10 @@ function computeBottomVsScoreTradeoff(player, gs, memory, situation, W) {
     bottomProtectWeight,
     scoreLineDecided,
     bottomHopeless,
-    bottomContestible,
     scoreDefenseDoomed,
     scoreLocked,
-    scoreChaseHopeless
+    scoreChaseHopeless,
+    blowoutPossible
   };
 }
 
@@ -1387,9 +1406,9 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
     else if (c.value === 'Q') return cost + 2.5;
     else return cost + 0.4;
 
-    // V5-B: 情形B动态调节，确保护主权重越高大王成本越高
+    // V5-B: 情形B动态调节，确保护主权重越高大王成本越高（t 强制 clamp 到 [0,1] 防外推）
     if (useBottomVsScore && dynamicTradeoff) {
-      const t = clamp(W.bottomProtectWeightMin || 0.35, W.bottomProtectWeightMax || 2.20, bottomProtectWeight) / 1.15;
+      const t = clamp(0, 1, (bottomProtectWeight - (W.bottomProtectWeightMin || 0.35)) / ((W.bottomProtectWeightMax || 2.20) - (W.bottomProtectWeightMin || 0.35)));
       return cost + Math.round(lowCost + (highCost - lowCost) * t);
     }
     return cost + (needKouDiProtect ? highCost : lowCost);
@@ -1575,9 +1594,10 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
           }
         }
       }
-      // 情形B释放残局留主惩罚：关闭不必要的残局留主惩罚，释放主牌用于抢分/毙分
-      if (useBottomVsScore && dynamicTradeoff && dynamicTradeoff.bottomHopeless && isEndgame && needKouDiProtect) {
-        // 在情形B下，不施加额外的残局留主惩罚，让AI更积极地用主牌抢分
+
+      // 交叉止损局（象限3）：保底无望但 120 分未定 + 残局，仅对出主牌候选激励释放主牌保 120 分
+      if (useBottomVsScore && dynamicTradeoff && dynamicTradeoff.bottomHopeless && !dynamicTradeoff.scoreLineDecided && isEndgame && effIsMain) {
+        utility += 6;
       }
 
       // 防跑分 + 第二家为对家架桥出大 + 上次同门对家未出分则不大
@@ -2125,11 +2145,13 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
 
   const algoVersion = resolveAlgoVersion(options);
   const { useV1, useV3, useP0, useP1, useValueNet, valueNetAlpha, useBottomVsScore, usePimcDynamic } = getAlgoFlags(algoVersion);
+  // V5-B: 从 options 中解析 weights（默认 DEFAULT_V5_WEIGHTS）
+  const W = options.weights || DEFAULT_V5_WEIGHTS;
   const valueModel = useValueNet ? loadValueModel() : null;
   // V5-B: 计算动态权衡（只算一次，供内层循环复用）
   let dynamicTradeoff = null;
   if (usePimcDynamic) {
-    dynamicTradeoff = computeBottomVsScoreTradeoff(player, gs, memory, situation, DEFAULT_V5_WEIGHTS);
+    dynamicTradeoff = computeBottomVsScoreTradeoff(player, gs, memory, situation, W);
   }
   const baseWorlds = Number.isFinite(Number(options.worldCount)) ? Math.max(1, Number(options.worldCount)) : WORLD_COUNT;
   const maxThinkMs = Number.isFinite(Number(options.maxThinkMs)) ? Math.max(1, Number(options.maxThinkMs)) : MAX_THINK_MS;

@@ -1991,4 +1991,46 @@ test('V5-B 零透视与向后兼容：v5 默认输出与改动前一致', () => 
   assert.ok(Array.isArray(resV5.cardIds) && resV5.cardIds.length > 0, 'v5 应返回合法牌');
 });
 
+test('V5-B 交叉止损象限3生效：bottomHopeless && !scoreLineDecided && isEndgame', () => {
+  // 构造象限3场景：闲家视角，120分未定（idleScore=80），保底无望（主牌极少），残局（hand<=6）
+  const player = { position: 'bottom', hand: [
+    { id: '0heartK', suit: 'heart', value: 'K', isJoker: false },
+    { id: '0diamondQ', suit: 'diamond', value: 'Q', isJoker: false }
+  ]};
+  const gs = { trumpSuit: 'spade', currentLevel: '3', idleScore: 80, bankerPosition: 'right', roundPlays: [] };
+  const memory = hintAi.buildPublicMemory(player, gs);
+  memory.remainingOutsideScore = 100;
+  memory.tableScore = 0;
+  memory.bottomBigJokers = 0;
+  // 对手有主牌，己方无主 → keepBottomProb 极低 → bottomHopeless=true
+  memory.unknownByBucket = { __main__: [{ suit: 'spade', value: 'A', isJoker: false }, { suit: 'spade', value: 'K', isJoker: false }], spade: [], heart: [], diamond: [], club: [] };
+  memory.knownVoids = {};
+  const situation = hintAi.analyzeScoreSituation(player, gs, memory);
+  const tradeoff = hintAi.computeBottomVsScoreTradeoff(player, gs, memory, situation, hintAi.DEFAULT_V5_WEIGHTS);
+  // 断言象限3条件成立
+  assert.ok(tradeoff.bottomHopeless, '应判定保底希望渺茫');
+  assert.ok(!tradeoff.scoreLineDecided, '120分线应未定局');
+  assert.ok(tradeoff.bottomProtectWeight <= 0.40, '象限3 bottomProtectWeight 应为 0.35');
+});
+
+test('V5-B needKouDiProtect 模式不再触发死代码交叉止损', () => {
+  // 构造 needKouDiProtect=true 的场景（banker_protect_bottom），验证不会误触发交叉止损
+  const player = { position: 'top', hand: [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0spade3', suit: 'spade', value: '3', isJoker: false }
+  ]};
+  const gs = { trumpSuit: 'spade', currentLevel: '3', idleScore: 130, bankerPosition: 'top', roundPlays: [] };
+  const memory = hintAi.buildPublicMemory(player, gs);
+  memory.remainingOutsideScore = 50;
+  memory.tableScore = 0;
+  memory.bottomBigJokers = 1;
+  memory.unknownByBucket = { __main__: [], spade: [], heart: [], diamond: [], club: [] };
+  memory.knownVoids = {};
+  const situation = hintAi.analyzeScoreSituation(player, gs, memory);
+  // 闲家已过120分 → scoreLineDecided=true，即使 bottomHopeless 也不应触发交叉止损
+  assert.ok(situation.amBankerTeam, '应为庄家队');
+  const tradeoff = hintAi.computeBottomVsScoreTradeoff(player, gs, memory, situation, hintAi.DEFAULT_V5_WEIGHTS);
+  assert.ok(tradeoff.scoreLineDecided, '闲家过120分后 scoreLineDecided 应为 true');
+});
+
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

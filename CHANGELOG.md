@@ -1037,3 +1037,16 @@
 - **消融隔离**：`v5` 默认行为零侵入，`v5-b1/b2/b3/b` 独立分支，须经四重门禁全正后才晋级默认。
 - **验证结果**：`npm run lint` **0 报错**、`npm run test:rules` **100/100 通过**（含 4 项 V5-B 新增）、`npm run test:mobile` **72/72 通过**、`npm run verify` **233/233 通过**。
 - **注意**：大规模四重门禁消融测试（Dev 128 / Holdout 128 / 线上机器人 8ms×10 / VIP 18ms×18）待下轮执行，默认版本维持 `v5`，`v5-b1/b2/b3/b` 仅作消融框架入库。
+
+---
+
+## [阶段 76] 攉龙 AI V5-B 缺陷修复与得分/保底四象限期望收益权衡
+- **背景**：阶段 75 搭好 V5-B 框架后，技术经理深入代码审查发现 4 处确定性缺陷，直接影响「得分 vs 保底」权衡准确性。
+- **修复的 4 处缺陷**（均经技术经理两轮全量文件终验实证）：
+  1. **缺陷1 `cardSpendCost` 插值外推失真**（P0）：`hint-ai.js:1411` 插值参数 `t` 未钳位致大王成本外推至 60（超 `highCost=42` 上限），改为 `t = clamp(0, 1, (bpw - min) / (max - min))`。
+  2. **缺陷2 情形 B 逻辑错位**（P0）：闲家已过 120 + 保底无望时仍贪分（`stakes=1.65`）。升级为**四象限模型**（`hint-ai.js:502-547`）：新增 `blowoutPossible` 判别 + `scoreTension`/`bottomTension` 连续平滑；象限2（已定局）`dynamicScoreStakes` 降至 `0.40~0.65`，修正 `keepBottomProb` 末期失真（`unknownMainCount===0 → ≥0.90`）。
+  3. **缺陷3 `runPimcRollout` 忽略 weights**（P1）：`hint-ai.js:2156` 硬传 `DEFAULT_V5_WEIGHTS`，改为透传 `options.weights`。
+  4. **缺陷4 交叉止损死代码 + 空 if 块**（P1）：原 `needKouDiProtect && !scoreLineDecided` 恒为假（永不可达）；改为象限3 触发（`bottomHopeless && !scoreLineDecided && isEndgame && effIsMain`），`+6` 仅作用于出主牌候选真正改变排序；删除空 if 死块与恒真冗余守卫。
+- **改动文件**：`app/games/huolong/hint-ai.js`（+78/-16）、`app/scripts/test-huolong-rules.js`（+42，新增 2 条交叉止损回归单测）、`docs/plan.md`（阶段76方案同步）、`CHANGELOG.md`。
+- **验证结果**：`npm run lint` **0 报错**、`npm run test:rules` **103/103 通过**（攉龙 72〔含 2 条新增交叉止损〕+ 棋类 14 + DB 10 + 安全 7）、`npm run test:mobile` **72/72 通过**、`npm run verify` **233/233 通过**；v5 默认零漂移（向后兼容单测 PASS）。
+- **晋级状态**：本轮**未切默认版本**，`v5-b*` 仍为消融框架。Task5 大规模四重门禁（Dev128/Holdout128/机器人 8ms×10/VIP 18ms×18）与 `test:ai-bench` 须在 v5→v5-b 切默认前补跑并贴完整数据，任一 `avgDiff <= 0` 严禁晋级。

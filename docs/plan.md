@@ -1,145 +1,148 @@
-# 攉龙 AI 优化执行方案（V5-B：保底与保分动态权衡优化）
+# 攉龙 AI V5-B 缺陷修复与得分/保底期望收益权衡（阶段 76）
 
 > **所属项目**：`huolong`（仓库：`F:/huolong/huolong`）  
 > **方案制定**：技术经理（Gemini Neon）  
-> **红线提醒**：严禁偷看他人隐藏手牌或未公开底牌（零透视）；严禁新增第三方依赖（零依赖纯 JS）；严禁直接修改 `v5` 默认行为，必须通过单因素消融与大规模四重门禁（Dev 128 + Holdout 128 + 线上机器人 8ms + 线上 VIP 18ms）全正验证后方可晋级默认版本。
+> **红线提醒**：严禁偷看他人隐藏手牌或未公开底牌（零透视）；严禁新增第三方依赖（零依赖纯 JS）；严禁直接修改 `v5` 默认行为，必须通过大规模四重门禁（Dev 128 + Holdout 128 + 线上机器人 8ms + 线上 VIP 18ms）全正验证后方可晋级默认版本。
 
 ---
 
-## 一、现状诊断（精确到 `hint-ai.js` 函数与行号）
+## 一、背景与现状诊断
 
-经逐行核查 `app/games/huolong/hint-ai.js` 与 `app/games/huolong/settlement.js`，当前 V5 算法在「保分 vs 保底/抠底」博弈权衡上存在 **4 处结构性短板**：
+阶段 75 已完成 V5-B 基础框架（`computeBottomVsScoreTradeoff` 量化建模 + 消融开关 `v5-b1/b2/b3/b`），并通过技术经理全量文件终验。但在代码深入审查中发现 **4 处确定性缺陷**，直接影响「得分 vs 保底」的博弈权衡准确性：
 
-### 1. 局势判定为硬阶跃二元切换，缺乏「保分已失守」的前瞻识别
-- **位置**：`app/games/huolong/hint-ai.js:329-380`（`analyzeScoreSituation`）
-- **现状**：
-  - 庄家视角（351–356 行）：只要 `idleScore < 120` 且 `maxPossibleIdleScore >= 120`，一律判为 `banker_defend_120`；**必须等到闲家真实得分 `>= 120` 后**才切到 `banker_protect_bottom`。
-  - 闲家视角（365–369 行）：只要 `idleScore < 120` 且 `maxPossibleIdleScore >= 120`，一律判为 `idle_chase_120`。
-- **问题机理**：
-  - 当闲家已得 `105` 分（`needForBanker = 15`），而场外余分仍有 `140` 分、剩余十余墩时，庄家客观上几乎不可能拦住 120 分。但 AI 仍停留在 `banker_defend_120`（`scoreStakes = 1.55`），继续用大王/主级牌去拼抢眼前的 10~15 分，等闲家破 120 后大主耗尽，被闲家轻松抠底（终局收益从 `-14` 恶化为 `-24`，含大王底牌时恶化至 `-48 / -84 / -110`）。
-  - 对偶地，当闲家差 `85` 分而场外只剩 `95` 分（追 120 希望极微）时，闲家 AI 仍按 `idle_chase_120` 乱砸大主追分，结果既未上 120 又丧失末墩抠底阻庄升级的能力。
+### 缺陷 1：`cardSpendCost` 插值外推失真（P0-1）
+- **位置**：`app/games/huolong/hint-ai.js:1392`
+- **问题**：当 `bottomProtectWeight` 极高（如 2.20）时，插值参数 `t = clamp(0, 1, (bottomProtectWeight - 0.35) / (1.15 - 0.35))` 计算为 `t = 2.31`，超出 `[0, 1]` 范围。大王消耗成本被外推至 `28 + (42 - 28) * 2.31 = 60`，远超 `highCost=42` 上限，导致 AI 在关键分墩上「过度舍不得出王」，反而丢掉 120 分红线。
+- **根因**：插值公式未对 `t` 做 `[0, 1]` 强制钳位。
 
-### 2. 对「保底/抠底成功概率」零建模，希望渺茫时仍盲目死捂主牌
-- **位置**：`app/games/huolong/hint-ai.js:1169-1201`（`evaluateCandidateAnalytically` 中的 `needKouDiProtect`、`scoreStakes`、`baseSpendCost`）
-- **现状**：`needKouDiProtect` 是静态布尔开关，只要进入 `banker_protect_bottom` / `banker_locked` / `idle_locked_seek_koudi` / `idle_desperate_koudi`，就一律把 `scoreStakes` 压低至 `0.65`、把大主消耗成本（`baseSpendCost`）上调至高档（大王 `42`、小王 `32`、主级牌 `24`）。
-- **问题机理**：当己方主牌单薄、无绝顶大主且对手主牌很厚时，己方末墩保底/抠底概率极低（`< 20%`）。此时盲目压低 `scoreStakes` 或死捂零星主牌，会导致“底保不住、分也没抢到”的双输；反之在保底希望大时，若又处于 `banker_defend_120` 临界区，反而没有足够的大主保护权重。
+### 缺陷 2：`dynamicScoreStakes` 情形 B 逻辑错位（P0-2）
+- **位置**：`app/games/huolong/hint-ai.js:519-522`
+- **问题**：当闲家已过 120 分（`scoreLineDecided=true`）且保底无望（`bottomHopeless=true`）时，代码仍掉进情形 B（`!bottomHopeless` 分支），把 `dynamicScoreStakes` 拉高到 `1.65`。此时闲家应转入「冲抠底/死守底」象限（`dynamicScoreStakes=0.40~0.65`），而非继续无效贪分。
+- **根因**：情形 B 的触发条件 `!bottomHopeless` 未排除「已定局 + 保底无望」的特殊场景。
 
-### 3. 底牌大王翻倍价值未传导至中盘决策，且跟牌压过分支缺少绝顶保底主保护
-- **位置**：`settlement.js:211-235`、`hint-ai.js:386-409`（`evaluateTerminalPayoff`）、`hint-ai.js:607-619`（`isSoleBossTrumpPlay`）、`hint-ai.js:1280, 1314-1440, 1495`
-- **现状**：
-  - 按 `settlement.js` 真实计分，**保底/抠底的边际价值随底牌大王数剧烈放大**：
-    - `0` 大王：保底 vs 被抠底差 `10` 分（`14` vs `24`），而守住 120 分线差 `38` 分（`-24` vs `+14`）→ 无大王时「保 120」权重显著高于「保底」；
-    - `1` 大王：抠底升 3 级，保底/抠底边际价值跃升至 `34` 分（`14` vs `48`）→ 与 120 分线旗鼓相当；
-    - `2` 大王：抠底升 6 级，保底/抠底边际价值高达 `70` 分（`14` vs `84`）；
-    - `3` 大王：抠底直接打通，保底/抠底边际价值高达 `96` 分（`14` vs `110`）。
-  - 但当前 `hint-ai.js` 仅在 `isEndgame && needKouDiProtect && memory.bottomBigJokers > 0` 时给了一个 `+6` 的 `tempoBonus`（第 1320 行），中盘（`hand > 6`）对 `bottomBigJokers` 几乎无感。
-  - `isSoleBossTrumpPlay` 在首出分支仅在 `hand <= 2` 触发（1280 行），在压不过分支在 `hand <= 6` 触发（1495 行），而**跟牌压过分支（`iBeat`，1314–1440 行）完全没有对“为了抢一小墩分而交出唯一绝顶保底主牌”的惩罚**。
+### 缺陷 3：`runPimcRollout` 忽略 `options.weights`（P1-1）
+- **位置**：`app/games/huolong/hint-ai.js:2132`
+- **问题**：`usePimcDynamic` 分支直接硬传 `DEFAULT_V5_WEIGHTS`，导致后续调参/自定义权重无法传导至 PIMC 叶节点估值，破坏了消融实验的可控性。
+- **根因**：未从 `options` 中解析并透传 `weights`。
 
-### 4. PIMC 中盘 3 墩截断叶节点权重固定，与解析层保底意图冲突
-- **位置**：`app/games/huolong/hint-ai.js:2038-2046`（`runPimcRollout` 中 `!finishedAll` 分支）
-- **现状**：中盘（`hand > 6`）PIMC 仅前瞻 3 墩后即截断，叶节点估值硬编码为：
-  `heurVal = myTeamScoreGain * 1.15 + remainMasterBonus + (firstTrickWon ? 4 : -2)`
-- **问题机理**：即便解析层判断应“放弃小分、留主保底”，PIMC 截断层仍以固定 `1.15` 倍数追捧眼前的 3 墩分差，且 `remainMasterBonus` 不随 `keepBottomProb` 与 `bottomBigJokers` 动态缩放，导致 PIMC 融合时把保底着法重新拉回贪分着法。
+### 缺陷 4：空 `if` 占位与「零分打通/交叉局」目标缺失（P1-2）
+- **位置**：`app/games/huolong/hint-ai.js:1579-1581`
+- **问题**：
+  1. `if (useBottomVsScore && dynamicTradeoff && dynamicTradeoff.bottomHopeless && isEndgame && needKouDiProtect)` 只有注释没有实际代码。
+  2. 在 `evaluateTerminalPayoff` 中存在明确的四档终局收益（零封打通 / 抠底 / 破 120 / 保庄），但缺少「交叉保平局（止损 `±14`）」的明确判定。
+  3. 闲家视角：未过 120 分时优先过 120；一旦过了 120 分且无望 300 分打通，分牌边际价值骤降，所有资源转入末墩抢抠底。
+  4. 庄家视角：保不住 120 分时不要再乱砸大主死拼小分，改为保住底牌（尤其底有大王时）把损失锁在 `-14` 而不是 `-48 ~ -120`。
 
 ---
 
-## 二、零透视量化建模设计（保底概率 × 保分局势 × 底牌价值）
+## 二、零透视量化建模升级（四象限「胜/平/止损」权衡）
 
-新增纯函数 `computeBottomVsScoreTradeoff(player, gs, memory, situation)`（位于 `app/games/huolong/hint-ai.js`，**100% 零透视**，仅使用己方手牌 `player.hand` 与 `memory` 公开记牌状态，时间复杂度 `O(hand.length)`）：
+在 `computeBottomVsScoreTradeoff` 中新增**四象限判别逻辑**，替代原三情形硬阶跃：
 
-### 1. 闲家达标 120 分概率 `idleReach120Prob ∈ [0, 1]`
-- 若 `situation.idleScore >= 120` → `1.0`；
-- 若 `!situation.canReachBanker`（即 `maxPossibleIdleScore < 120`）→ `0.0`；
-- 否则记公开剩余总分 `availScore = Math.max(1, memory.remainingOutsideScore + memory.tableScore)`，需求占比 `needRatio = situation.needForBanker / availScore`：
-  - 当 `needRatio` 极小（例如闲家只差 15 分，场外还剩 150 分，`needRatio = 0.10`），闲家破 120 几乎已成定局；
-  - 当 `needRatio` 极大（例如闲家还差 80 分，场外只剩 100 分，`needRatio = 0.80`），闲家很难凑齐 120；
-  - 计算连续估计：`rawProb = clamp(0, 1, 1 - (needRatio - 0.14) / 0.52)`；
-  - 残局轮次温和修正：当 `tricksLeft <= 6` 且 `needForBanker > tricksLeft * 10` 时，按余墩承载上限适当下调 `idleReach120Prob`。
+### 1. 新增关键状态信号（零透视，仅用 `player.hand` + `memory`）
+- **`blowoutPossible`**：是否还可能零封/打通
+  - 庄家视角：`amBankerTeam && idleScore === 0 && tricksLeft <= 12`（闲家零分且剩余墩数不多）
+  - 闲家视角：`!amBankerTeam && (idleScore + memory.remainingOutsideScore + memory.tableScore >= 300)`（理论总分可达 300）
+- **`scoreLineDecided`**：120 分线是否已大概率定局（保留阶段 75 定义）
+- **`bottomHopeless`**：保底/抠底希望渺茫（`keepBottomProb <= 0.22`）
 
-### 2. 我方保底/抠底概率 `keepBottomProb ∈ [0.05, 0.95]`（零透视）
-仅基于己方手牌与公开记牌 `memory`：
-- `myMainCards`：己方手牌中的主牌数组；`myMainCount = myMainCards.length`；
-- `unknownMain = memory.unknownByBucket.__main__ || []`；`unknownMainCount = unknownMain.length`；
-- `myBossTrumps`：己方主牌中，在 `unknownMain` 里已无更大单牌的**绝顶主牌**张数；
-- `myTopTrumps`：己方 `power >= 7000`（王 + 级牌）张数；
-- `myTrumpPairs`：己方主牌对子/三张组数（末墩多张主牌具备极强保底/抠底统治力）；
-- `oppsVoidMain = 2 - countOppsWithTrump(player, memory)`（已知断主的对手人数，0~2）；
-- `myMainRatio = myMainCount / Math.max(1, myMainCount + unknownMainCount / 3)`（己方主牌相对场均厚度）。
-- 概率估计：
-  - 若 `myMainCount === 0`（己方完全无主）：`keepBottomProb = 0.08 + oppsVoidMain * 0.06`（仅寄希望于对家）；
-  - 否则：
-    ```js
-    keepBottomProb = clamp(0.05, 0.95,
-      0.32
-      + Math.min(3, myBossTrumps) * 0.20
-      + Math.min(3, Math.max(0, myTopTrumps - myBossTrumps)) * 0.07
-      + Math.min(2, myTrumpPairs) * 0.08
-      + oppsVoidMain * 0.13
-      + clamp(-0.16, 0.16, (myMainRatio - 1) * 0.22)
-    );
-    ```
+### 2. 四象限权衡（替代原情形 A/B/C）
 
-### 3. 底牌价值因子 `bottomValueFactor`（严格对齐 `settlement.js`，绝不偷看底牌）
-- `knownBJ = memory.bottomBigJokers || 0`（无大王且非庄家时为 `0`，严格遵守零透视）：
-  - `knownBJ === 0`：`bottomDelta = 10`，`bottomValueFactor = 1.0`
-  - `knownBJ === 1`：`bottomDelta = 34`，`bottomValueFactor = 1.65`
-  - `knownBJ === 2`：`bottomDelta = 70`，`bottomValueFactor = 2.20`
-  - `knownBJ >= 3`：`bottomDelta = 96`，`bottomValueFactor = 2.60`
-
-### 4. 三种核心情形的统一动态权衡（同时覆盖庄家与闲家对偶视角）
-
-定义以下状态信号与连续权重（全部参数收入 `DEFAULT_V5_WEIGHTS` 可调，默认行为对 `v5` 零侵入）：
-
-- **保分是否失守 / 已锁定**：
-  - 庄家视角：`scoreDefenseDoomed = (idleReach120Prob >= 0.84)`（含 `idleScore >= 120`），`scoreLocked = (idleReach120Prob <= 0.12)`；
-  - 闲家视角：`scoreChaseHopeless = (idleReach120Prob <= 0.16)`，`scoreLocked = (idleScore >= 120)`；
-  - 通用“120 分线已大概率定局”：`scoreLineDecided = amBankerTeam ? (scoreDefenseDoomed || scoreLocked) : (scoreChaseHopeless || scoreLocked)`。
-- **保底/抠底是否希望渺茫**：
-  - `bottomHopeless = (keepBottomProb <= 0.22)`；
-  - `bottomContestible = (keepBottomProb >= 0.30)`。
-
-据此统一推导出两个核心动态倍率 `dynamicScoreStakes` 与 `bottomProtectWeight`：
-
-| 情形 | 触发条件 | 战略决策 | `dynamicScoreStakes`（分牌权重） | `bottomProtectWeight`（保底护主权重） |
+| 象限 | 触发条件 | 战略决策 | `dynamicScoreStakes` | `bottomProtectWeight` |
 | --- | --- | --- | --- | --- |
-| **情形 A：保分已失守/已定局 + 保底有戏** | `scoreLineDecided && bottomContestible` | **转入死保底 / 死拼抠底**：不为了眼前 5~15 分拆大主或交出绝顶主 | 平滑降至 `0.55 ~ 0.72`（庄家零封 `banker_blowout_hunt` 除外） | 提升至 `(1.15 + keepBottomProb * 0.55) * bottomValueFactor` |
-| **情形 B：保底希望渺茫** | `bottomHopeless`（无论是否在临界线） | **果断放弃保底幻想，优先保分/压分**：能拦 120 拦 120，拦不住也尽量压低对手得分/多抓分 | 抬升/维持至 `1.45 ~ 1.65`（即使已过 120 也不躺平，尽量少给对手冲 300/抢节奏） | 压低至 `0.35`（不死捂零星小主） |
-| **情形 C：双方焦灼（保分和保底都有机会）** | `!scoreLineDecided && !bottomHopeless` | **按期望收益动态平衡**：按 `bottomDelta / 38` 与 `keepBottomProb` 动态权衡 | `1.25 ~ 1.55`（随 `idleReach120Prob` 越接近 `0.5` 越高） | `(0.65 + keepBottomProb * 0.45) * bottomValueFactor`（含大王底牌时自动向保底倾斜） |
+| **象限 1：双未定 · 焦灼局** | `!scoreLineDecided && !bottomHopeless` | 按期望收益动态平衡：边际分数价值 `scoreValue=28`，边际保底价值 `bottomValue=bottomDelta`，用概率加权比值连续平滑 | `clamp(0.65, 1.65, 0.70 + 0.90 * scoreTension * (28 / Math.max(20, bottomDelta * 0.45 + 18)))`，其中 `scoreTension = 4 * idleReach120Prob * (1 - idleReach120Prob)` | `clamp(0.35, 1.85, (0.55 + 0.75 * keepBottomProb + 0.35 * bottomTension) * bottomValueFactor)`，其中 `bottomTension = 4 * keepBottomProb * (1 - keepBottomProb)` |
+| **象限 2：120 分已定局 · 冲抠底/死守底** | `scoreLineDecided && !blowoutPossible` | 不再无意义贪分，全力冲抠底或死守底牌 | `clamp(0.40, 0.65, 0.45 + 0.20 * keepBottomProb)`（彻底修复原闲家已过 120 还给 `1.65` 贪分的 Bug） | `clamp(1.00, 2.00, (1.10 + 0.55 * keepBottomProb) * bottomValueFactor)` |
+| **象限 3：保底无望但 120 分未定 · 保交叉止损局** | `!scoreLineDecided && bottomHopeless` | 锁定用 120 分交叉局止损（`-14 / +14`） | `clamp(1.40, 1.70, 1.40 + 0.30 * (1 - Math.abs(idleReach120Prob - 0.5)))` | `0.35`（释放主牌保 120 分） |
+| **象限 4：零封/300 打通冲刺局** | `blowoutPossible` | 优先严防放分或全力抓分 | `1.55` | `clamp(1.35, 2.20, bottomValueFactor * (1 + keepBottomProb * 0.5))`（底牌大王数越多护主权重越高） |
 
-> **与 `solveEndgame` 的协同**：当 `hand <= 4 && unknown <= 12` 触发残局精确求解器 `solveEndgame` 时，求解器直接基于 `evaluateTerminalPayoff` 精确搜索终局收益，本方案**不干扰**精确求解器，仅在求解器未触发的中盘与前残局（`hand >= 5` 或未知牌较多时）发挥作用。
+### 3. 特殊例外（象限 2 内部）
+- 若 `amBankerTeam && idleScore >= 120 && bottomHopeless`（庄家 120 已失守、底牌也基本保不住），不再死护底牌，`bottomProtectWeight = 0.45`，允许及时垫小/抓边角分防被打通。
 
----
-
-## 三、单因素消融版本设计（严禁直接覆盖 `v5` 默认）
-
-在 `resolveAlgoVersion` / `getAlgoFlags` 中新增 4 个独立实验开关，做严格单因素消融：
-
-1. **`v5-b1`（解析层动态权衡）**：
-   - 接入 `computeBottomVsScoreTradeoff`；
-   - `evaluateCandidateAnalytically` 中用 `dynamicScoreStakes` 替代硬阶跃 `scoreStakes`，用 `bottomProtectWeight` 动态调节 `baseSpendCost` 中大主消耗系数与 `tempoBonus`（末墩/后盘抢先手控节奏）。
-2. **`v5-b2`（跟牌护绝顶保底主 + 控牌窗口扩展）**：
-   - 在 `v5-b1` 基础上，在跟牌压过分支（`iBeat`）与首出分支中：
-     - 当 `bottomProtectWeight >= 1.1` 且 `hand.length <= 10` 时，若当前候选动作消耗了己方**唯一绝顶大主**（`isSoleBossTrumpPlay(..., 10)`），而本墩桌上分收益 `swingBase * dynamicScoreStakes` 远低于 `bottomProtectWeight * 18`（即“为了区区 0~10 分交出唯一保底大王/绝顶主”），施加动态惩罚 `-bottomProtectWeight * 16`；
-     - 若处于情形 B（`bottomHopeless`），关闭不必要的残局留主惩罚，释放主牌用于抢分/毙分。
-3. **`v5-b3`（PIMC 中盘 3 墩截断叶节点同源对齐）**：
-   - 独立检验（或叠加在 `v5-b1`/`v5-b2` 之上）：在 `runPimcRollout` 的 `!finishedAll` 分支中，将固定启发式：
-     `heurVal = myTeamScoreGain * 1.15 + remainMasterBonus + (firstTrickWon ? 4 : -2)`
-     升级为动态局势感知叶节点估值：
-     - `scoreCoeff = 0.75 + 0.45 * clamp(0.4, 1.6, dynamicScoreStakes)`；
-     - `masterCoeff = clamp(0.5, 2.2, bottomProtectWeight)`；
-     - `heurVal = myTeamScoreGain * scoreCoeff + remainMasterBonus * masterCoeff + (firstTrickWon ? 4 : -2)`。
-4. **`v5-b`（最终候选汇总版）**：
-   - **只合入**单因素消融中四重门禁均呈正收益（`avgDiff > 0`）的因子；任一因子在 Holdout 或线上双档为负，必须剔除回退。
+### 4. 修正 `keepBottomProb` 末期失真（约第 461 行）
+- 保留原绝顶主/王/对子/对手断主计算，但在 `unknownMainCount === 0`（场外已无主牌）且 `myMainCount >= 1` 时，直接把 `keepBottomProb` 设为至少 `0.90`。
 
 ---
 
-## 四、大规模测试与统计显著性验证方案
+## 三、PIMC 叶节点对齐（`v5-b3` / `v5-b`）
+
+在 `runPimcRollout` 的 `!finishedAll` 分支中，按与 `evaluateCandidateAnalytically` 相同的象限目标缩放 `myTeamScoreGain` 和 `remainMasterBonus`：
+
+```js
+if (flags.usePimcDynamic && dynamicTradeoff) {
+  const scoreCoeff = clamp(0.45, 1.60, dynamicTradeoff.dynamicScoreStakes);
+  const masterCoeff = clamp(0.45, 1.85, dynamicTradeoff.bottomProtectWeight);
+  heurVal = myTeamScoreGain * scoreCoeff + remainMasterBonus * masterCoeff + (firstTrickWon ? 4 : -2);
+  
+  // 中盘交叉局底牌激励项（闲家已过 120 分后，显式奖励手里还留着绝顶大主的模拟分支）
+  if (dynamicTradeoff.scoreLineDecided && !amBankerTeam) {
+    const myBossTrumps = simHands[player.position].filter(c => getCardPower(c, trumpSuit, currentLevel) >= 10000).length;
+    if (myBossTrumps > 0) heurVal += 6;
+  }
+}
+```
+
+**关键修复**：
+- 第 2132 行：从 `options` 中解析 `weights`（默认 `DEFAULT_V5_WEIGHTS`），透传给 `computeBottomVsScoreTradeoff`。
+- 第 2261-2269 行：移除内层 `algoVersion` 遮蔽，将 `dynamicTradeoff` 计算外提至 `for (let w...)` 循环之外只算一次。
+
+---
+
+## 四、跟牌压过分支护唯一绝顶保底主（`v5-b2` / `v5-b`）
+
+在 `evaluateCandidateAnalytically` 的跟牌压过分支（`iBeat`）中，当 `useTrumpProtect && bottomProtectWeight >= 1.1 && hand.length <= 10` 时：
+
+```js
+if (flags.useTrumpProtect && dynamicTradeoff && dynamicTradeoff.bottomProtectWeight >= 1.1 && hand.length <= 10) {
+  const isSoleBoss = isSoleBossTrumpPlay(cards, player.hand, memory, trumpSuit, currentLevel, 10);
+  if (isSoleBoss) {
+    const swingBase = getTeamScoreGain(cards, player, gs);
+    const bottomProtectValue = dynamicTradeoff.bottomProtectWeight * 18;
+    if (swingBase * dynamicTradeoff.dynamicScoreStakes < bottomProtectValue) {
+      utility -= bottomProtectValue - swingBase * dynamicTradeoff.dynamicScoreStakes;
+    }
+  }
+}
+```
+
+**关键修复**：
+- 第 1569 行：`isSoleBossTrumpPlay` 调用补齐 `memory` 参数（函数签名第 3 参）。
+- 第 1565 行：惩罚公式改为 `utility -= bottomProtectValue - swingBase * dynamicScoreStakes`，避免多乘 18 倍。
+
+---
+
+## 五、清理空 `if` 块与补实「交叉止损」逻辑
+
+将第 1579-1581 行的空 `if` 块补实为：
+
+```js
+// 交叉止损局（象限3）：保底无望但 120 分未定 + 残局，仅对出主牌候选激励释放主牌保 120 分
+if (flags.useBottomVsScore && dynamicTradeoff && dynamicTradeoff.bottomHopeless && !dynamicTradeoff.scoreLineDecided && isEndgame && effIsMain) {
+  utility += 6;
+}
+```
+
+---
+
+## 六、可执行任务拆解（供「项目开发」直接落地）
+
+| 任务 | 涉及文件 | 核心改动 |
+| --- | --- | --- |
+| **Task 1：修复 4 处确定性缺陷** | `app/games/huolong/hint-ai.js` | 1. 第 1392 行插值参数 `t` 强制 `clamp(0, 1, ...)`；2. 第 2132 行透传 `options.weights`；3. 第 1579-1581 行补实交叉止损逻辑；4. 第 519-522 行情形 B 触发条件排除「已定局 + 保底无望」。 |
+| **Task 2：升级 `computeBottomVsScoreTradeoff` 为四象限模型** | `app/games/huolong/hint-ai.js`（约第 401-548 行） | 新增 `blowoutPossible` 判别；替换原情形 A/B/C 为四象限权衡表；修正 `keepBottomProb` 末期失真（`unknownMainCount === 0` 时至少 `0.90`）。 |
+| **Task 3：PIMC 叶节点对齐（`v5-b3` / `v5-b`）** | `app/games/huolong/hint-ai.js`（约第 2268-2276 行） | 按象限目标缩放 `scoreCoeff` / `masterCoeff`；新增中盘交叉局底牌激励项（`+6`）；透传 `options.weights`。 |
+| **Task 4：跟牌压过分支护唯一绝顶保底主（`v5-b2` / `v5-b`）** | `app/games/huolong/hint-ai.js`（约第 1569 行） | 补齐 `isSoleBossTrumpPlay` 的 `memory` 参数；修正惩罚公式避免多乘 18 倍。 |
+| **Task 5：跑通 V5-B 消融与四重门禁** | 命令行实测 | 按第七节命令依次跑完 Dev 128 / Holdout 128 / 机器人 `8ms/10`（64+64）/ VIP `18ms/18`（64+64），根据真实数据剪枝无效因子并形成 `v5-b` 最终结论（达标才切默认，否则保持 `v5`）。 |
+| **Task 6：补充最小必要单测与文档同步** | `app/scripts/test-huolong-rules.js`、`CHANGELOG.md` | 针对本次修复的 4 处缺陷补 4 条轻量单测（断言插值不溢出、情形 B 排除已定局、PIMC 透传权重、交叉止损逻辑生效）；`CHANGELOG.md` 追加阶段 76 实测数据与结论。 |
+
+---
+
+## 七、大规模测试与统计显著性验证方案
 
 ### 1. 扩展 `app/scripts/benchmark-huolong-ai.js` 专项指标
 在不破坏原有 `npm run test:ai-bench` 断言与输出格式的前提下，增强 `playSingleDeal` 与 `runDuplicateMatchup` 的统计输出（在 `BENCH_PAIRS` 自定义消融模式或 `BENCH_STATS=1` 时打印）：
 - `avgDiff`（场均净胜分差）与 `winDeals / tieDeals / lossDeals`
-- **统计显著性**：计算每副牌差值 `diff_i` 的标准差与标准误 `SE = std / sqrt(N)`、`t = avgDiff / SE`（帮助判断收益是否超过随机噪声）
-- **保底与保分专项诊断指标**（A 视角 vs B 视角）：
+- **统计显著性**：计算每副牌差值 `diff_i` 的标准差与标准误 `SE = std / sqrt(N)`、`t = avgDiff / SE`
+- **保底与保分专项诊断指标**：
   - `bankerKeepBottomRate`（庄家保底率 %）
   - `idleKouDiRate`（闲家抠底率 %）
   - `idleReach120Rate`（闲家破 120 率 %）
@@ -175,26 +178,35 @@
 
 ---
 
-## 五、可执行任务拆解（供「项目开发」直接落地）
+## 八、交付与验收红线
 
-| 任务 | 涉及文件 | 核心改动 |
-| --- | --- | --- |
-| **Task 1：量化建模与消融开关** | `app/games/huolong/hint-ai.js` | 新增 `computeBottomVsScoreTradeoff`（导出供单测）；`resolveAlgoVersion` & `getAlgoFlags` 新增 `v5-b1`/`v5-b2`/`v5-b3`/`v5-b` 开关；`DEFAULT_V5_WEIGHTS` 保持 `v5` 零行为漂移。 |
-| **Task 2：接入解析层与 PIMC 叶节点** | `app/games/huolong/hint-ai.js` | 按开关分别接入 `v5-b1`（动态 `scoreStakes` 与 `cardSpendCost`）、`v5-b2`（跟牌/首出护唯一绝顶保底主 + 情形 B 释放小主）、`v5-b3`（PIMC `!finishedAll` 叶节点动态 `scoreCoeff`/`masterCoeff`）。 |
-| **Task 3：基准脚本扩展专项指标** | `app/scripts/benchmark-huolong-ai.js` | 补充标准误 `SE`、`t-stat`、庄家保底率、闲家抠底率、破 120 率及含大王底牌局 `bigJokerAvgDiff` 输出（保持默认 `npm run test:ai-bench` 断言 100% 向后兼容）。 |
-| **Task 4：运行大规模消融与四重门禁** | （命令行实测） | 按第四节命令依次跑完 Dev 128 / Holdout 128 / 机器人 `8ms/10`（64+64）/ VIP `18ms/18`（64+64），根据真实数据剪枝无效因子并形成 `v5-b` 最终结论（达标才切默认，否则保持 `v5`）。 |
-| **Task 5：补齐专项单测** | `app/scripts/test-huolong-rules.js` | 新增至少 **4 项**专项单测：<br>1. **场景 1（保不住分转保底）**：庄家视角闲家 105 分且场外余分 ≥ 120 分、庄家手握大王 + 小牌 → `computeBottomVsScoreTradeoff` 判定 `scoreDefenseDoomed=true`、`bottomProtectWeight > 1.2`，跟牌压一小墩 5 分时不交大王；<br>2. **场景 2（保底渺茫转保分）**：己方 0 张大主/主牌极少、对手未断主 → 判定 `bottomHopeless=true`、`dynamicScoreStakes >= 1.4`、`bottomProtectWeight <= 0.4`，优先保分/抢分；<br>3. **场景 3（高价值底牌大王护主）**：底牌含 2 张大王可见时，`bottomProtectWeight` 显著高于 0 大王底牌，保底控主权重生效；<br>4. **零透视与向后兼容**：`computeBottomVsScoreTradeoff` 不读取隐藏底牌/他人手牌；`v5` 默认输出与改动前 100% 一致。 |
-| **Task 6：全入口核查与文档同步** | `app/games/huolong/index.js`、`bot.js`、`CHANGELOG.md`、`README.md` | 核查 `executeAutoPlay`（8ms/10）、`handleRequestHint`（18ms/18）与 `getHintCards` 全量统一走 `computeVipHint` 无绕过路径；如实将消融数据、保底率/抠底率与全量校验结果写入 `CHANGELOG.md`（若晋级默认则同步 `README.md`）。 |
+1. 全部校验 100% 通过（0 报错、0 失败、0 跳过、0 漏洞）：
+   - `node --check app/games/huolong/hint-ai.js`
+   - `npm run lint`（0 报错）
+   - `npm run test:rules`（含新增 4 条保底/保分动态权衡专项单测）
+   - `npm run test:ai-bench`
+   - `npm run verify`（233/233 通过）
+   - `npm audit --omit=dev`（0 漏洞）
+2. **严禁非攉龙大王执行任何 Git 写操作**；完成后交「项目测试」与「技术经理」全量文件验收，通过后由攉龙大王统一提交并同步 `anti` / `main`。
 
 ---
 
-## 六、交付与验收红线
+## 九、涉及文件清单
 
-1. 全部校验 100% 通过（0 报错、0 失败、0 跳过、0 漏洞）：
-   - `node --check app/games/huolong/hint-ai.js`、`node --check app/scripts/benchmark-huolong-ai.js`、`node --check app/scripts/test-huolong-rules.js`
-   - `npm run lint`
-   - `npm run test:rules`（含新增 4 项保底/保分动态权衡专项单测）
-   - `npm run test:ai-bench`
-   - `npm run verify`
-   - `npm audit --omit=dev`
-2. **严禁非攉龙大王执行任何 Git 写操作**；完成后交「项目测试」与「技术经理」全量文件验收，通过后由攉龙大王统一提交并同步 `anti` / `main`。
+| 文件路径 | 操作 | 说明 |
+| --- | --- | --- |
+| `app/games/huolong/hint-ai.js` | 修改 | 修复 4 处缺陷；升级 `computeBottomVsScoreTradeoff` 四象限逻辑；PIMC 叶节点对齐；跟牌压过分支护绝顶保底主；清理空 `if` 块。 |
+| `app/scripts/test-huolong-rules.js` | 修改 | 新增 4 条针对本次 Bug 修复的回归断言（若晋级则同步更新默认版本断言）。 |
+| `app/scripts/benchmark-huolong-ai.js` | 按需修改 | 仅在情况 A 晋级默认版本时更新默认对比链；扩展专项指标输出。 |
+| `CHANGELOG.md` | 修改 | 记录阶段 76 改动、消融四重门禁数据与结论。 |
+
+---
+
+## 十、验收标准（精简聚焦，避免过度校验）
+
+1. **红线**：`computeBottomVsScoreTradeoff` 与 PIMC 叶节点零透视，不引入任何新依赖。
+2. **核心门禁**：完整贴出 `v5-b1/b2/b3/b vs v5` 在 Dev 128 副、Holdout 128 副，以及最优变体在线上 `8ms/10世界`、`18ms/18世界` 的 `avgDiff` 与胜/平/负副数；严格按 `avgDiff > 0` 决策是否切换默认版本。
+3. **必要校验**（不重复堆砌无相关测试）：
+   - `node --check app/games/huolong/hint-ai.js`
+   - `npm run lint`（0 报错）
+   - `npm run test:rules`（全部通过，含新增 4 条断言）
