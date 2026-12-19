@@ -1877,6 +1877,59 @@ async function runTests(tempDb) {
       achOk.json.items.some(a => a.key === 'social_friend_1' && a.unlocked === true),
       'GET /api/achievements 返回 18 枚成就且已自动解锁 social_friend_1'
     );
+
+    // 约战全流程回归（双账号好友互发约战 + 接受/拒绝）
+    // 先重新加为好友
+    const reFriendReq = await request('POST', '/api/friends/request', { headers: u1.headers, body: { target: u4Name } });
+    assert(reFriendReq.status === 200 && reFriendReq.json?.ok, '约战回归：重新发送好友请求');
+    const reFriendAcc = await request('POST', '/api/friends/respond', { headers: u4.headers, body: { from: u1Name, action: 'accept' } });
+    assert(reFriendAcc.status === 200 && reFriendAcc.json?.accepted === true, '约战回归：重新同意好友请求');
+
+    // 失效 Bearer + 有效 Cookie 回退测试（需目标好友 u4 在线）
+    const wsU4Online = await connectWs('/ws/gomoku', u4.token);
+    try {
+      wsU4Online.sendJson({ type: 'identify', playerId: 'inv_u4_online', name: u4Name });
+      await wsU4Online.waitFor(m => m.type === 'identified', 3000, 'u4 online identified');
+
+      const cookieHeader = { Cookie: `site_token=${u4.token}`, Authorization: 'Bearer invalid_expired_token' };
+      const battleInvite = await request('POST', '/api/friends/invite', {
+        headers: u1.headers,
+        body: { target: u4Name, game: 'gomoku' }
+      });
+      assert(
+        battleInvite.status === 200 && battleInvite.json?.ok === true && !!battleInvite.json?.inviteId,
+        'POST /api/friends/invite 发送好友约战成功'
+      );
+      // 携带失效 Bearer + 有效 Cookie，应回退到 Cookie 认证成功
+      const fallbackRes = await request('POST', '/api/friends/invite/respond', {
+        headers: cookieHeader,
+        body: { inviteId: battleInvite.json.inviteId, accept: true }
+      });
+      assert(
+        fallbackRes.status === 200 && fallbackRes.json?.ok === true && fallbackRes.json?.accepted === true,
+        '携带失效 Bearer + 有效 Cookie 回退成功接受约战'
+      );
+
+      // 正常约战拒绝流程
+      const battleInvite2 = await request('POST', '/api/friends/invite', {
+        headers: u1.headers,
+        body: { target: u4Name, game: 'gomoku' }
+      });
+      assert(
+        battleInvite2.status === 200 && battleInvite2.json?.ok === true && !!battleInvite2.json?.inviteId,
+        'POST /api/friends/invite 发送第二次好友约战成功'
+      );
+      const rejectRes = await request('POST', '/api/friends/invite/respond', {
+        headers: u4.headers,
+        body: { inviteId: battleInvite2.json.inviteId, accept: false }
+      });
+      assert(
+        rejectRes.status === 200 && rejectRes.json?.ok === true && rejectRes.json?.accepted === false,
+        '正常约战拒绝流程通过'
+      );
+    } finally {
+      wsU4Online.close();
+    }
   }
 
   console.log('\n=== 11. 登出与会话清理 ===');

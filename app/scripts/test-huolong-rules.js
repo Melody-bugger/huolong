@@ -1626,4 +1626,51 @@ test('R1 env 终局：完整一局 step 到底，payoff 与 benchmark 同口径'
   assert.strictEqual(payoff.bankerPayoff, -payoff.idlePayoff, '庄闲 payoff 应互为相反数（零和）');
 });
 
+// ===== R2 权重参数化与数据采集测试 =====
+
+test('R2 DEFAULT_V5_WEIGHTS 存在且所有值为有限正数', () => {
+  const W = hintAi.DEFAULT_V5_WEIGHTS;
+  assert.ok(W && typeof W === 'object', 'DEFAULT_V5_WEIGHTS 必须为对象');
+  for (const [key, val] of Object.entries(W)) {
+    assert.ok(Number.isFinite(val) && val > 0, `${key} 必须为有限正数，实际为 ${val}`);
+  }
+});
+
+test('R2 默认权重下 computeVipHint 输出稳定无 NaN', () => {
+  const hand = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0heartA', suit: 'heart', value: 'A', isJoker: false },
+    { id: '0heartK', suit: 'heart', value: 'K', isJoker: false },
+    { id: '0spade3', suit: 'spade', value: '3', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade', currentLevel: '3', idleScore: 60,
+    bankerPosition: 'right',
+    handCounts: { top: 4, left: 4, bottom: 4, right: 4 },
+    roundPlays: [], playedHistory: []
+  };
+  const res = bot.getHintCards({ hand, position: 'top' }, gs, { isVip: true, algoVersion: 'v5' });
+  assert.ok(Array.isArray(res.cardIds), 'cardIds 必须为数组');
+  assert.ok(res.analysis && typeof res.analysis === 'object', 'analysis 必须为对象');
+  for (const [key, val] of Object.entries(res.analysis)) {
+    if (typeof val === 'number') {
+      assert.ok(Number.isFinite(val), `analysis.${key} 不应为 NaN/Infinity`);
+    }
+  }
+});
+
+test('R2 collect 特征提取不含他人手牌且全为有限数值', () => {
+  const { extractFeatures } = require('./collect-huolong-data');
+  const st = env.reset(0);
+  const view = env.getView(st, 'top');
+  const feats = extractFeatures(view, st, 'top');
+  const forbiddenKeys = ['otherHand', 'opponentHand', 'partnerHand', 'hand'];
+  for (const fk of forbiddenKeys) {
+    assert.ok(!(fk in feats), `特征不应包含 ${fk}（泄露他人手牌）`);
+  }
+  for (const [key, val] of Object.entries(feats)) {
+    assert.ok(Number.isFinite(val), `特征 ${key} 应为有限数值，实际为 ${val}`);
+  }
+});
+
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

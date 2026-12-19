@@ -705,7 +705,12 @@ app.post('/api/friends/invite', (req, res) => {
 
 app.post('/api/friends/invite/respond', (req, res) => {
   const sess = auth.getSession(req);
-  if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+  if (!sess) {
+    const hasAuth = !!(req.headers.authorization || req.headers.Authorization);
+    const hasCookie = !!(req.headers.cookie && req.headers.cookie.includes('site_token'));
+    console.log(`[invite/respond] 401 未登录 | hasAuthHeader=${hasAuth} hasCookie=${hasCookie} origin=${req.headers.origin || 'none'}`);
+    return res.status(401).json({ ok: false, message: '未登录' });
+  }
   const inviteId = String((req.body && req.body.inviteId) || '').trim();
   const accept = !!(req.body && req.body.accept);
   const inv = battleInvites.get(inviteId);
