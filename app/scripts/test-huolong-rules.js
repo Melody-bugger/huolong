@@ -1415,4 +1415,59 @@ test('V4 P2 策略：长副牌建门候选在强主且含 A/K 时被纳入并合
   assertLegalPlay(hand, hint.cardIds, gs);
 });
 
+test('V5 C 策略：hand=4 且 unknown<=12 时 v5 触发残局求解器且 <15ms，v4 保持不触发', () => {
+  const fullDeck = rules.createDeck();
+  const hand = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0heart4', suit: 'heart', value: '4', isJoker: false },
+    { id: '0heart5', suit: 'heart', value: '5', isJoker: false },
+    { id: '0heart6', suit: 'heart', value: '6', isJoker: false }
+  ];
+  const others = [
+    { id: '0heart7', suit: 'heart', value: '7', isJoker: false },
+    { id: '0heart8', suit: 'heart', value: '8', isJoker: false },
+    { id: '0heart9', suit: 'heart', value: '9', isJoker: false },
+    { id: '0heart10', suit: 'heart', value: '10', isJoker: false },
+    { id: '0heartJ', suit: 'heart', value: 'J', isJoker: false },
+    { id: '0heartQ', suit: 'heart', value: 'Q', isJoker: false },
+    { id: '0heartK', suit: 'heart', value: 'K', isJoker: false },
+    { id: '0heartA', suit: 'heart', value: 'A', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false },
+    { id: '0club6', suit: 'club', value: '6', isJoker: false },
+    { id: '0club7', suit: 'club', value: '7', isJoker: false },
+    { id: '0club8', suit: 'club', value: '8', isJoker: false }
+  ];
+  const visibleBottomCards = [
+    { id: '0diamond4', suit: 'diamond', value: '4', isJoker: false },
+    { id: '0diamond6', suit: 'diamond', value: '6', isJoker: false },
+    { id: '0diamond7', suit: 'diamond', value: '7', isJoker: false },
+    { id: '0diamond8', suit: 'diamond', value: '8', isJoker: false },
+    { id: '0diamond9', suit: 'diamond', value: '9', isJoker: false },
+    { id: '0diamond10', suit: 'diamond', value: '10', isJoker: false }
+  ];
+  const usedIds = new Set([...hand, ...others, ...visibleBottomCards].map(c => c.id));
+  const playedRest = fullDeck.filter(c => !usedIds.has(c.id));
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 110,
+    bankerPosition: 'right',
+    handCounts: { top: 4, left: 4, bottom: 4, right: 4 },
+    visibleBottomCards,
+    playedHistory: [{ position: 'right', leadSuit: 'club', leadIsMain: false, cards: playedRest }],
+    roundPlays: []
+  };
+  const mem = hintAi.buildPublicMemory({ hand, position: 'bottom' }, gs);
+  const sit = hintAi.analyzeScoreSituation({ hand, position: 'bottom' }, gs, mem);
+  const cands = [
+    { cand: { cards: [hand[0]], kind: 'lead_single' }, utility: 10 },
+    { cand: { cards: [hand[1]], kind: 'lead_single' }, utility: 10 }
+  ];
+  const solV4 = hintAi.solveEndgame(cands, { hand, position: 'bottom' }, gs, mem, sit, ['left', 'top', 'right'], { algoVersion: 'v4', maxThinkMs: 18 });
+  assert.strictEqual(solV4, null, 'v4 在 hand=4 时不应触发 solveEndgame');
+  const solV5 = hintAi.solveEndgame(cands, { hand, position: 'bottom' }, gs, mem, sit, ['left', 'top', 'right'], { algoVersion: 'v5', maxThinkMs: 18 });
+  assert.ok(solV5 && solV5.best && solV5.worldsUsed > 0, 'v5 在 hand=4 且 unknown=12 时应触发 solveEndgame');
+  assert.ok(solV5.elapsedMs < 15, `v5 hand=4 残局求解耗时应在预算内 (${solV5.elapsedMs}ms)`);
+});
+
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

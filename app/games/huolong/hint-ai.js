@@ -825,7 +825,7 @@ function solveEndgame(candidates, player, gs, memory, situation, remainingActors
 /**
  * 第四层：生成合法且具战术代表性的候选出牌列表
  */
-function generateCandidates(player, gs, memory, algoVersion = 'v4') {
+function generateCandidates(player, gs, memory, algoVersion = 'v5') {
   const { useV1, useV2, useP2 } = getAlgoFlags(algoVersion);
   const { trumpSuit, currentLevel } = gs;
   const hand = player.hand || [];
@@ -1035,7 +1035,7 @@ function generateCandidates(player, gs, memory, algoVersion = 'v4') {
 /**
  * 解析战术评估：结合记牌、断门、被压概率、牌型保护与 120 分/保底/抠底局势计算候选手牌效用
  */
-function evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion = 'v4') {
+function evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion = 'v5') {
   const { useV1, useV2, useV3, useP1, useP2 } = getAlgoFlags(algoVersion);
   const { trumpSuit, currentLevel } = gs;
   const hand = player.hand || [];
