@@ -271,6 +271,22 @@ function createSettlementHandlers(ctx) {
           scoreChanges
         });
       }
+      if (typeof userStore.checkMatchAchievements === 'function') {
+        room.players.forEach((p, idx) => {
+          if (!p || !p.name || p.isBot) return;
+          const isIdleTeam = !bankerTeamSet.has(idx);
+          const won = (result === 'idle' && isIdleTeam) || (result === 'banker' && !isIdleTeam);
+          userStore.checkMatchAchievements(p.name, {
+            game: GAME,
+            won,
+            kouDi,
+            isBlowout,
+            idleScore,
+            levelUp,
+            isIdleTeam
+          });
+        });
+      }
     } catch (e) {
       console.error('结算积分时出错', { roomId, error: e.message });
     }

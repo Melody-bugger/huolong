@@ -1224,7 +1224,7 @@ function recordBoardMatch(userStore, { game, room, winnerName = '', scoreChanges
   if (!userStore || typeof userStore.recordMatch !== 'function' || !room) return null;
   try {
     const moves = buildBoardReplayPayload(game, room, reason);
-    return userStore.recordMatch({
+    const matchId = userStore.recordMatch({
       game,
       roomId: room.id,
       winner: winnerName || '',
@@ -1232,6 +1232,13 @@ function recordBoardMatch(userStore, { game, room, winnerName = '', scoreChanges
       scoreChanges,
       moves
     });
+    if (typeof userStore.checkMatchAchievements === 'function') {
+      (room.players || []).forEach(p => {
+        if (!p || !p.name || p.isBot) return;
+        userStore.checkMatchAchievements(p.name, { game, won: winnerName === p.name });
+      });
+    }
+    return matchId;
   } catch (e) {
     console.error(`[${game}] 写入战绩失败`, { roomId: room.id, error: e.message });
     return null;

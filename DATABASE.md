@@ -17,6 +17,8 @@
 | `feedbacks` | `id` | 玩家提交的文字与截图反馈 |
 | `daily_checkins` | `(username, checkin_date)` | 每日签到记录与连续签到天数（防并发双领） |
 | `site_settings` | `key` | 全站动态配置持久化（如全站实时公告） |
+| `friends` | `(user_id, friend_id)` | 好友关系与申请记录（含并发限流） |
+| `achievements` | `(user_id, achievement_key)` | 玩家成就解锁记录（原子防重复发奖） |
 
 ---
 
@@ -36,6 +38,7 @@
 | --- | --- | --- |
 | `theme` | `TEXT` `'dark'` | 主题：`dark` / `light` / `eye` / `yellow` |
 | `card_style` | `TEXT` `'classic'` | 攉龙牌面：`classic` / `dora` / `dora2` / `dogs` |
+| `avatar` | `TEXT` `''` | 预设头像键名（12 生肖 + 8 扑克共 20 款；为空时按用户名哈希稳定映射默认生肖头像） |
 
 ### 权限与开关
 | 字段 | 类型 / 默认 | 作用与取值 |
@@ -117,6 +120,32 @@
 | `value` | `TEXT` `''` | 配置值字符串 / JSON |
 | `updated_at` | `TEXT` `''` | 最近更新时间（ISO UTC） |
 | `updated_by` | `TEXT` `''` | 操作管理员用户名 |
+
+---
+
+## 7. `friends`（好友关系与申请表）
+
+索引：`idx_friends_friend(friend_id, status)`、`idx_friends_user_created(user_id, created_at)`。联合主键 `(user_id, friend_id)` 配合 `BEGIN IMMEDIATE` 事务保障并发互加、防重复与每日 20 次申请限额（东八区日期前缀）。
+
+| 字段 | 类型 / 默认 | 作用与取值 |
+| --- | --- | --- |
+| `user_id` | `TEXT` 联合主键 | 发起方/关系拥有者用户名 |
+| `friend_id` | `TEXT` 联合主键 | 目标方用户名（互为好友时双向均存 `accepted`） |
+| `status` | `TEXT` `'pending'` | `pending`（待确认）/ `accepted`（已成好友） |
+| `created_at` | `TEXT` | 创建时间（以东八区 `YYYY-MM-DD` 为前缀便于按日限流） |
+| `updated_at` | `TEXT` | 最近更新时间（ISO UTC） |
+
+---
+
+## 8. `achievements`（成就解锁表）
+
+索引：`idx_achievements_user(user_id, unlocked_at DESC)`。联合主键 `(user_id, achievement_key)` 配合 `BEGIN IMMEDIATE` + `INSERT OR IGNORE` 事务保障并发触发仅首次解锁并原子发放对应积分奖励。
+
+| 字段 | 类型 / 默认 | 作用与取值 |
+| --- | --- | --- |
+| `user_id` | `TEXT` 联合主键 | 用户名 |
+| `achievement_key` | `TEXT` 联合主键 | 成就键名（共 18 枚，覆盖里程碑 / 攉龙 / 棋类 / 社交四大类） |
+| `unlocked_at` | `TEXT` | 解锁时间（ISO UTC） |
 
 ---
 

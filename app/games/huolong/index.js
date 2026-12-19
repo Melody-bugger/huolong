@@ -120,12 +120,22 @@ function getPlayerAccountScore(player) {
 }
 
 function mapPlayersForClient(room) {
-  return room.players.map((pl) => ({
-    name: pl.name,
-    position: pl.position,
-    isBot: !!pl.isBot,
-    accountScore: pl.isBot ? null : getPlayerAccountScore(pl)
-  }));
+  return room.players.map((pl) => {
+    const u = (!pl.isBot && pl.name && userStore && userStore.findUserByName)
+      ? (userStore.findUserByName(pl.name).user || null)
+      : null;
+    const avatar = (!pl.isBot && userStore && userStore.normalizeAvatar)
+      ? userStore.normalizeAvatar(u && u.avatar, pl.name)
+      : 'spade_a';
+    return {
+      name: pl.name,
+      position: pl.position,
+      isBot: !!pl.isBot,
+      vip: !!(u && u.vip),
+      avatar,
+      accountScore: pl.isBot ? null : (u ? (Number(u.score) || 0) : getPlayerAccountScore(pl))
+    };
+  });
 }
 
 function getEffectiveDealWeight(player) {
@@ -2871,6 +2881,15 @@ function executeExitVote(room, roomId, mode, initiatorIdx, initiatorName) {
           winner: winnerTeamIsIdle ? 'idle' : 'banker',
           players: playersSnapshot.map(p => ({ name: p.name, position: p.position, isBot: !!p.isBot })),
           scoreChanges
+        });
+      }
+      if (typeof userStore.checkMatchAchievements === 'function') {
+        playersSnapshot.forEach((p, idx) => {
+          if (!p || !p.name || p.isBot) return;
+          userStore.checkMatchAchievements(p.name, {
+            game: GAME,
+            won: getTeamOfPlayer(room, idx) === winnerTeamId
+          });
         });
       }
     } catch (e) {

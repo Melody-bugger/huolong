@@ -94,6 +94,120 @@ function isValidUsername(username) {
   return USERNAME_RE.test(String(username || '').trim());
 }
 
+const ZODIAC_AVATARS = ['rat', 'ox', 'tiger', 'rabbit', 'dragon', 'snake', 'horse', 'goat', 'monkey', 'rooster', 'dog', 'pig'];
+const CARD_AVATARS = ['spade_a', 'heart_k', 'diamond_q', 'club_j', 'big_joker', 'small_joker', 'spade_k', 'heart_a'];
+const AVATAR_PRESET_KEYS = [...ZODIAC_AVATARS, ...CARD_AVATARS];
+
+function getDefaultAvatarForUser(username) {
+  const s = String(username || '');
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return ZODIAC_AVATARS[h % ZODIAC_AVATARS.length];
+}
+
+function normalizeAvatar(val, username) {
+  const k = String(val || '').trim().toLowerCase();
+  if (AVATAR_PRESET_KEYS.includes(k)) return k;
+  return username ? getDefaultAvatarForUser(username) : ZODIAC_AVATARS[0];
+}
+
+const ACHIEVEMENTS = [
+  { key: 'win_1',       cat: 'milestone', icon: '🥉', title: '初战告捷',   desc: '累计赢得 1 局对局',      bonus: 5 },
+  { key: 'play_10',     cat: 'milestone', icon: '🎮', title: '初露锋芒',   desc: '累计完成 10 局对局',     bonus: 5 },
+  { key: 'win_10',      cat: 'milestone', icon: '🥈', title: '十战十捷',   desc: '累计赢得 10 局对局',     bonus: 10 },
+  { key: 'win_50',      cat: 'milestone', icon: '🥇', title: '百炼成钢',   desc: '累计赢得 50 局对局',     bonus: 20 },
+  { key: 'win_100',     cat: 'milestone', icon: '👑', title: '常胜将军',   desc: '累计赢得 100 局对局',    bonus: 30 },
+  { key: 'hl_koudi_1',  cat: 'huolong',   icon: '💥', title: '妙手抠底',   desc: '攉龙首次成功抠底',       bonus: 10 },
+  { key: 'hl_blowout_1',cat: 'huolong',   icon: '⚡', title: '一举打通',   desc: '攉龙首次打出打通局',     bonus: 20 },
+  { key: 'hl_idle_200', cat: 'huolong',   icon: '🔥', title: '大杀四方',   desc: '攉龙闲家单局抓分 ≥200',  bonus: 15 },
+  { key: 'hl_levelup_3',cat: 'huolong',   icon: '🚀', title: '连升三级',   desc: '攉龙单局连升 ≥3 级',     bonus: 15 },
+  { key: 'hl_shutout',  cat: 'huolong',   icon: '🛡️', title: '铜墙铁壁',   desc: '庄家队零封闲家（0 分）', bonus: 25 },
+  { key: 'go_win_1',    cat: 'board',     icon: '⚫', title: '落子有声',   desc: '围棋赢得首场胜利',       bonus: 10 },
+  { key: 'xq_win_1',    cat: 'board',     icon: '♟️', title: '将帅风采',   desc: '中国象棋赢得首场胜利',   bonus: 10 },
+  { key: 'gm_win_1',    cat: 'board',     icon: '⭕', title: '五子连珠',   desc: '五子棋赢得首场胜利',     bonus: 10 },
+  { key: 'gm_win_10',   cat: 'board',     icon: '🌟', title: '棋坛高手',   desc: '五子棋累计赢得 10 局',   bonus: 20 },
+  { key: 'social_friend_1', cat: 'social', icon: '🤝', title: '以牌会友', desc: '成功添加 1 位好友',      bonus: 5 },
+  { key: 'checkin_3',   cat: 'social',    icon: '📅', title: '坚持不懈',   desc: '连续签到 3 天',          bonus: 5 },
+  { key: 'checkin_7',   cat: 'social',    icon: '🎁', title: '满签达人',   desc: '连续签到 7 天',          bonus: 15 },
+  { key: 'checkin_30',  cat: 'social',    icon: '💎', title: '铁粉传奇',   desc: '连续签到 30 天',         bonus: 30 }
+];
+const ACHIEVEMENT_MAP = new Map(ACHIEVEMENTS.map(a => [a.key, a]));
+
+function tryUnlock(username, key) {
+  const def = ACHIEVEMENT_MAP.get(key);
+  if (!def || !sqliteStore) return null;
+  try {
+    const r = sqliteStore.unlockAchievement(username, key, def.bonus);
+    return r && r.unlocked ? { ...def, unlockedAt: r.unlockedAt } : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function getAchievementsForUser(username) {
+  const uname = String(username || '').trim();
+  const unlockedList = sqliteStore ? sqliteStore.getUnlockedAchievements(uname) : [];
+  const unlockedMap = new Map(unlockedList.map(r => [r.key, r.unlockedAt]));
+  const items = ACHIEVEMENTS.map(a => ({
+    ...a,
+    unlocked: unlockedMap.has(a.key),
+    unlockedAt: unlockedMap.get(a.key) || null
+  }));
+  return {
+    total: ACHIEVEMENTS.length,
+    unlockedCount: unlockedMap.size,
+    items
+  };
+}
+
+function checkCheckinAchievements(username, streak) {
+  const unlocked = [];
+  const s = Number(streak) || 0;
+  if (s >= 3) { const a = tryUnlock(username, 'checkin_3'); if (a) unlocked.push(a); }
+  if (s >= 7) { const a = tryUnlock(username, 'checkin_7'); if (a) unlocked.push(a); }
+  if (s >= 30) { const a = tryUnlock(username, 'checkin_30'); if (a) unlocked.push(a); }
+  return unlocked;
+}
+
+function checkSocialAchievements(username) {
+  const a = tryUnlock(username, 'social_friend_1');
+  return a ? [a] : [];
+}
+
+function checkMatchAchievements(username, ctx = {}) {
+  if (!username || !sqliteStore) return [];
+  const unlocked = [];
+  const addIf = (cond, key) => {
+    if (!cond) return;
+    const a = tryUnlock(username, key);
+    if (a) unlocked.push(a);
+  };
+  try {
+    const stats = sqliteStore.getUserMatchStats(username);
+    addIf(stats.total >= 10, 'play_10');
+    addIf(stats.wins >= 1, 'win_1');
+    addIf(stats.wins >= 10, 'win_10');
+    addIf(stats.wins >= 50, 'win_50');
+    addIf(stats.wins >= 100, 'win_100');
+    const goWins = (stats.byGame.go && stats.byGame.go.wins) || 0;
+    const xqWins = (stats.byGame.xiangqi && stats.byGame.xiangqi.wins) || 0;
+    const gmWins = (stats.byGame.gomoku && stats.byGame.gomoku.wins) || 0;
+    addIf(goWins >= 1, 'go_win_1');
+    addIf(xqWins >= 1, 'xq_win_1');
+    addIf(gmWins >= 1, 'gm_win_1');
+    addIf(gmWins >= 10, 'gm_win_10');
+  } catch (_) {}
+
+  if (ctx.game === 'huolong') {
+    addIf(ctx.kouDi && ctx.won, 'hl_koudi_1');
+    addIf(ctx.isBlowout && ctx.won, 'hl_blowout_1');
+    addIf(ctx.idleScore >= 200 && ctx.isIdleTeam, 'hl_idle_200');
+    addIf((Number(ctx.levelUp) || 0) >= 3 && ctx.won, 'hl_levelup_3');
+    addIf(ctx.idleScore === 0 && !ctx.isIdleTeam, 'hl_shutout');
+  }
+  return unlocked;
+}
+
 function normalizeTheme(mode) {
   const m = String(mode || '').trim().toLowerCase();
   return ['light', 'dark', 'eye', 'yellow'].includes(m) ? m : 'dark';
@@ -481,6 +595,7 @@ function publicUserPayload(user) {
     rank: getScoreRank(score),
     theme: normalizeTheme(user.theme),
     cardStyle: normalizeCardStyle(user.cardStyle),
+    avatar: normalizeAvatar(user.avatar, user.username),
     dealWeight: normalizeDealWeight(user.dealWeight),
     vip: normalizeVip(user.vip),
     role: normalizeRole(user.role),
@@ -533,6 +648,12 @@ const users = {
   listFriends,
   searchUsersForFriend,
   getFriendSummary,
+  AVATAR_PRESET_KEYS,
+  normalizeAvatar,
+  getAchievementsForUser,
+  checkCheckinAchievements,
+  checkSocialAchievements,
+  checkMatchAchievements,
   closeStore,
   storageType: sqliteStore ? 'sqlite' : 'json',
   normalizeTheme,
@@ -1116,7 +1237,9 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     if (!result.ok) {
       return res.status(500).json({ ok: false, message: result.message || '签到失败' });
     }
-    const score = Number(result.score) || 0;
+    const newAchievements = checkCheckinAchievements(sess.username, result.streak);
+    const latest = users.findUserByName(sess.username).user;
+    const score = latest ? (Number(latest.score) || 0) : (Number(result.score) || 0);
     res.json({
       ok: true,
       bonus: result.bonus,
@@ -1124,8 +1247,28 @@ function registerSiteRoutes(app, auth, hooks = {}) {
       score,
       rank: getScoreRank(score),
       checkedInToday: true,
+      newAchievements,
       message: `签到成功！连续签到 ${result.streak} 天，获得 +${result.bonus} 积分`
     });
+  });
+
+  app.post('/api/user/avatar', (req, res) => {
+    const sess = auth.getSession(req);
+    if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+    const raw = String((req.body && req.body.avatar) || '').trim().toLowerCase();
+    if (!AVATAR_PRESET_KEYS.includes(raw)) {
+      return res.status(400).json({ ok: false, message: '不支持的头像预设' });
+    }
+    if (!users.updateUserFields(sess.username, { avatar: raw })) {
+      return res.status(500).json({ ok: false, message: '保存头像失败' });
+    }
+    res.json({ ok: true, avatar: raw });
+  });
+
+  app.get('/api/achievements', (req, res) => {
+    const sess = auth.getSession(req);
+    if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+    res.json({ ok: true, ...getAchievementsForUser(sess.username) });
   });
 
   app.get('/api/leaderboard', (req, res) => {
@@ -1136,12 +1279,14 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     if (range === 'week') {
       const list = users.getWeeklyLeaderboard(limit, 7).map(item => ({
         ...item,
+        avatar: normalizeAvatar(item.avatar, item.username),
         rank: getScoreRank(item.score)
       }));
       return res.json({ ok: true, range: 'week', leaderboard: list });
     }
     const list = users.getLeaderboard(limit).map(item => ({
       ...item,
+      avatar: normalizeAvatar(item.avatar, item.username),
       rank: getScoreRank(item.score)
     }));
     res.json({ ok: true, range: 'all', leaderboard: list });

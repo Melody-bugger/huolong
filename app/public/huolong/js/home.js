@@ -480,6 +480,21 @@ function renderRoomList(roomList) {
       });
     } else {
       card.title = isPlaying ? '游戏进行中' : '房间已满';
+      if (isPlaying && !amInRoom && room.allowSpectate !== false) {
+        const specBtn = document.createElement('button');
+        specBtn.type = 'button';
+        specBtn.className = 'btn-rules';
+        specBtn.style.cssText = 'position:absolute;bottom:6px;left:50%;transform:translateX(-50%);padding:3px 10px;font-size:11px;margin:0;z-index:5;white-space:nowrap;';
+        specBtn.textContent = `👁️ 观战${room.spectatorCount > 0 ? ` (${room.spectatorCount})` : ''}`;
+        specBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (typeof window.enterSpectateRoom === 'function') {
+            window.enterSpectateRoom('huolong', room.id);
+          }
+        });
+        card.style.position = 'relative';
+        card.appendChild(specBtn);
+      }
     }
 
     grid.appendChild(card);
