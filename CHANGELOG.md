@@ -879,3 +879,24 @@
   - 内置 18 枚成就（里程碑 5 / 攉龙 5 / 棋类 4 / 社交 4，奖励 `+5 ~ +30` 积分），接入 `POST /api/checkin`、好友互加、攉龙结算与**投降结算**、棋类结算（**回归测试发现并修复** `app/games/huolong/index.js` 本队投降结算漏调 `checkMatchAchievements` 导致 `win_1` 延迟到后续棋类和棋局发放 `+5` 积分的 Bug）；
   - 新增 `GET /api/achievements` 接口，`site-utils.js` 自动在大厅注入「🏅 成就」弹窗（含进度条与 4 分类筛选）。
 - **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **79/79 通过**（攉龙 48 + 棋类 14 + SQLite 10 + 安全 7）、`npm run test:mobile` **32/32 通过**、`npm run verify` **227/227 全部通过（失败 0 项）**、`npm audit --omit=dev` **0 漏洞**。
+
+---
+
+## [阶段 67] 攉龙 AI V5：残局精确求解触发放宽（hand=4 / unknown≤12）
+- **背景**：在 V4 基础上做 6 个单因素消融实验（A1/A2/B/C/D/E），通过 64 副确定性档 + 线上算力两档（机器人 8ms/10世界、VIP 18ms/18世界）严格验证，仅保留两档均正收益的项。
+- **消融结果**：
+
+  | 实验 | 内容 | 64副avgDiff | 机器人8ms | VIP 18ms | 结论 |
+  |------|------|------------|----------|---------|------|
+  | A1 | 中盘前瞻 3→4 墩 | +0.16 | 0.00 | **-3.63** | ❌ 回退 |
+  | A2 | 中盘 PIMC 权重 0.28→0.40 | +1.94 | **-5.69** | +2.13 | ❌ 回退 |
+  | B | 非一致残局权重 0→0.18 | 0.00 | 0.00 | 0.00 | ❌ 回退 |
+  | **C** | **残局求解 hand=4/unknown≤12** | **+0.63** | **+0.63** | **+0.31** | **✅ 保留** |
+  | D | 截断估值局势感知 | +0.59 | **-1.50** | +1.19 | ❌ 回退 |
+  | E | 简单局面跳过 PIMC | 0.00 | 0.00 | 0.00 | ❌ 回退 |
+
+- **V5 唯一保留项 C**：`solveEndgame` 残局精确求解器触发条件从 `hand≤3` 放宽至 `hand=4 且 unknownCards≤12`；`enumerateVoidConstrainedWorlds` 内置组合数估算守卫（超 90 世界自动回退 5ms 预算内 48 世界高密度采样），无组合爆炸风险。
+- **V5 总收益**：v5 vs v4 +0.63、v5 vs v3 +2.63、v5 vs stage58 +1.88（64 副）；线上机器人档 +0.63、VIP 档 +0.31（32 副）。
+- **版本链**：V5 > V4 > V4-p1 > V4-p0 > V3 > V2 > V1 > Stage58 > Basic。
+- **改动文件**：`app/games/huolong/hint-ai.js`（`resolveAlgoVersion` 默认 `'v5'`、白名单追加 `v5`/`v5-c`、`getAlgoFlags` 追加 `useC`、`solveEndgame` 守卫放宽、`computeVipHint` 触发条件扩展）、`app/scripts/benchmark-huolong-ai.js`（默认对比组更新为 v5 链条、线上两档切 v5）、`app/scripts/test-huolong-rules.js`（默认版本断言 v4→v5）。
+- **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **79/79 通过**、`npm run test:ai-bench` **全链条断言通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **227/227 全部通过**、`npm audit --omit=dev` **0 漏洞**。

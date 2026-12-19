@@ -1170,7 +1170,7 @@ test('V3 策略：残局末 2 墩锁定唯一绝顶大主留作最后一墩抠�
   assert.deepStrictEqual(hint.cardIds, ['0heart4'], '残局仅剩 2 张时先出红桃 4，留绝顶大王拿末墩抠底');
 });
 
-test('全生命周期接管与 V4 默认接入校验（亮主、扣王、强主扣底、默认算法）', () => {
+test('全生命周期接管与 V5 默认接入校验（亮主、扣王、强主扣底、默认算法）', () => {
   // 1. shouldBotDeclareJoker：已有亮主时仅大王>=2且有主牌支撑才反亮
   assert.strictEqual(
     bot.shouldBotDeclareJoker(
@@ -1224,7 +1224,7 @@ test('全生命周期接管与 V4 默认接入校验（亮主、扣王、强主�
   assert.strictEqual(buriedStrong.length, 6);
   assert.ok(buriedStrong.includes('d5'), '强主手牌允许埋短门散 5');
 
-  // 4. getHintCards 默认走 V4，与显式 algoVersion: "v4" 一致
+  // 4. getHintCards 默认走 V5，与显式 algoVersion: "v5" 一致
   const sampleHand = [
     { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
     { id: '0heart4', suit: 'heart', value: '4', isJoker: false }
@@ -1238,8 +1238,8 @@ test('全生命周期接管与 V4 默认接入校验（亮主、扣王、强主�
     roundPlays: []
   };
   const hDefault = bot.getHintCards({ hand: sampleHand, position: 'bottom' }, sampleGs, { isVip: true });
-  const hV4 = bot.getHintCards({ hand: sampleHand, position: 'bottom' }, sampleGs, { isVip: true, algoVersion: 'v4' });
-  assert.deepStrictEqual(hDefault.cardIds, hV4.cardIds);
+  const hV5 = bot.getHintCards({ hand: sampleHand, position: 'bottom' }, sampleGs, { isVip: true, algoVersion: 'v5' });
+  assert.deepStrictEqual(hDefault.cardIds, hV5.cardIds);
 });
 
 test('splitPenalty 主副牌区分：垫牌时优先拆小主对而非拆副牌 A 对', () => {

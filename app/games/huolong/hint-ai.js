@@ -520,26 +520,29 @@ function estimateBeatProbability({ effType, effIsMain, effPower, effBucket, lead
 }
 
 function resolveAlgoVersion(options) {
-  const v = options && options.algoVersion ? String(options.algoVersion).toLowerCase() : 'v4';
+  const v = options && options.algoVersion ? String(options.algoVersion).toLowerCase() : 'v5';
   if (
     v === 'stage58' || v === 'v1' || v === 'v2' || v === 'v3' ||
-    v === 'v4-p0' || v === 'v4-p1' || v === 'v4-p2' || v === 'v4'
+    v === 'v4-p0' || v === 'v4-p1' || v === 'v4-p2' || v === 'v4' ||
+    v === 'v5' || v === 'v5-c'
   ) {
     return v;
   }
-  return 'v4';
+  return 'v5';
 }
 
 function getAlgoFlags(algoVersion) {
-  const v = algoVersion || 'v4';
-  const isV4Any = v === 'v4' || v.startsWith('v4-');
+  const v = algoVersion || 'v5';
+  const isV5Any = v === 'v5' || v.startsWith('v5-');
+  const isV4Any = v === 'v4' || v.startsWith('v4-') || isV5Any;
   return {
     useV1: v !== 'stage58',
     useV2: v === 'v2' || v === 'v3' || isV4Any,
     useV3: v === 'v3' || isV4Any,
     useP0: isV4Any,
-    useP1: v === 'v4-p1' || v === 'v4-p2' || v === 'v4',
-    useP2: v === 'v4-p2' || v === 'v4'
+    useP1: v === 'v4-p1' || v === 'v4-p2' || v === 'v4' || isV5Any,
+    useP2: v === 'v4-p2' || v === 'v4' || isV5Any,
+    useC: v === 'v5-c' || v === 'v5'
   };
 }
 
@@ -668,11 +671,14 @@ function enumerateVoidConstrainedWorlds(unknownCards, player, memory, trumpSuit,
  */
 function solveEndgame(candidates, player, gs, memory, situation, remainingActors, options = {}) {
   const hand = (player && Array.isArray(player.hand)) ? player.hand : [];
-  if (hand.length === 0 || hand.length > 3) return null;
+  if (hand.length === 0) return null;
   if (!candidates || candidates.length === 0) return null;
-  if (memory.unknownCards.length > (hand.length * 3 + 6)) return null;
 
-  const { useV1, useP0 } = getAlgoFlags(resolveAlgoVersion(options));
+  const { useV1, useP0, useC } = getAlgoFlags(resolveAlgoVersion(options));
+  const maxHand = useC ? 4 : 3;
+  if (hand.length > maxHand) return null;
+  const unknownCap = (useC && hand.length === 4) ? 12 : hand.length * 3 + 6;
+  if (memory.unknownCards.length > unknownCap) return null;
   const { trumpSuit, currentLevel } = gs;
   const maxBudgetMs = Number.isFinite(Number(options.maxThinkMs)) ? Math.min(5, Math.max(1, Number(options.maxThinkMs))) : 5;
   const startMs = Date.now();
@@ -2026,7 +2032,7 @@ function computeVipHint(player, gs, options = {}) {
   }
 
   const algoVersion = resolveAlgoVersion(options);
-  const { useP1 } = getAlgoFlags(algoVersion);
+  const { useP1, useC } = getAlgoFlags(algoVersion);
   const memory = buildPublicMemory(player, gs);
   const situation = analyzeScoreSituation(player, gs, memory);
   const { remainingActors } = getRemainingActors(player.position, gs.roundPlays);
@@ -2041,9 +2047,13 @@ function computeVipHint(player, gs, options = {}) {
   );
   evaluated.sort((a, b) => b.utility - a.utility);
 
-  // P1：残局确定性求解器（hand <= 3 且 unknownCards <= hand*3 + 6）
+  // P1：残局确定性求解器（hand<=3 常规触发；useC 时 hand=4 且 unknown<=12 也触发）
   const maxThinkBudget = Number.isFinite(Number(options && options.maxThinkMs)) ? Number(options.maxThinkMs) : MAX_THINK_MS;
-  const endgameSol = (useP1 && hand.length <= 3 && memory.unknownCards.length <= (hand.length * 3 + 6) && evaluated.length > 1)
+  const endgameTrigger = useP1 && evaluated.length > 1 && (
+    (hand.length <= 3 && memory.unknownCards.length <= hand.length * 3 + 6) ||
+    (useC && hand.length === 4 && memory.unknownCards.length <= 12)
+  );
+  const endgameSol = endgameTrigger
     ? solveEndgame(evaluated, player, gs, memory, situation, remainingActors, options)
     : null;
 

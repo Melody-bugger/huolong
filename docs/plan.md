@@ -1,8 +1,11 @@
-# 攉龙 AI V5 优化执行方案（单因素消融 · Orca 执行侧接力棒）
+# 攉龙出牌 AI 执行方案（Orca 执行侧接力棒）
 
-> 状态：待执行。本文件由方案侧（Qwen）产出，执行侧（Orca）按本文逐条落地。
+> 本文件由方案侧（Qwen）产出，执行侧（Orca）按本文逐条落地。分两部分：
+> **第一部分（§0–§10）**：V5 单因素消融，状态待执行，优先做，零训练成本。
+> **第二部分（§11–§18）**：RL 训练线（纯环境抽取 → V4 蒸馏 → DMC 精化），状态待排期，与第一部分不冲突、可并行准备。
 > 开工前必读：`README.md`、`AGENTS.md`、`docs/skills/poker-ai.md`、`docs/skills/dev-workflow.md`、`app/games/huolong/hint-ai.js`。
 > 所有行号基于提交 `ab3f5ac`（阶段 63 / V4 已合入，默认版本 `v4`）。执行前若代码有变，以函数名/代码片段定位为准，行号仅作参考。
+> 术语：**流星 = 三张**（同花色同点数，`getPlayType` 返回 3），代码与本文统一用「三张」。
 
 ---
 
@@ -273,14 +276,188 @@ npm audit --omit=dev
 
 | 实验 | 64副 avgDiff | 胜/平/负 | 线上8ms档 | 线上18ms档 | 结论(保留/回退) |
 |------|-------------|---------|----------|-----------|----------------|
-| A1 | | | | | |
-| A2 | | | | | |
-| B | | | | | |
-| C | | | | | |
-| D | | | | | |
-| E | | | | | |
-| v5 组装 | | | | | |
+| A1 | +0.16 | 10/45/9 | 0.00 | -3.63 | 回退（VIP档有害） |
+| A2 | +1.94 | 12/43/9 | -5.69 | +2.13 | 回退（机器人档有害） |
+| B | 0.00 | 0/64/0 | 0.00 | 0.00 | 回退（无效果） |
+| C | +0.63 | 5/58/1 | +0.63 | +0.31 | **保留** |
+| D | +0.59 | 3/60/1 | -1.50 | +1.19 | 回退（机器人档有害） |
+| E | 0.00 | 0/64/0 | 0.00 | 0.00 | 回退（无效果） |
+| v5 组装 | +0.63 (vs v4) | 5/58/1 | +0.63 | +0.31 | 默认切换 v5 |
 
-- 全量回归结果：
-- 未完成项/风险：
+- v5 总收益：v5 vs v4 +0.63、v5 vs v3 +2.63、v5 vs stage58 +1.88
+- 全量回归结果：lint 0 报错、test:rules 79/79、test:ai-bench 全链条通过、test:mobile 32/32、verify 227/227、npm audit 0 漏洞
+- 未完成项/风险：无
+- 回退项原因：A1（4墩前瞻）在 VIP 18ms 预算下超时导致推演质量下降 -3.63；A2（中盘权重提升）在机器人 8ms 档严重掉分 -5.69；B（非一致残局权重）全档位零效果；D（截断估值局势感知）在机器人档掉分 -1.50；E（跳过 PIMC）全档位零效果（测试局面未触发跳过条件）
 - 汇报格式（AGENTS 团队准则）：改动文件清单 → 验证命令与结果 → 未完成项/风险；只报事实，简洁，不夸大。
+
+---
+---
+
+# 第二部分：RL 训练线执行方案（纯环境 → V4 蒸馏 → DMC 精化）
+
+> 状态：待排期。本部分是对 DeepSeek「规则引擎 + DMC 自对弈 + 辅助信念建模」路线结合本项目现状的裁剪版。
+> 核心结论：项目已有规则引擎、V4 军师、复式基准、终局收益函数，**不从零训练**，走「V4 蒸馏 → DMC 精化」两阶段混合；
+> 攉龙是**吃墩抓分型**（升级/80 分家族），不是掼蛋的跑牌型，动作空间小 2~3 个数量级，网络与算力需求远低于掼蛋 RL。
+> 外部参考（已核实）：ScrofaZero（拱猪，吃墩型，结构最接近，arXiv:2102.07495）、DanZero/DanZero+（掼蛋 DMC 工程范式，arXiv:2312.02561）、DouZero（斗地主 DMC 训练脚本范式）、DanKS（金山开源掼蛋三代路线，Apache-2.0，可参考工程结构）。
+
+## 11. 范围与红线（第二部分）
+
+**允许新增/修改**：
+- 新目录 `training/`（Python 训练侧 + Node 纯环境桥，全部新增，不动线上代码）
+- `app/games/huolong/env.js`（新文件：从 rules.js / index.js 校验逻辑抽出的无 IO 纯环境，只新增不改动既有文件）
+- `app/scripts/test-huolong-rules.js`（追加 env 对拍单测）
+- `package.json`（如需追加 `test:env-parity` 脚本）
+- `CHANGELOG.md`、`README.md`（阶段记录）
+
+**禁止触碰**：
+- 第一部分白名单外的线上文件：`hint-ai.js`、`bot.js`、`index.js` 既有逻辑一律不改（env.js 是抽取副本，不是重构线上代码）。
+- UX 三个在途文件（同第一部分 §0）。
+- 不 commit / 不 push。
+
+**硬约束**：
+- 训练/推理严禁使用他人隐藏手牌或未公开底牌作为特征（全知信息只允许出现在训练标签侧，见 §14 辅助头）。
+- env 合法动作集必须与服务端校验 100% 对拍一致，否则整条 RL 线作废重来。
+- 任何 RL 模型上线前必须过第一部分同款门禁：复式基准 avgDiff > 0、8ms/18ms 预算、全量回归全绿；默认版本在门禁通过前保持 v4/v5 不变。
+- 新增第三方依赖（PyTorch、onnxruntime 等）先报告用途/来源/收益，经负责人确认后才安装（AGENTS 2026-12-19 Skill 规范）。
+
+## 12. 可复用资产锚点（已核实）
+
+| 资产 | 位置 | RL 线角色 |
+|------|------|----------|
+| 规则内核 | `rules.js:97-109` createDeck（3 副 162 张）、`:179-191` getPlayType（单张/对子/三张=流星）、getCardPower/isMainCard | env.js 直接 require 复用 |
+| 出牌合法性校验 | `index.js:2489-2498`（首出多张同花色同点数、最多 3 张）、`:2501-2527`（跟牌张数锁定、有同门必须先出同门、不足先出完再补） | 抽成无 IO 纯函数进 env.js |
+| 发牌/底牌 | `index.js:1423`（底牌 6 张 slice(156,162)）、`:1435`（156 张每人 39）、`:2096`（庄家取底）、`:2206`（扣底）、`:1628-1629`（亮主 10 秒底牌展示窗口） | env 的 reset/阶段状态机 |
+| 底牌可见性 | `benchmark-huolong-ai.js:101-102`（含大王全员可见，无大王仅庄家可见，对齐 bottomCardsClientPayload） | 视角化观测的唯一口径 |
+| 终局收益 | `hint-ai.js:364` evaluateTerminalPayoff（0 分/300 分打通 ±110、抠底、3 大王翻倍） | **直接当 DMC 终局奖励，不重新设计** |
+| 公共记牌/断门/局势 | `hint-ai.js:152` buildPublicMemory、`:307` analyzeScoreSituation、`:32` groupIdenticalCards（等价类去重） | 特征工程与辅助头标签 |
+| 信念采样底座 | `hint-ai.js:1531` sampleWorldHands、`:612` enumerateVoidConstrainedWorlds | P4 信念建模增强复用 |
+| 复式基准 | `benchmark-huolong-ai.js` generateDeals/playSingleDeal/runDuplicateMatchup | RL 评估闭环直接复用，不新造尺子 |
+| 老师/对手池 | V4 getHintCards（三入口同第一部分 §6） | 蒸馏标签 + 对手池主力 + 验收基线 |
+
+## 13. 分阶段任务（每阶段独立验收，不过就停在当前最优版本）
+
+### R1 纯环境抽取（P1，可与第一部分并行）
+1. 新建 `app/games/huolong/env.js`：无 IO、无 ws、无数据库，接口：
+   - `reset(seed, options)` → 初始 state（发牌用均匀随机，对齐 benchmark generateDeals 口径；亮主/定主按现行规则简化为确定性流程，第一版不做亮主博弈）
+   - `getView(state, position)` → 该座位视角观测（严格按 §14 可见性裁剪）
+   - `getLegalActions(state, position)` → 合法动作列表（计数向量表示，等价类去重）
+   - `step(state, position, action)` → 新 state + 墩结算 + 终局时返回 evaluateTerminalPayoff 双方回报
+   - `isTerminal(state)` / `getTerminalPayoff(state)`
+2. 合法性规则逐条对照 index.js:2489-2527 抽取，**不发明新规则**；跟牌「同门不足先出完再补」的混合组合枚举是最易写错处，重点测试。
+3. 对拍单测（追加进 test-huolong-rules.js）：随机 500 个局面 × 4 座位，env 合法动作集与服务端校验逻辑一致率 100%；非法动作 step 必须拒绝。
+4. `training/env_bridge/env_server.js`：批量局面 step 服务（JSON 子进程协议，多核 worker），供 Python 训练侧调用。
+**验收**：对拍单测全绿；`npm run lint`、`npm run test:rules` 全过；env_server 吞吐实测记录（局/秒）。
+
+### R2 V4 蒸馏（行为克隆，P2）
+1. `training/huolong_rl/features.py`：按 §14 编码，与 JS 侧 buildPublicMemory 对拍（test_feature_parity）。
+2. 数据生成：generateDeals 造 10 万副（⚠️估算，先 1 万副跑通管线再扩），每副 ~150 决策点，V4 出牌当标签；Node 侧多核批量标注。
+3. `model.py`：计数特征 MLP ~1M 参数 + **逐候选打分头**（合法动作集小，pointwise 打分天然免掩码）+ 辅助手牌预测头。
+4. `bc_pretrain.py`：训练至动作一致率 > 85%。
+5. 评估：导出 ONNX，Node 侧 onnxruntime-node 推理接入 benchmark（新 algoVersion `v6-nn`，走 resolveAlgoVersion 白名单追加，默认不切），复式 64 副 vs V4。
+**验收**：一致率 > 85%；vs V4 avgDiff ∈ [-1, +1]（蒸馏期允许略负，目标是「毫秒级 V4 近似」）；推理 P99 < 8ms（含特征构建）。**此阶段即使不超 V4 也已赚回推理成本，可独立交付。**
+
+### R3 DMC 自对弈精化（P3）
+1. `dmc_train.py`：DouZero/DanZero 式 actor-learner；对手池 = random / basic / stage58 / V4 / 历史自身快照，课程式逐步升档。
+2. 奖励：evaluateTerminalPayoff 终局回报，**队伍两人共享**；不加每墩收分中间 shaping（V4 消融已证明局部贪分信号有害：duck -2.53、promote -2.25）。
+3. 辅助头：预测其他三家各 (suit,value) 剩余张数；训练标签用全知视角，**推理只用公开信息**（防透视泄漏）。
+4. 评估门禁：每 500 万局面跑一次复式 64 副 vs V4 + 线上两档 32 副；avgDiff > 0 才继续投入。
+5. **止损点：累计 5000 万局面仍无正收益 → 暂停 RL 线，回第一部分消融迭代**，全部数字记入 CHANGELOG，不陷入沉没成本。
+**验收（上线门禁）**：vs V4 复式 avgDiff > 0；线上 8ms/10 与 18ms/18 两档均 > 0；对 basic/stage58 胜率单调不降；P99 延迟达标；全量回归全绿。过了才把默认版本切到 `v6-nn`（或 v5+nn 混合），三入口接入核查同第一部分 §6。
+
+### R4 信念建模增强（P4，可选）
+- 把 knownVoids 约束采样升级为学习式信念分布（ScrofaZero 思路）；扣底决策纳入策略网络（第一版固定用 getAutoBuryCards 启发式）；残局浅搜索兜底（网络出牌 + V4 式 PIMC 校验）。
+- 每项独立消融，门禁同 R3。
+
+## 14. 状态编码与动作空间（R1/R2 实现规格）
+
+### 特征（每座位视角，全部公开信息或自己私有信息）
+```
+A. 手牌计数向量      54 维 (suit,value)→count∈{0..3} + 大王/小王各 1 维 count∈{0..3}
+                     ★ 三副牌重复张数必须计数编码，不能只用集合
+B. 已出牌计数向量    同维度（buildPublicMemory 口径）
+C. 剩余未知计数      162 - 手牌 - 已出 - 可见底牌（推导）
+D. 断门矩阵          4 座位 × 5 门（4 副牌花色 + 主）0/1（knownVoids）
+E. 当前墩            首家 (suit,value,n) + 已跟牌计数 + 当前赢家 one-hot
+F. 局势标量          idleScore、距 120 差值、剩余墩数、庄闲身份、
+                     底牌大王数/底牌分（仅可见时）、末墩抠底可能性
+G. 级牌/主牌         currentLevel one-hot(13)、trumpSuit one-hot(4+无主)
+                     ★ 一切「大小」特征必须经 getCardPower 按当前级动态计算，禁止硬编码 A>K>Q
+H. 私有信息标记      我是否庄家、我是否见过原始底牌（亮主展示窗口）、扣底是否我做的
+I. 历史序列(可选)    最近 K 墩 (leader,suit,n,winner,score)，第一版不做
+```
+
+### 底牌可见性（视角裁剪唯一口径，对齐 benchmark:101-102）
+- 底牌含大王 → 全员可见；无大王 → 仅庄家可见。
+- 亮主 10 秒展示窗口见过原始底牌的人：H 标记 + 记忆计数（见过但被扣换的牌差）。
+- 庄家扣底方案：庄家私有计数向量；非庄家只有「扣底后底牌未知」标记。
+- **训练特征严禁全知底牌泄漏**；加特征可见性单测（非庄家视角断言拿不到隐藏底牌）。
+
+### 动作空间
+- 动作 = (type∈{single,pair,triple}, suit, value, count)；跟牌补牌/毙牌 = 多门混合计数向量，用候选列表表示。
+- 首出：每个 (suit,value) 的 1..min(3,count) 张，去重后通常 60~120 个候选。
+- 跟牌：n 锁定为首家张数；同门 ≥n → 同门 n 张组合；不足 → 先出完同门再补；全缺 → 可毙可垫。
+- 组合爆炸防护：补牌最坏 C(30,3)≈4060，按等价类去重（groupIdenticalCards 逻辑）+ 候选召回截断（可复用 generateCandidates 战术分类）。
+- 逐候选打分头天然免合法掩码；若改固定动作头，非法 logit 置 -inf。
+
+### 奖励
+- 终局：evaluateTerminalPayoff（现成，±110 打通/±100/抠底分档连续值，方差天然小），队伍共享。
+- 第一版按单局 episodic（固定级牌），**跨局升级链不进奖励**（meta-game 后续再议）。
+- 不加每墩收分 shaping；可选仅对打通/抠底成功给终局 bonus。
+
+## 15. 训练侧目录结构（全部新增）
+
+```
+training/
+  env_bridge/
+    env_server.js            # 批量 step 服务（复用 app/games/huolong/env.js）
+  huolong_rl/
+    features.py              # §14 编码 + 与 JS 对拍
+    legal_actions.py         # 与 env 对拍
+    model.py                 # ~1M MLP + 逐候选打分头 + 辅助手牌预测头
+    bc_pretrain.py           # R2 蒸馏
+    dmc_train.py             # R3 自对弈（actor-learner + 对手池）
+    evaluate.py              # 调 Node 复式基准，读结果
+  configs/v0_bc.yaml / v0_dmc.yaml
+  tests/test_env_parity.py / test_feature_parity.py
+```
+语言分工：环境留 Node（规则零重写、与线上同源），训练 Python/PyTorch；桥接开销用批量并行 step 摊薄。**第一版不重写 Python 规则引擎**（双引擎漂移风险 > 桥接开销）。
+
+## 16. 评估指标与门禁（复用现成基准）
+
+| 指标 | 工具 | 门禁 |
+|------|------|------|
+| 复式净胜分差 vs V4（64 副交换庄闲） | runDuplicateMatchup | R2 ∈[-1,+1]；R3 >0 |
+| 线上两档 vs V4（32 副，10/8 与 18/18） | 同上 | R3 上线前均 >0 |
+| 对 basic/stage58 胜率 | 同上 | 单调不降（防灾难性遗忘） |
+| env vs 服务端合法动作一致率 | 对拍单测 | 100% |
+| 蒸馏动作一致率 vs V4 | bc 评估集 | >85% |
+| 推理延迟 P99（含特征构建） | env_bridge 计时 | 机器人档 <8ms、VIP 档 <18ms |
+| 辅助头预测误差 | 训练日志 | 单调下降，不设硬门禁 |
+
+算力预算（⚠️估算，需实测）：蒸馏 10 万副 ≈1500 万样本，消费级 CPU 数小时；R3 第一版目标 1~5 亿局面（不是掼蛋的 211 亿），单 GPU + 16 核 actor 数天量级。止损见 R3。
+
+## 17. 坑清单（实现时逐条自查）
+
+1. **等价类去重**：同 (suit,value) 3 张完全等价，动作枚举/采样/特征都按计数处理，否则动作空间虚增 3 倍（groupIdenticalCards 现成）。
+2. **流星=三张已支持**，但跟牌「同门不足先出完再补」的混合组合是合法动作生成最易写错处（index.js:2518-2526），对拍重点覆盖。
+3. **级牌动态牌力**：换级后牌力排序变，硬编码牌力表会让网络系统性出错。
+4. **底牌视角泄漏**：含大王全员可见/无大王仅庄家；亮主展示窗口是第二私有信息源；训练特征按座位裁剪 + 可见性单测。
+5. **扣底是庄家第二次私有决策**：第一版固定 getAutoBuryCards，特征显式编码扣底结果；R4 再纳入策略。
+6. **2v2 信用分配**：共享终局奖励易学「甩锅」，辅助手牌预测头迫使建模队友（V4 partnerNoScoreBuckets 可当辅助标签）。
+7. **长局稀疏奖励**：39 墩 ≈150 步，蒸馏起点 + 对手池课程 + 分档连续终局回报降方差。
+8. **环境漂移**：线上 rules.js 任何改动必须同步 env.js 并过对拍；对拍单测挂进 npm run test:rules。
+9. **发牌分布对齐**：服务端有 dealWeight 加权发牌（index.js:88/1669），训练用均匀发牌（benchmark 口径）；上线前确认线上 FAIR_DEAL_PUBLIC 配置与训练分布一致。
+10. **8ms 推理硬墙**：PyTorch → ONNX → onnxruntime-node（或独立推理微服务），R2 就测 P99，别等训完才发现超时。
+
+## 18. 第二部分结果回写区（执行侧填写）
+
+| 阶段 | 关键指标 | 实测值 | 门禁结论 |
+|------|---------|--------|---------|
+| R1 对拍一致率 / env 吞吐 | | | |
+| R2 一致率 / vs V4 avgDiff / P99 | | | |
+| R3 局面数 / vs V4 avgDiff / 线上两档 | | | |
+| R4（如做） | | | |
+
+- 止损触发记录（如触发）：
+- 未完成项/风险：
+- 汇报格式同第一部分 §10。
