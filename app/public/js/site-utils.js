@@ -62,6 +62,18 @@ function getSiteToken() {
   try {
     const p = localStorage.getItem(SITE_TOKEN_PERSIST_KEY);
     if (p) {
+      // 跨账号防护：核对 sessionStorage 与 localStorage 的用户名是否一致
+      const sessionUserRaw = sessionStorage.getItem('site_user');
+      const persistUserRaw = localStorage.getItem(SITE_USER_PERSIST_KEY);
+      if (sessionUserRaw && persistUserRaw) {
+        let suName = '';
+        let puName = '';
+        try { suName = (JSON.parse(sessionUserRaw) || {}).username || ''; } catch (_) {}
+        try { puName = (JSON.parse(persistUserRaw) || {}).username || ''; } catch (_) {}
+        if (suName && puName && suName !== puName) {
+          return '';
+        }
+      }
       sessionStorage.setItem(SITE_TOKEN_KEY, p);
       return p;
     }
@@ -2984,22 +2996,24 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
     const el = document.createElement('div');
     el.id = 'siteInviteToast';
     el.className = 'site-invite-toast';
-    const render = () => {
+    el.innerHTML = `
+      <span>⚔️ <strong>${escapeHtml(_activeInvite.from)}</strong> 邀你来一局 <strong>${escapeHtml(_activeInvite.gameLabel || _activeInvite.game)}</strong>（<span id="siCountdown">--</span>s）</span>
+      <span class="site-invite-toast-btns">
+        <button type="button" class="sf-btn" id="siAccept">接受</button>
+        <button type="button" class="sf-btn danger" id="siReject">拒绝</button>
+      </span>`;
+    el.querySelector('#siAccept').addEventListener('click', () => respondBattleInvite(_activeInvite.inviteId, true));
+    el.querySelector('#siReject').addEventListener('click', () => respondBattleInvite(_activeInvite.inviteId, false));
+    document.body.appendChild(el);
+    const countdownEl = el.querySelector('#siCountdown');
+    const tick = () => {
       if (!_activeInvite) return;
       const remain = Math.max(0, Math.ceil((_activeInvite.expiresAt - Date.now()) / 1000));
       if (remain <= 0) { hideInviteToast(); return; }
-      el.innerHTML = `
-        <span>⚔️ <strong>${escapeHtml(_activeInvite.from)}</strong> 邀你来一局 <strong>${escapeHtml(_activeInvite.gameLabel || _activeInvite.game)}</strong>（${remain}s）</span>
-        <span class="site-invite-toast-btns">
-          <button type="button" class="sf-btn" id="siAccept">接受</button>
-          <button type="button" class="sf-btn danger" id="siReject">拒绝</button>
-        </span>`;
-      el.querySelector('#siAccept').addEventListener('click', () => respondBattleInvite(_activeInvite.inviteId, true));
-      el.querySelector('#siReject').addEventListener('click', () => respondBattleInvite(_activeInvite.inviteId, false));
+      countdownEl.textContent = remain;
     };
-    document.body.appendChild(el);
-    render();
-    _inviteBarTimer = setInterval(render, 1000);
+    tick();
+    _inviteBarTimer = setInterval(tick, 1000);
   }
 
   async function respondBattleInvite(inviteId, accept) {
@@ -3011,6 +3025,10 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
         body: JSON.stringify({ inviteId, accept: !!accept })
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        notifySafe('登录状态已失效，请重新登录', 'error');
+        return;
+      }
       if (!res.ok || !data.ok) {
         notifySafe(data.message || '邀请已失效', 'error');
         return;

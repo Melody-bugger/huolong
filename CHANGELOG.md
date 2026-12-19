@@ -913,3 +913,26 @@
   - 加固 `getLegalActions` 终局态守卫与 `step` 空动作守卫；
   - 补全 `hand.length < 首家张数` 时 `getLegalActions` 空集断言，以及 `getView` 零透视与非法 `step` 拒绝专项单测（攉龙规则单测增至 **53 项**，含 500 随机局面 × 4 座位暴力枚举 100% 一致对拍）。
 - **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **84/84 通过**（攉龙 53 + 棋类 14 + SQLite 10 + 安全 7）、`npm run test:mobile` **32/32 通过**、`npm run verify` **227/227 全部通过**、`npm audit --omit=dev` **0 漏洞**。
+
+---
+
+## [阶段 69] 攉龙 AI R2：留出集防过拟合 + 离线自我对弈采集 + 核心权重参数化与坐标搜索
+- **背景**：阶段 67 证明手工单点调规则已接近天花板，本轮转向工具链建设（留出集 + 数据采集 + 权重搜索），为 R3 价值网络打基础。
+- **R2-P0 留出集**：`benchmark-huolong-ai.js` 新增 `BENCH_SET=dev|holdout|both` 环境变量，Holdout 集使用 `seed offset 10000`（与 Dev 集 `0..63` 完全不重叠）；`generateDeals` 支持第二参数 `seedOffset`；自定义对比（`BENCH_PAIRS`）透传 `weights` 选项。
+- **R2-P1 离线采集**：新增 `app/scripts/collect-huolong-data.js`，严格通过 `env.getView` 提取特征（零透视），输出 JSONL 到 `logs/huolong-selfplay.jsonl`（已被 `.gitignore` 忽略）。每条样本含 `seed/trickIndex/position/isBankerTeam/handCount/trumpCount/topTrumpCount/idleScore/needFor120/remainingOutsideScore/bottomBigJokers/knownVoidOppCount/target`。支持 `--deals N`（默认 200）、`--explore E`（ε-greedy 探索率）。
+- **R2-P2 权重参数化**：`hint-ai.js` 抽取 `DEFAULT_V5_WEIGHTS`（8 维：`scoreStakesChase=1.55`、`scoreStakesKouDi=0.65`、`rolloutWeightMid=0.28`、`rolloutWeightEnd=0.65`、`establishBonus6=8`、`establishBonus5=4`、`endLeadSmallBonus=6`、`ruffSavePenalty=18`），默认值与 V5 硬编码 100% 一致（零行为漂移）；`evaluateCandidateAnalytically` 与 `computeVipHint` 支持 `options.weights` 覆盖。新增 `app/scripts/tune-huolong-weights.js`（(1+4)-ES 坐标搜索 + Dev/Holdout/线上双档四重门禁验证）。
+- **R2-P3 脚本与单测**：`package.json` 新增 `npm run ai:collect` 与 `npm run ai:tune`；`test-huolong-rules.js` 新增 3 项 R2 单测（权重对象完整性、默认权重输出稳定性、采集特征零透视与有限数值）。
+- **改动文件**：`app/games/huolong/hint-ai.js`（权重抽取 + `v5-custom` 白名单）、`app/scripts/benchmark-huolong-ai.js`（留出集 + 仅对 `v5-custom` 透传 `weights`；**审查修复**：修正此前 `weights` 同时传入对战双方导致 `v5-custom vs v5` 变成自我对打的问题）、`app/scripts/collect-huolong-data.js`（新增，审查清理未使用导入）、`app/scripts/tune-huolong-weights.js`（新增）、`app/scripts/test-huolong-rules.js`（+3 项 R2 单测）、`package.json`（+2 脚本）。
+- **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **87/87 通过**（攉龙 56 + 棋类 14 + SQLite 10 + 安全 7）、`npm run test:mobile` **32/32 通过**、`npm run verify` **227/227 全部通过**、`npm audit --omit=dev` **0 漏洞**。
+
+---
+
+## [阶段 70] 约战功能修复：多来源 Token 回退 + 跨账号防护 + Toast 重绘修复
+- **问题**：被约战人点击接受显示「未登录」——`extractTokenFromReq` 检测到失效 `Authorization: Bearer` 后不再检查 Cookie，导致合法 Cookie 会话被忽略。
+- **修复 1（`app/shared/index.js`）**：`extractTokenFromReq` 重构为 `extractTokensFromReq`，按优先级返回去重候选列表 `[Bearer, URL token, Cookie]`；`getSession` 依次校验每个候选（保留封禁/TTL 检查），返回第一个有效会话，全部无效才返回 `null`。
+- **修复 2（`app/public/js/site-utils.js`）**：`getSiteToken` 从 `localStorage` 恢复 token 前解析 `sessionStorage` 与 `localStorage` 用户 JSON 并核对 `username` 一致性（**审查修复**：避免直接比对完整 JSON 字符串导致同账号积分/头像变化时误判跨账号），不一致时拒绝恢复；`respondBattleInvite` 遇 `401` 时给出「登录状态已失效，请重新登录」明确提示。
+- **修复 3（`app/public/js/site-utils.js`）**：`showInviteToast` 改为初始化时一次性渲染 HTML 与绑定按钮事件，`setInterval` 每秒仅更新倒计时 `<span>` 的 `textContent`（不再 `innerHTML` 重绘导致按钮丢失点击）。
+- **修复 4（`app/server.js`）**：`POST /api/friends/invite/respond` 返回 `401` 时补脱敏诊断日志（仅记录 `hasAuthHeader`/`hasCookie`/`origin`，严禁打印 token 明文）。
+- **修复 5（`app/scripts/verify-all.js`）**：新增约战全流程回归用例（**审查修复**：将原错误路径 `/api/friends/invite/send` 与 `if` 静默跳过改为真实 `POST /api/friends/invite` + 目标 WS 在线 + 强断言，完整覆盖失效 Bearer 回退 Cookie 接受与正常拒绝）。
+- **改动文件**：`app/shared/index.js`（Token 多来源回退）、`app/public/js/site-utils.js`（跨账号防护 + Toast 修复 + 401 提示）、`app/server.js`（脱敏诊断日志）、`app/scripts/verify-all.js`（+6 项约战全流程回归）。
+- **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **87/87 通过**、`npm run test:ai-bench` **全链条通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **233/233 全部通过**（含新增约战全流程与 Cookie 回退强断言）、`npm audit --omit=dev` **0 漏洞**。

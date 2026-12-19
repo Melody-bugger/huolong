@@ -21,6 +21,27 @@ const WORLD_COUNT = 18;
 const MAX_THINK_MS = 18;
 const LOOKAHEAD_TRICKS = 3;
 
+/**
+ * V5 核心可调权重（默认值与 V5 硬编码完全一致，零行为漂移）。
+ * 通过 options.weights 传入部分覆盖即可，未传字段回退默认。
+ */
+const DEFAULT_V5_WEIGHTS = Object.freeze({
+  scoreStakesChase: 1.55,
+  scoreStakesKouDi: 0.65,
+  rolloutWeightMid: 0.28,
+  rolloutWeightEnd: 0.65,
+  establishBonus6: 8,
+  establishBonus5: 4,
+  endLeadSmallBonus: 6,
+  ruffSavePenalty: 18
+});
+
+function resolveWeights(options) {
+  const custom = options && options.weights;
+  if (!custom) return DEFAULT_V5_WEIGHTS;
+  return { ...DEFAULT_V5_WEIGHTS, ...custom };
+}
+
 function clamp(min, max, val) {
   return Math.max(min, Math.min(max, val));
 }
@@ -524,7 +545,7 @@ function resolveAlgoVersion(options) {
   if (
     v === 'stage58' || v === 'v1' || v === 'v2' || v === 'v3' ||
     v === 'v4-p0' || v === 'v4-p1' || v === 'v4-p2' || v === 'v4' ||
-    v === 'v5' || v === 'v5-c'
+    v === 'v5' || v === 'v5-c' || v === 'v5-custom'
   ) {
     return v;
   }
@@ -1035,7 +1056,8 @@ function generateCandidates(player, gs, memory, algoVersion = 'v5') {
 /**
  * 解析战术评估：结合记牌、断门、被压概率、牌型保护与 120 分/保底/抠底局势计算候选手牌效用
  */
-function evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion = 'v5') {
+function evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion = 'v5', weights = null) {
+  const W = weights || DEFAULT_V5_WEIGHTS;
   const { useV1, useV2, useV3, useP1, useP2 } = getAlgoFlags(algoVersion);
   const { trumpSuit, currentLevel } = gs;
   const hand = player.hand || [];
@@ -1141,8 +1163,8 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
 
   // 分值战略权重：庄家/闲家在 120 分临界线或抢分阶段更看重分牌，已锁定后降权分牌、提高留主保底权重
   const scoreStakes = situation.mode === 'idle_chase_120' || situation.mode === 'banker_defend_120'
-    ? 1.55
-    : (situation.mode === 'banker_blowout_hunt' ? 1.45 : (needKouDiProtect ? 0.65 : 1.0));
+    ? W.scoreStakesChase
+    : (situation.mode === 'banker_blowout_hunt' ? 1.45 : (needKouDiProtect ? W.scoreStakesKouDi : 1.0));
 
   // 主牌/大牌消耗成本（主牌对子/三张稀缺组合额外加权）
   const baseSpendCost = cards.reduce((cost, c) => {
@@ -1189,7 +1211,7 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
       } else if (cardScore === 0) {
         // 清理短门小副牌造断门
         const suitLen = suitCounts[cards[0].suit] || 0;
-        if (trumpCountInHand >= 8 && suitLen <= 2) utility += 6;
+        if (trumpCountInHand >= 8 && suitLen <= 2) utility += W.endLeadSmallBonus;
         else utility += 3;
       } else {
         // 裸出副牌分牌（如 5/10/K）风险极大
@@ -1255,8 +1277,8 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
     // P2（消融正收益）：首出「建门」战略加分
     if (useP2 && !effIsMain && cand.kind === 'establish') {
       const eLen = cand.establishLen || suitCounts[cards[0].suit] || 0;
-      if (eLen >= 6) utility += 8;
-      else if (eLen >= 5) utility += 4;
+      if (eLen >= 6) utility += W.establishBonus6;
+      else if (eLen >= 5) utility += W.establishBonus5;
     }
     utility -= cardSpendCost * 0.25;
 
@@ -1388,7 +1410,7 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
 
       if (cand.kind === 'ruff_min' || cand.kind === 'ruff_top') {
         if (memory.tableScore === 0 && !isEndgame && (cards.length >= 2 || effPower >= 5500)) {
-          utility -= 18; // 0 分墩绝不浪费常主 2 / 级牌 / 主牌对子去超毙
+          utility -= W.ruffSavePenalty; // 0 分墩绝不浪费常主 2 / 级牌 / 主牌对子去超毙
         } else if (needKouDiProtect && memory.tableScore === 0 && !isEndgame) {
           utility -= 10; // 保底/抠底关键期不为 0 分小墩浪费主牌
         } else {
@@ -2033,6 +2055,7 @@ function computeVipHint(player, gs, options = {}) {
 
   const algoVersion = resolveAlgoVersion(options);
   const { useP1, useC } = getAlgoFlags(algoVersion);
+  const W = resolveWeights(options);
   const memory = buildPublicMemory(player, gs);
   const situation = analyzeScoreSituation(player, gs, memory);
   const { remainingActors } = getRemainingActors(player.position, gs.roundPlays);
@@ -2043,7 +2066,7 @@ function computeVipHint(player, gs, options = {}) {
   }
 
   const evaluated = candidates.map(cand =>
-    evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion)
+    evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion, W)
   );
   evaluated.sort((a, b) => b.utility - a.utility);
 
@@ -2074,7 +2097,7 @@ function computeVipHint(player, gs, options = {}) {
 
     const isEndgame = hand.length <= 6;
     const isConsistentEndgame = isEndgame && memory.unknownCards.length <= (hand.length * 3 + 14);
-    const rawRolloutWeight = pimc.worldsUsed > 0 ? (isConsistentEndgame ? 0.65 : (isEndgame ? 0 : 0.28)) : 0;
+    const rawRolloutWeight = pimc.worldsUsed > 0 ? (isConsistentEndgame ? W.rolloutWeightEnd : (isEndgame ? 0 : W.rolloutWeightMid)) : 0;
     const rolloutWeight = pimc.worldsUsed < 3 ? rawRolloutWeight * 0.35 : rawRolloutWeight;
 
     if (pimc.worldsUsed > 0 && rolloutWeight > 0) {
@@ -2156,5 +2179,7 @@ module.exports = {
   estimateBeatProbability,
   countGuaranteedTricks,
   solveEndgame,
-  computeVipHint
+  computeVipHint,
+  DEFAULT_V5_WEIGHTS,
+  resolveWeights
 };

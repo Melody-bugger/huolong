@@ -708,60 +708,64 @@ function createGameAuth(options) {
     return token;
   }
 
-  function extractTokenFromReq(req) {
-    if (!req) return null;
+  function extractTokensFromReq(req) {
+    if (!req) return [];
+    const tokens = [];
+    const seen = new Set();
+    const add = (t) => { if (t && !seen.has(t)) { seen.add(t); tokens.push(t); } };
     const authHeader = req.headers.authorization || req.headers.Authorization;
     if (authHeader && /^Bearer\s+/i.test(String(authHeader))) {
-      return String(authHeader).replace(/^Bearer\s+/i, '').trim();
+      add(String(authHeader).replace(/^Bearer\s+/i, '').trim());
     }
-    // WebSocket 连接显式携带的 token 优先于 Cookie（多标签多账号）
     try {
       const rawUrl = req.url || '';
       const q = rawUrl.indexOf('?');
       if (q >= 0) {
         const params = new URLSearchParams(rawUrl.slice(q + 1));
-        const t = params.get('token') || params.get('accessToken');
-        if (t) return String(t).trim();
+        add(params.get('token') || params.get('accessToken'));
       }
     } catch (_) {}
     const cookies = parseCookies(req);
-    if (cookies[cookieName]) return cookies[cookieName];
-    return null;
+    if (cookies[cookieName]) add(cookies[cookieName]);
+    return tokens;
   }
 
   function getSession(req) {
-    const token = extractTokenFromReq(req);
-    if (!token) return null;
-    let sess = SESSIONS.get(token);
-    if (!sess && sqliteStore) {
+    const tokens = extractTokensFromReq(req);
+    if (tokens.length === 0) return null;
+    for (const token of tokens) {
+      let sess = SESSIONS.get(token);
+      if (!sess && sqliteStore) {
+        try {
+          const persisted = sqliteStore.getSession(token);
+          if (persisted) {
+            sess = { username: persisted.username, createdAt: persisted.createdAt, lastSeenAt: persisted.lastSeenAt };
+            SESSIONS.set(token, sess);
+          }
+        } catch (_) {}
+      }
+      if (!sess) continue;
       try {
-        const persisted = sqliteStore.getSession(token);
-        if (persisted) {
-          sess = { username: persisted.username, createdAt: persisted.createdAt, lastSeenAt: persisted.lastSeenAt };
-          SESSIONS.set(token, sess);
+        const u = sqliteStore.getUserByName(sess.username);
+        if (u && u.banned) {
+          clearSessionsByUsername(sess.username);
+          continue;
         }
       } catch (_) {}
-    }
-    if (!sess) return null;
-    try {
-      const u = sqliteStore.getUserByName(sess.username);
-      if (u && u.banned) {
-        clearSessionsByUsername(sess.username);
-        return null;
+      const now = Date.now();
+      if (now - (sess.lastSeenAt || sess.createdAt) > sessionTtlMs) {
+        SESSIONS.delete(token);
+        if (sqliteStore) { try { sqliteStore.deleteSession(token); } catch (_) {} }
+        continue;
       }
-    } catch (_) {}
-    const now = Date.now();
-    if (now - (sess.lastSeenAt || sess.createdAt) > sessionTtlMs) {
-      SESSIONS.delete(token);
-      if (sqliteStore) { try { sqliteStore.deleteSession(token); } catch (_) {} }
-      return null;
+      const prevSeen = sess.lastSeenAt || 0;
+      sess.lastSeenAt = now;
+      if (sqliteStore && now - prevSeen > 60 * 1000) {
+        try { sqliteStore.touchSession(token, now); } catch (_) {}
+      }
+      return { token, ...sess };
     }
-    const prevSeen = sess.lastSeenAt || 0;
-    sess.lastSeenAt = now;
-    if (sqliteStore && now - prevSeen > 60 * 1000) {
-      try { sqliteStore.touchSession(token, now); } catch (_) {}
-    }
-    return { token, ...sess };
+    return null;
   }
 
   function clearSessionByToken(token) {
