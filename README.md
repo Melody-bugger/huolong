@@ -204,7 +204,7 @@
   - HTTP 接口接入频率限制（`express-rate-limit`），所有依赖定期 `npm audit` 保持 0 漏洞。
 - **引擎进程池与优雅停机**：三大棋类引擎统一基于 `BaseEnginePool` 管理，支持健康状态检测、异常回收与进程退出（`SIGINT`/`SIGTERM`）时彻底释放所有子进程防止僵尸进程泄漏。
 - **健康检查与分级日志**：提供 `/health` 监控接口实时输出在线 WS 数、活跃房间数与内存占用；支持 `LOG_LEVEL` 日志分级与按需运维备份/部署（详见 `DEPLOY.md` 与 `DATABASE.md`）。
-- **攉龙三代进阶 AI 与全生命周期接管**：
-  - `app/games/huolong/hint-ai.js` 默认启用 **V3 锦标赛级策略**（支持 `options.algoVersion` 在 `stage58` / `v1` / `v2` / `v3` 间对照），依次覆盖 V1 干净压牌与保大牌清短门/禁无意义压队友、V2 庄闲角色感知清主与递刀喂对家毙、V3 残局末 2 墩绝顶大主锁底、绝顶主牌对子高效清主、闲家保留大小王、主副牌区分 `splitPenalty`、均值中心化 PIMC 量纲对齐、战术多样性候选筛选与软约束世界采样；
-  - `app/games/huolong/bot.js` 与 `index.js` 实现全生命周期智能接管：`shouldBotDeclareJoker`（结合 `getSuitForNthJoker` 实际亮出花色长度防反亮短门，严格按物理座位分队不反亮对家）、`getAutoJokerClaimCount`（区分庄闲身份、2/3 张大王与主牌厚度动态决策，覆盖 `isBot` 与 `autoPlay`）、`getAutoBuryCards`（强主 `>=15` 且顶主 `>=4` 时顺手埋短门散 `5`/`10`）以及 `executeAutoPlay` / `handleRequestHint` 全量接入 V3；
-  - 提供 `npm run test:ai-bench` **64 副牌**复式发牌（交换庄闲）对比基准测试及线上算力（`8ms/10`、`18ms/18`）对照评估，确保每次策略迭代均有可量化的净胜分提升。
+- **攉龙四代进阶 AI 与全生命周期接管**：
+  - `app/games/huolong/hint-ai.js` 默认启用 **V4 策略**（支持 `options.algoVersion` 在 `stage58` / `v1` / `v2` / `v3` / `v4-p0` / `v4-p1` / `v4-p2` / `v4` 间对照），在 V3（干净压牌与保大牌清短门、庄闲角色感知清主与递刀喂对家毙、残局末 2 墩绝顶大主锁底、绝顶主牌对子高效清主、闲家保留大小王、均值中心化 PIMC 量纲对齐与战术多样性候选筛选）基础上，叠加经 64 副牌单因素消融验证为正收益的三项升级：**P0 rollout 升级**（0 分墩中前盘避用 `>=5500` 高主超毙并保留保底/抠底关键期大小王、残局 `<=4` 张先出小保大、闲家距 120 差 `<=20` 分领安全有分副牌抢分）、**P1 残局确定性求解器**（`solveEndgame` 在 `hand<=3` 且公开底牌世界数 `<=90` 时完全穷举、其余 `<=5ms` 硬预算高密度约束求解；`hand<=5` 且 `unknown<=20` 时 PIMC 上限扩至 48 世界；`countGuaranteedTricks` 残局绝顶控场保留奖励）与 **P2 长副牌建门候选**（主牌 `>=8` 张且副牌门 `>=5` 张含 `A/K` 时主动领小清门造断门）；
+  - `app/games/huolong/bot.js` 与 `index.js` 实现全生命周期智能接管：`shouldBotDeclareJoker`（结合 `getSuitForNthJoker` 实际亮出花色长度防反亮短门，严格按物理座位分队不反亮对家）、`getAutoJokerClaimCount`（区分庄闲身份、2/3 张大王与主牌厚度动态决策，覆盖 `isBot` 与 `autoPlay`）、`getAutoBuryCards`（强主 `>=15` 且顶主 `>=4` 时顺手埋短门散 `5`/`10`）以及 `executeAutoPlay` / `handleRequestHint` 全量自动走 V4；
+  - 提供 `npm run test:ai-bench` **64 副牌**复式发牌（交换庄闲）对比基准测试及线上算力（`8ms/10`、`18ms/18`）对照评估，确保每次策略迭代均有可量化的净胜分提升（V4 较 V3 提升 `+2.19`，对 `basic` 64 战全胜 `+46.38`）。

@@ -520,9 +520,27 @@ function estimateBeatProbability({ effType, effIsMain, effPower, effBucket, lead
 }
 
 function resolveAlgoVersion(options) {
-  const v = options && options.algoVersion ? String(options.algoVersion).toLowerCase() : 'v3';
-  if (v === 'stage58' || v === 'v1' || v === 'v2' || v === 'v3') return v;
-  return 'v3';
+  const v = options && options.algoVersion ? String(options.algoVersion).toLowerCase() : 'v4';
+  if (
+    v === 'stage58' || v === 'v1' || v === 'v2' || v === 'v3' ||
+    v === 'v4-p0' || v === 'v4-p1' || v === 'v4-p2' || v === 'v4'
+  ) {
+    return v;
+  }
+  return 'v4';
+}
+
+function getAlgoFlags(algoVersion) {
+  const v = algoVersion || 'v4';
+  const isV4Any = v === 'v4' || v.startsWith('v4-');
+  return {
+    useV1: v !== 'stage58',
+    useV2: v === 'v2' || v === 'v3' || isV4Any,
+    useV3: v === 'v3' || isV4Any,
+    useP0: isV4Any,
+    useP1: v === 'v4-p1' || v === 'v4-p2' || v === 'v4',
+    useP2: v === 'v4-p2' || v === 'v4'
+  };
 }
 
 function getPartnerPos(pos) {
@@ -565,18 +583,253 @@ function isSoleBossTrumpPlay(cards, hand, memory, trumpSuit, currentLevel, maxHa
   return cards.some(c => c.id === bossId);
 }
 
+function countGuaranteedTricks(cards, memory, trumpSuit, currentLevel) {
+  if (!Array.isArray(cards) || cards.length === 0 || !memory || !memory.unknownByBucket) return 0;
+  let guaranteed = 0;
+  const groups = groupIdenticalCards(cards);
+  for (const grp of groups) {
+    const c0 = grp[0];
+    const isMain = isMainCard(c0, trumpSuit, currentLevel);
+    const bucket = isMain ? '__main__' : c0.suit;
+    const unknownInBucket = memory.unknownByBucket[bucket] || [];
+    const pow = getCardPower(c0, trumpSuit, currentLevel);
+    if (grp.length >= 2) {
+      const len = grp.length;
+      const hasHigherGroup = groupIdenticalCards(unknownInBucket).some(
+        ug => ug.length >= len && getCardPower(ug[0], trumpSuit, currentLevel) > pow
+      );
+      const oppMayRuff = !isMain && (memory.unknownByBucket.__main__ || []).length >= len;
+      if (!hasHigherGroup && !oppMayRuff) guaranteed += 1;
+    } else {
+      const hasHigher = unknownInBucket.some(u => getCardPower(u, trumpSuit, currentLevel) > pow);
+      const oppMayRuff = !isMain && (memory.unknownByBucket.__main__ || []).length > 0;
+      if (!hasHigher && !oppMayRuff) guaranteed += 1;
+    }
+  }
+  return guaranteed;
+}
+
+function enumerateVoidConstrainedWorlds(unknownCards, player, memory, trumpSuit, currentLevel, maxWorlds = 90) {
+  const otherSeats = SEAT_TURN_ORDER.filter(p => p !== player.position);
+  const targets = otherSeats.map(pos => memory.seatHandCounts[pos] || 0);
+  const totalNeed = targets.reduce((a, b) => a + b, 0);
+  if (memory.hiddenBottomCount > 0 || totalNeed !== unknownCards.length) return null;
+
+  // 若无断门约束，快速估算组合数，避免大空间盲目递归
+  let est = 1;
+  let rem = unknownCards.length;
+  for (let i = 0; i < targets.length; i++) {
+    const k = targets[i];
+    let comb = 1;
+    for (let j = 1; j <= k; j++) {
+      comb = (comb * (rem - j + 1)) / j;
+    }
+    est *= comb;
+    if (est > maxWorlds + 0.5) return null;
+    rem -= k;
+  }
+
+  const results = [];
+  const assign = otherSeats.map(() => []);
+  const buckets = unknownCards.map(c => getBucket(c, trumpSuit, currentLevel));
+
+  const dfs = (idx) => {
+    if (results.length > maxWorlds) return;
+    if (idx === unknownCards.length) {
+      const hands = { top: [], left: [], bottom: [], right: [] };
+      hands[player.position] = [...(player.hand || [])];
+      for (let s = 0; s < otherSeats.length; s++) {
+        hands[otherSeats[s]] = [...assign[s]];
+      }
+      results.push({ hands, simBottom: [] });
+      return;
+    }
+    const card = unknownCards[idx];
+    const b = buckets[idx];
+    for (let s = 0; s < otherSeats.length; s++) {
+      if (assign[s].length >= targets[s]) continue;
+      const pos = otherSeats[s];
+      if (memory.knownVoids[pos] && memory.knownVoids[pos].has(b)) continue;
+      assign[s].push(card);
+      dfs(idx + 1);
+      assign[s].pop();
+      if (results.length > maxWorlds) return;
+    }
+  };
+
+  dfs(0);
+  if (results.length === 0 || results.length > maxWorlds) return null;
+  return results;
+}
+
+/**
+ * P1：残局确定性求解器（hand <= 3 且 unknownCards <= hand*3 + 6 时启用）
+ * 空间 <= 90 且底牌公开时完全穷举；否则在 5ms 硬预算内进行高密度约束世界求解。
+ */
+function solveEndgame(candidates, player, gs, memory, situation, remainingActors, options = {}) {
+  const hand = (player && Array.isArray(player.hand)) ? player.hand : [];
+  if (hand.length === 0 || hand.length > 3) return null;
+  if (!candidates || candidates.length === 0) return null;
+  if (memory.unknownCards.length > (hand.length * 3 + 6)) return null;
+
+  const { useV1, useP0 } = getAlgoFlags(resolveAlgoVersion(options));
+  const { trumpSuit, currentLevel } = gs;
+  const maxBudgetMs = Number.isFinite(Number(options.maxThinkMs)) ? Math.min(5, Math.max(1, Number(options.maxThinkMs))) : 5;
+  const startMs = Date.now();
+
+  let worlds = enumerateVoidConstrainedWorlds(memory.unknownCards, player, memory, trumpSuit, currentLevel, 90);
+  const exact = Array.isArray(worlds);
+  if (!worlds) {
+    const rng = createSeededRng(hashPublicState(player, gs, memory));
+    const sampleCap = maxBudgetMs >= 4 ? 48 : 24;
+    worlds = [];
+    for (let w = 0; w < sampleCap; w++) {
+      worlds.push(sampleWorldHands(memory.unknownCards, player, remainingActors, memory, trumpSuit, currentLevel, rng));
+    }
+  }
+
+  const scores = new Map();
+  for (const item of candidates) {
+    scores.set(item, { totalValue: 0, trick1Wins: 0, scoreSum: 0, count: 0 });
+  }
+
+  let worldsUsed = 0;
+  for (let w = 0; w < worlds.length; w++) {
+    if (w > 0 && (Date.now() - startMs) >= maxBudgetMs) break;
+    const world = worlds[w];
+    worldsUsed++;
+
+    const visibleBottom = Array.isArray(gs.visibleBottomCards) ? gs.visibleBottomCards : world.simBottom;
+    const bottomScore = visibleBottom.reduce((s, c) => s + getCardScore(c.value), 0);
+    const bottomBigJokers = visibleBottom.filter(c => c.jokerType === 'big').length;
+
+    for (const item of candidates) {
+      const simHands = {
+        top: [...world.hands.top],
+        left: [...world.hands.left],
+        bottom: [...world.hands.bottom],
+        right: [...world.hands.right]
+      };
+      let simIdleScore = situation.idleScore;
+      let myTeamScoreGain = 0;
+      let firstTrickWon = false;
+      let lastWinnerPos = player.position;
+
+      const rolloutCtx = {
+        knownVoids: memory.knownVoids,
+        bankerPosition: gs.bankerPosition || null,
+        amBankerTeam: situation.amBankerTeam,
+        simIdleScore,
+        needForBanker: Math.max(0, 120 - simIdleScore),
+        tricksLeft: (simHands[player.position] || []).length,
+        bottomBigJokers,
+        enhanced: useP0
+      };
+
+      const simRound1 = [...(gs.roundPlays || [])];
+      const chosenCards = item.cand.cards;
+      simHands[player.position] = removeCardsFromHand(simHands[player.position], chosenCards);
+      simRound1.push({ position: player.position, cards: chosenCards });
+      for (const pos of remainingActors) {
+        const play = fastFollowPlay(simHands[pos], simRound1, pos, trumpSuit, currentLevel, useV1, rolloutCtx);
+        simHands[pos] = removeCardsFromHand(simHands[pos], play);
+        simRound1.push({ position: pos, cards: play });
+      }
+
+      const w1 = findCurrentRoundWinner(simRound1, trumpSuit, currentLevel);
+      const r1Score = simRound1.reduce((s, rp) => s + rp.cards.reduce((a, c) => a + getCardScore(c.value), 0), 0);
+      lastWinnerPos = w1.play.position;
+      const w1IsMyTeam = lastWinnerPos === player.position || isPartnerPos(player.position, lastWinnerPos);
+      if (w1IsMyTeam) {
+        firstTrickWon = true;
+        myTeamScoreGain += r1Score;
+      } else {
+        myTeamScoreGain -= r1Score;
+      }
+      const w1IsBankerTeam = gs.bankerPosition
+        ? (lastWinnerPos === gs.bankerPosition || isPartnerPos(gs.bankerPosition, lastWinnerPos))
+        : !w1IsMyTeam;
+      if (!w1IsBankerTeam) simIdleScore += r1Score;
+
+      let curLeader = lastWinnerPos;
+      while ((simHands[player.position] || []).length > 0) {
+        rolloutCtx.simIdleScore = simIdleScore;
+        rolloutCtx.needForBanker = Math.max(0, 120 - simIdleScore);
+        rolloutCtx.tricksLeft = (simHands[player.position] || []).length;
+        const leadPlay = fastLeadPlay(simHands[curLeader], trumpSuit, currentLevel, curLeader, rolloutCtx);
+        if (leadPlay.length === 0) break;
+        simHands[curLeader] = removeCardsFromHand(simHands[curLeader], leadPlay);
+        const trick = [{ position: curLeader, cards: leadPlay }];
+        const leadIdx = SEAT_TURN_ORDER.indexOf(curLeader);
+        for (let off = 1; off <= 3; off++) {
+          const pos = SEAT_TURN_ORDER[(leadIdx + off) % 4];
+          const fPlay = fastFollowPlay(simHands[pos], trick, pos, trumpSuit, currentLevel, useV1, rolloutCtx);
+          simHands[pos] = removeCardsFromHand(simHands[pos], fPlay);
+          trick.push({ position: pos, cards: fPlay });
+        }
+        const wt = findCurrentRoundWinner(trick, trumpSuit, currentLevel);
+        const tScore = trick.reduce((s, rp) => s + rp.cards.reduce((a, c) => a + getCardScore(c.value), 0), 0);
+        lastWinnerPos = wt.play.position;
+        const wtIsMyTeam = lastWinnerPos === player.position || isPartnerPos(player.position, lastWinnerPos);
+        if (wtIsMyTeam) myTeamScoreGain += tScore;
+        else myTeamScoreGain -= tScore;
+        const wtIsBankerTeam = gs.bankerPosition
+          ? (lastWinnerPos === gs.bankerPosition || isPartnerPos(gs.bankerPosition, lastWinnerPos))
+          : !wtIsMyTeam;
+        if (!wtIsBankerTeam) simIdleScore += tScore;
+        curLeader = lastWinnerPos;
+      }
+
+      const lastIsBanker = gs.bankerPosition
+        ? (lastWinnerPos === gs.bankerPosition || isPartnerPos(gs.bankerPosition, lastWinnerPos))
+        : false;
+      const kouDi = !lastIsBanker;
+      const finalIdle = kouDi ? simIdleScore + bottomScore : simIdleScore;
+      const payoff = evaluateTerminalPayoff(finalIdle, kouDi, bottomBigJokers, situation.amBankerTeam) + myTeamScoreGain * 0.15;
+
+      const stat = scores.get(item);
+      stat.totalValue += payoff;
+      if (firstTrickWon) stat.trick1Wins++;
+      stat.scoreSum += myTeamScoreGain;
+      stat.count++;
+    }
+  }
+
+  let best = candidates[0];
+  let bestAvg = -Infinity;
+  for (const item of candidates) {
+    const st = scores.get(item);
+    const avg = st && st.count > 0 ? st.totalValue / st.count : -Infinity;
+    if (avg > bestAvg + 1e-6 || (Math.abs(avg - bestAvg) <= 1e-6 && item.utility > best.utility)) {
+      bestAvg = avg;
+      best = item;
+    }
+  }
+
+  return {
+    best,
+    bestAvg,
+    worldsUsed,
+    exact,
+    elapsedMs: Date.now() - startMs,
+    scores
+  };
+}
+
 /**
  * 第四层：生成合法且具战术代表性的候选出牌列表
  */
-function generateCandidates(player, gs, memory, algoVersion = 'v3') {
-  const useV1 = algoVersion !== 'stage58';
-  const useV2 = algoVersion === 'v2' || algoVersion === 'v3';
+function generateCandidates(player, gs, memory, algoVersion = 'v4') {
+  const { useV1, useV2, useP2 } = getAlgoFlags(algoVersion);
   const { trumpSuit, currentLevel } = gs;
   const hand = player.hand || [];
   const roundPlays = Array.isArray(gs.roundPlays) ? gs.roundPlays : [];
   const suitCounts = { spade: 0, heart: 0, diamond: 0, club: 0 };
+  let trumpCountInHand = 0;
   for (const c of hand) {
-    if (!isMainCard(c, trumpSuit, currentLevel) && suitCounts[c.suit] !== undefined) {
+    if (isMainCard(c, trumpSuit, currentLevel)) {
+      trumpCountInHand++;
+    } else if (suitCounts[c.suit] !== undefined) {
       suitCounts[c.suit]++;
     }
   }
@@ -588,15 +841,38 @@ function generateCandidates(player, gs, memory, algoVersion = 'v3') {
 
   if (roundPlays.length === 0) {
     const candidates = [];
-    const seenKeys = new Set();
+    const seenKeys = new Map();
     const groups = groupIdenticalCards(hand);
     for (const grp of groups) {
       for (let len = 1; len <= Math.min(3, grp.length); len++) {
         const cards = grp.slice(0, len);
         const key = cards.map(c => c.id).sort().join(',');
         if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          candidates.push({ cards, kind: len > 1 ? 'lead_multi' : 'lead_single' });
+          const item = { cards, kind: len > 1 ? 'lead_multi' : 'lead_single' };
+          seenKeys.set(key, item);
+          candidates.push(item);
+        }
+      }
+    }
+    if (useP2 && trumpCountInHand >= 8) {
+      // P2（消融正收益）：首出「建门」候选（副牌门 >= 5 张且含 A/K，主牌 >= 8 张）
+      for (const s of SUITS) {
+        if (s === trumpSuit || suitCounts[s] < 5) continue;
+        const suitCards = hand.filter(c => !isMainCard(c, trumpSuit, currentLevel) && c.suit === s);
+        if (suitCards.some(c => c.value === 'A' || c.value === 'K')) {
+          const minCard = [...suitCards].sort((a, b) =>
+            getCardScore(a.value) - getCardScore(b.value) ||
+            getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel)
+          )[0];
+          if (minCard) {
+            const existing = seenKeys.get(minCard.id);
+            if (existing) {
+              if (existing.kind === 'lead_single') existing.kind = 'establish';
+              existing.establishLen = suitCounts[s];
+            } else {
+              candidates.push({ cards: [minCard], kind: 'establish', establishLen: suitCounts[s] });
+            }
+          }
         }
       }
     }
@@ -753,10 +1029,8 @@ function generateCandidates(player, gs, memory, algoVersion = 'v3') {
 /**
  * 解析战术评估：结合记牌、断门、被压概率、牌型保护与 120 分/保底/抠底局势计算候选手牌效用
  */
-function evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion = 'v3') {
-  const useV1 = algoVersion !== 'stage58';
-  const useV2 = algoVersion === 'v2' || algoVersion === 'v3';
-  const useV3 = algoVersion === 'v3';
+function evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion = 'v4') {
+  const { useV1, useV2, useV3, useP1, useP2 } = getAlgoFlags(algoVersion);
   const { trumpSuit, currentLevel } = gs;
   const hand = player.hand || [];
   const roundPlays = Array.isArray(gs.roundPlays) ? gs.roundPlays : [];
@@ -972,6 +1246,12 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
     if (beatInfo.knownVoidHits.length > 0 && !effIsMain) {
       utility -= 14 + cardScore * 1.4;
     }
+    // P2（消融正收益）：首出「建门」战略加分
+    if (useP2 && !effIsMain && cand.kind === 'establish') {
+      const eLen = cand.establishLen || suitCounts[cards[0].suit] || 0;
+      if (eLen >= 6) utility += 8;
+      else if (eLen >= 5) utility += 4;
+    }
     utility -= cardSpendCost * 0.25;
 
     if (beatInfo.isMasterCard) {
@@ -1180,6 +1460,15 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
     }
   }
 
+  // P1：残局绝顶控场张数保留奖励
+  if (useP1 && isEndgame && cards.length < hand.length) {
+    const remHand = removeCardsFromHand(hand, cards);
+    const remGuaranteed = countGuaranteedTricks(remHand, memory, trumpSuit, currentLevel);
+    if (remGuaranteed > 0) {
+      utility += remGuaranteed * 4;
+    }
+  }
+
   return {
     cand,
     utility,
@@ -1330,6 +1619,21 @@ function fastFollowPlay(hand, roundPlays, pos, trumpSuit, currentLevel, useClean
   const leadCard = leadCards[0];
   const leadIsMain = isMainCard(leadCard, trumpSuit, currentLevel);
   const leadBucket = leadIsMain ? '__main__' : leadCard.suit;
+  const enhanced = Boolean(rolloutCtx && rolloutCtx.enhanced);
+  const trickScore = roundPlays.reduce((s, rp) => s + (rp.cards || []).reduce((a, c) => a + getCardScore(c.value), 0), 0);
+  const needKouDiProtect = Boolean(
+    rolloutCtx && hand.length <= 4 &&
+    (rolloutCtx.simIdleScore >= 120 || rolloutCtx.bottomBigJokers > 0)
+  );
+  const oppMayRuffAfter = () => {
+    if (!rolloutCtx || !rolloutCtx.knownVoids || leadIsMain) return false;
+    const { remainingOpps } = getRemainingActors(pos, roundPlays);
+    return remainingOpps.some(opp =>
+      rolloutCtx.knownVoids[opp] &&
+      rolloutCtx.knownVoids[opp].has(leadBucket) &&
+      !rolloutCtx.knownVoids[opp].has('__main__')
+    );
+  };
 
   const matchCards = hand.filter(c => getBucket(c, trumpSuit, currentLevel) === leadBucket);
   const winnerInfo = findCurrentRoundWinner(roundPlays, trumpSuit, currentLevel);
@@ -1341,15 +1645,7 @@ function fastFollowPlay(hand, roundPlays, pos, trumpSuit, currentLevel, useClean
         ? winnerInfo.power >= 7000
         : winnerInfo.power >= VALUE_RANK.Q;
       let safeToFeed = roundPlays.length === 3 || winnerIsBig;
-      if (safeToFeed && rolloutCtx && rolloutCtx.knownVoids && !leadIsMain) {
-        const { remainingOpps } = getRemainingActors(pos, roundPlays);
-        const oppMayRuff = remainingOpps.some(opp =>
-          rolloutCtx.knownVoids[opp] &&
-          rolloutCtx.knownVoids[opp].has(leadBucket) &&
-          !rolloutCtx.knownVoids[opp].has('__main__')
-        );
-        if (oppMayRuff) safeToFeed = false;
-      }
+      if (safeToFeed && oppMayRuffAfter()) safeToFeed = false;
       const feed = [...matchCards].sort((a, b) => (
         safeToFeed
           ? (getCardScore(b.value) - getCardScore(a.value) || getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel))
@@ -1384,22 +1680,33 @@ function fastFollowPlay(hand, roundPlays, pos, trumpSuit, currentLevel, useClean
       .filter(c => canBeatWinner(c, leadCard, winnerInfo, trumpSuit, currentLevel))
       .sort((a, b) => getPlayPower(a, trumpSuit, currentLevel) - getPlayPower(b, trumpSuit, currentLevel));
     if (trumpBeat.length > 0) {
-      const needKouDiProtect = rolloutCtx && hand.length <= 4 &&
-        (rolloutCtx.simIdleScore >= 120 || rolloutCtx.bottomBigJokers > 0);
-      const trickScore = roundPlays.reduce((s, rp) => s + (rp.cards || []).reduce((a, c) => a + getCardScore(c.value), 0), 0);
-      if (needKouDiProtect && trickScore === 0) {
-        const nonJoker = trumpBeat.find(play => play.every(c => getCardPower(c, trumpSuit, currentLevel) < 9000));
+      let chosenRuff = trumpBeat;
+      if (enhanced) {
+        // P0（消融正收益）：0 分墩中前盘避免拿 >= 5500 高主超毙，保底/抠底关键期保留大小王
+        if (trickScore === 0 && hand.length > 6) {
+          const lowRuff = chosenRuff.filter(play => play.every(c => getCardPower(c, trumpSuit, currentLevel) < 5500));
+          if (lowRuff.length > 0) chosenRuff = lowRuff;
+          else chosenRuff = [];
+        }
+        if (chosenRuff.length > 0 && needKouDiProtect && hand.length > 1) {
+          const nonJoker = chosenRuff.filter(play => play.every(c => getCardPower(c, trumpSuit, currentLevel) < 9000));
+          if (nonJoker.length > 0) chosenRuff = nonJoker;
+          else if (trickScore === 0) chosenRuff = [];
+        }
+      } else if (needKouDiProtect && trickScore === 0) {
+        const nonJoker = chosenRuff.find(play => play.every(c => getCardPower(c, trumpSuit, currentLevel) < 9000));
         if (nonJoker) return nonJoker;
       }
-      return trumpBeat[0];
+      if (chosenRuff.length > 0) return chosenRuff[0];
     }
   }
 
+  const safeToDumpScore = partnerWin && (!enhanced || !oppMayRuffAfter());
   const pool = [...others].sort((a, b) => {
     const aMain = isMainCard(a, trumpSuit, currentLevel);
     const bMain = isMainCard(b, trumpSuit, currentLevel);
     if (aMain !== bMain) return aMain ? 1 : -1;
-    const sDiff = partnerWin
+    const sDiff = safeToDumpScore
       ? getCardScore(b.value) - getCardScore(a.value)
       : getCardScore(a.value) - getCardScore(b.value);
     if (sDiff !== 0) return sDiff;
@@ -1419,19 +1726,41 @@ function fastLeadPlay(hand, trumpSuit, currentLevel, pos = null, rolloutCtx = nu
     }
   }
 
+  const enhanced = Boolean(rolloutCtx && rolloutCtx.enhanced);
   const knownVoids = rolloutCtx && rolloutCtx.knownVoids;
   const partnerPos = pos ? getPartnerPos(pos) : null;
   const oppSeats = pos ? SEAT_TURN_ORDER.filter(s => s !== pos && s !== partnerPos) : [];
   const isOppVoidSuit = (suit) => Boolean(
     knownVoids && oppSeats.some(s => knownVoids[s] && knownVoids[s].has(suit) && !(knownVoids[s].has('__main__')))
   );
+  const amBanker = Boolean(
+    rolloutCtx && pos && rolloutCtx.bankerPosition &&
+    (pos === rolloutCtx.bankerPosition || isPartnerPos(pos, rolloutCtx.bankerPosition))
+  );
+  const simIdleScore = rolloutCtx ? (rolloutCtx.simIdleScore || 0) : 0;
+  const needForBanker = Math.max(0, 120 - simIdleScore);
 
-  // 庄家队主牌较厚且对手未全断主、未过 120 分保底线时，优先用级牌/主牌对子清主
+  // P0（消融正收益）：残局（hand <= 4）按「先出小保大」原则排序，避免贪心提前出 A/大对
+  if (enhanced && hand.length <= 4) {
+    const endSorted = [...hand].sort((a, b) => {
+      const aMain = isMainCard(a, trumpSuit, currentLevel) ? 1 : 0;
+      const bMain = isMainCard(b, trumpSuit, currentLevel) ? 1 : 0;
+      if (aMain !== bMain) return aMain - bMain;
+      const aVoidRisk = (!aMain && isOppVoidSuit(a.suit)) ? 1 : 0;
+      const bVoidRisk = (!bMain && isOppVoidSuit(b.suit)) ? 1 : 0;
+      if (aVoidRisk !== bVoidRisk) return aVoidRisk - bVoidRisk;
+      const sDiff = getCardScore(a.value) - getCardScore(b.value);
+      if (sDiff !== 0) return sDiff;
+      return getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel);
+    });
+    return [endSorted[0]];
+  }
+
+  // 庄家队主牌较厚且对手未全断主、未过 120 分保底线时，优先用级牌清主
   if (rolloutCtx && pos && rolloutCtx.bankerPosition) {
-    const amBanker = pos === rolloutCtx.bankerPosition || isPartnerPos(pos, rolloutCtx.bankerPosition);
     const oppsHaveTrump = !knownVoids || oppSeats.some(s => !(knownVoids[s] && knownVoids[s].has('__main__')));
     const trumps = hand.filter(c => isMainCard(c, trumpSuit, currentLevel));
-    if (amBanker && oppsHaveTrump && trumps.length >= 10 && rolloutCtx.simIdleScore < 120 && hand.length > 4) {
+    if (amBanker && oppsHaveTrump && trumps.length >= 10 && simIdleScore < 120 && hand.length > 4) {
       const strongTrump = trumps.find(c => {
         const p = getCardPower(c, trumpSuit, currentLevel);
         return p >= 7000 && p < 9000;
@@ -1449,6 +1778,14 @@ function fastLeadPlay(hand, trumpSuit, currentLevel, pos = null, rolloutCtx = nu
 
   const safeNonMain = nonMain.filter(c => !isOppVoidSuit(c.suit));
   const leadPool = safeNonMain.length > 0 ? safeNonMain : nonMain;
+
+  // P0（消融正收益）：闲家且距 120 差 <= 20 分时，优先领出安全有分副牌抢分（避开对手断门）
+  if (enhanced && rolloutCtx && rolloutCtx.bankerPosition && !amBanker && needForBanker > 0 && needForBanker <= 20 && safeNonMain.length > 0) {
+    const scoreNonMain = safeNonMain
+      .filter(c => getCardScore(c.value) > 0)
+      .sort((a, b) => getCardPower(b, trumpSuit, currentLevel) - getCardPower(a, trumpSuit, currentLevel));
+    if (scoreNonMain.length > 0) return [scoreNonMain[0]];
+  }
 
   const groups = groupIdenticalCards(leadPool);
   const strongMulti = groups
@@ -1530,16 +1867,19 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
   }
 
   const algoVersion = resolveAlgoVersion(options);
-  const useV1 = algoVersion !== 'stage58';
+  const { useV1, useV3, useP0, useP1 } = getAlgoFlags(algoVersion);
   const baseWorlds = Number.isFinite(Number(options.worldCount)) ? Math.max(1, Number(options.worldCount)) : WORLD_COUNT;
   const maxThinkMs = Number.isFinite(Number(options.maxThinkMs)) ? Math.max(1, Number(options.maxThinkMs)) : MAX_THINK_MS;
   const { trumpSuit, currentLevel } = gs;
   const rng = createSeededRng(hashPublicState(player, gs, memory));
-  const isEndgame = (player.hand || []).length <= 6;
-  const isConsistentEndgame = isEndgame && memory.unknownCards.length <= ((player.hand || []).length * 3 + 14);
-  const allowDouble = algoVersion === 'v3' && isEndgame && maxThinkMs > 12;
+  const handLen = (player.hand || []).length;
+  const isEndgame = handLen <= 6;
+  const isConsistentEndgame = isEndgame && memory.unknownCards.length <= (handLen * 3 + 14);
+  const allowDouble = useV3 && isEndgame && maxThinkMs > 12;
   const maxWorlds = allowDouble
-    ? (isConsistentEndgame ? (memory.bottomBigJokers > 0 ? Math.min(36, baseWorlds * 2) : Math.min(28, baseWorlds * 2)) : Math.min(24, baseWorlds * 2))
+    ? ((useP1 && handLen <= 5 && memory.unknownCards.length <= 20)
+      ? 48
+      : (isConsistentEndgame ? (memory.bottomBigJokers > 0 ? Math.min(36, baseWorlds * 2) : Math.min(28, baseWorlds * 2)) : Math.min(24, baseWorlds * 2)))
     : baseWorlds;
   const maxTricks = isEndgame ? (player.hand || []).length : LOOKAHEAD_TRICKS;
 
@@ -1577,8 +1917,12 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
       const rolloutCtx = {
         knownVoids: memory.knownVoids,
         bankerPosition: gs.bankerPosition || null,
+        amBankerTeam: situation.amBankerTeam,
         simIdleScore,
-        bottomBigJokers
+        needForBanker: Math.max(0, 120 - simIdleScore),
+        tricksLeft: (simHands[player.position] || []).length,
+        bottomBigJokers,
+        enhanced: useP0
       };
       const simRound1 = [...(gs.roundPlays || [])];
       const chosenCards = item.cand.cards;
@@ -1611,6 +1955,8 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
       for (let t = 1; t < maxTricks; t++) {
         if ((simHands[player.position] || []).length === 0) break;
         rolloutCtx.simIdleScore = simIdleScore;
+        rolloutCtx.needForBanker = Math.max(0, 120 - simIdleScore);
+        rolloutCtx.tricksLeft = (simHands[player.position] || []).length;
         const leadPlay = fastLeadPlay(simHands[curLeader], trumpSuit, currentLevel, curLeader, rolloutCtx);
         if (leadPlay.length === 0) break;
         simHands[curLeader] = removeCardsFromHand(simHands[curLeader], leadPlay);
@@ -1680,6 +2026,7 @@ function computeVipHint(player, gs, options = {}) {
   }
 
   const algoVersion = resolveAlgoVersion(options);
+  const { useP1 } = getAlgoFlags(algoVersion);
   const memory = buildPublicMemory(player, gs);
   const situation = analyzeScoreSituation(player, gs, memory);
   const { remainingActors } = getRemainingActors(player.position, gs.roundPlays);
@@ -1694,48 +2041,61 @@ function computeVipHint(player, gs, options = {}) {
   );
   evaluated.sort((a, b) => b.utility - a.utility);
 
-  // 触发约束蒙特卡洛前瞻推演（PIMC）：首出按战术类别多样性保留代表性候选
+  // P1：残局确定性求解器（hand <= 3 且 unknownCards <= hand*3 + 6）
   const maxThinkBudget = Number.isFinite(Number(options && options.maxThinkMs)) ? Number(options.maxThinkMs) : MAX_THINK_MS;
-  const candLimit = (hand.length <= 6 && maxThinkBudget > 12) ? 8 : MAX_ROLLOUT_CANDIDATES;
-  const topForRollout = selectRolloutCandidates(evaluated, player, memory, gs, candLimit);
-  const pimc = runPimcRollout(topForRollout, player, gs, memory, situation, remainingActors, options);
+  const endgameSol = (useP1 && hand.length <= 3 && memory.unknownCards.length <= (hand.length * 3 + 6) && evaluated.length > 1)
+    ? solveEndgame(evaluated, player, gs, memory, situation, remainingActors, options)
+    : null;
 
-  const isEndgame = hand.length <= 6;
-  const isConsistentEndgame = isEndgame && memory.unknownCards.length <= (hand.length * 3 + 14);
-  const rawRolloutWeight = pimc.worldsUsed > 0 ? (isConsistentEndgame ? 0.65 : (isEndgame ? 0 : 0.28)) : 0;
-  const rolloutWeight = pimc.worldsUsed < 3 ? rawRolloutWeight * 0.35 : rawRolloutWeight;
-
+  let topForRollout;
+  let pimc;
   let best = evaluated[0];
   let bestCombined = -Infinity;
 
-  if (pimc.worldsUsed > 0 && rolloutWeight > 0) {
-    // 均值中心化 + 尺度对齐增量，避免不同量纲线性混合或未推演候选越级
-    let sumUtil = 0;
-    let sumRollout = 0;
-    let rolledCount = 0;
-    for (const item of topForRollout) {
-      const st = pimc.scores.get(item);
-      if (st && st.count > 0) {
-        sumUtil += item.utility;
-        sumRollout += st.totalValue / st.count;
-        rolledCount++;
-      }
-    }
-    const meanUtil = rolledCount > 0 ? sumUtil / rolledCount : 0;
-    const meanRollout = rolledCount > 0 ? sumRollout / rolledCount : 0;
-    const rolloutScale = isConsistentEndgame ? 0.55 : 0.75;
+  if (endgameSol && endgameSol.worldsUsed > 0) {
+    topForRollout = evaluated;
+    pimc = { worldsUsed: endgameSol.worldsUsed, scores: endgameSol.scores };
+    best = endgameSol.best;
+  } else {
+    // 触发约束蒙特卡洛前瞻推演（PIMC）：首出按战术类别多样性保留代表性候选
+    const candLimit = (hand.length <= 6 && maxThinkBudget > 12) ? 8 : MAX_ROLLOUT_CANDIDATES;
+    topForRollout = selectRolloutCandidates(evaluated, player, memory, gs, candLimit);
+    pimc = runPimcRollout(topForRollout, player, gs, memory, situation, remainingActors, options);
 
-    for (const item of topForRollout) {
-      let combined = item.utility;
-      const st = pimc.scores.get(item);
-      if (st && st.count > 0) {
-        const avgRollout = st.totalValue / st.count;
-        const alignedRollout = meanUtil + clamp(-45, 45, (avgRollout - meanRollout) * rolloutScale);
-        combined = item.utility * (1 - rolloutWeight) + alignedRollout * rolloutWeight;
+    const isEndgame = hand.length <= 6;
+    const isConsistentEndgame = isEndgame && memory.unknownCards.length <= (hand.length * 3 + 14);
+    const rawRolloutWeight = pimc.worldsUsed > 0 ? (isConsistentEndgame ? 0.65 : (isEndgame ? 0 : 0.28)) : 0;
+    const rolloutWeight = pimc.worldsUsed < 3 ? rawRolloutWeight * 0.35 : rawRolloutWeight;
+
+    if (pimc.worldsUsed > 0 && rolloutWeight > 0) {
+      // 均值中心化 + 尺度对齐增量，避免不同量纲线性混合或未推演候选越级
+      let sumUtil = 0;
+      let sumRollout = 0;
+      let rolledCount = 0;
+      for (const item of topForRollout) {
+        const st = pimc.scores.get(item);
+        if (st && st.count > 0) {
+          sumUtil += item.utility;
+          sumRollout += st.totalValue / st.count;
+          rolledCount++;
+        }
       }
-      if (combined > bestCombined) {
-        bestCombined = combined;
-        best = item;
+      const meanUtil = rolledCount > 0 ? sumUtil / rolledCount : 0;
+      const meanRollout = rolledCount > 0 ? sumRollout / rolledCount : 0;
+      const rolloutScale = isConsistentEndgame ? 0.55 : 0.75;
+
+      for (const item of topForRollout) {
+        let combined = item.utility;
+        const st = pimc.scores.get(item);
+        if (st && st.count > 0) {
+          const avgRollout = st.totalValue / st.count;
+          const alignedRollout = meanUtil + clamp(-45, 45, (avgRollout - meanRollout) * rolloutScale);
+          combined = item.utility * (1 - rolloutWeight) + alignedRollout * rolloutWeight;
+        }
+        if (combined > bestCombined) {
+          bestCombined = combined;
+          best = item;
+        }
       }
     }
   }
@@ -1784,5 +2144,7 @@ module.exports = {
   analyzeScoreSituation,
   evaluateTerminalPayoff,
   estimateBeatProbability,
+  countGuaranteedTricks,
+  solveEndgame,
   computeVipHint
 };

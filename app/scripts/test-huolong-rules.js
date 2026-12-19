@@ -1170,7 +1170,7 @@ test('V3 策略：残局末 2 墩锁定唯一绝顶大主留作最后一墩抠�
   assert.deepStrictEqual(hint.cardIds, ['0heart4'], '残局仅剩 2 张时先出红桃 4，留绝顶大王拿末墩抠底');
 });
 
-test('全生命周期接管与 V3 默认接入校验（亮主、扣王、强主扣底、默认算法）', () => {
+test('全生命周期接管与 V4 默认接入校验（亮主、扣王、强主扣底、默认算法）', () => {
   // 1. shouldBotDeclareJoker：已有亮主时仅大王>=2且有主牌支撑才反亮
   assert.strictEqual(
     bot.shouldBotDeclareJoker(
@@ -1224,7 +1224,7 @@ test('全生命周期接管与 V3 默认接入校验（亮主、扣王、强主�
   assert.strictEqual(buriedStrong.length, 6);
   assert.ok(buriedStrong.includes('d5'), '强主手牌允许埋短门散 5');
 
-  // 4. getHintCards 默认走 V3，与显式 algoVersion: "v3" 一致
+  // 4. getHintCards 默认走 V4，与显式 algoVersion: "v4" 一致
   const sampleHand = [
     { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
     { id: '0heart4', suit: 'heart', value: '4', isJoker: false }
@@ -1238,8 +1238,8 @@ test('全生命周期接管与 V3 默认接入校验（亮主、扣王、强主�
     roundPlays: []
   };
   const hDefault = bot.getHintCards({ hand: sampleHand, position: 'bottom' }, sampleGs, { isVip: true });
-  const hV3 = bot.getHintCards({ hand: sampleHand, position: 'bottom' }, sampleGs, { isVip: true, algoVersion: 'v3' });
-  assert.deepStrictEqual(hDefault.cardIds, hV3.cardIds);
+  const hV4 = bot.getHintCards({ hand: sampleHand, position: 'bottom' }, sampleGs, { isVip: true, algoVersion: 'v4' });
+  assert.deepStrictEqual(hDefault.cardIds, hV4.cardIds);
 });
 
 test('splitPenalty 主副牌区分：垫牌时优先拆小主对而非拆副牌 A 对', () => {
@@ -1323,6 +1323,96 @@ test('getAutoJokerClaimCount 区分 2/3 张大王与庄家队/闲家队阈值', 
   ];
   assert.strictEqual(bot.getAutoJokerClaimCount({ hand: hand3BJ }, { trumpSuit: 'spade', currentLevel: '3' }, { amBankerTeam: true }), 2);
   assert.strictEqual(bot.getAutoJokerClaimCount({ hand: hand3BJ }, { trumpSuit: 'spade', currentLevel: '3' }, { amBankerTeam: false }), 2);
+});
+
+test('V4 P1 策略：countGuaranteedTricks 准确统计绝顶主牌并避开可被毙副牌', () => {
+  const hand = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0heartA', suit: 'heart', value: 'A', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 120,
+    bankerPosition: 'right',
+    handCounts: { top: 3, left: 3, bottom: 3, right: 3 },
+    roundPlays: []
+  };
+  const mem = hintAi.buildPublicMemory({ hand, position: 'bottom' }, gs);
+  // 场外仍有主牌，红桃 A 可能被毙，仅大王确定绝顶
+  assert.strictEqual(hintAi.countGuaranteedTricks(hand, mem, 'spade', '3'), 1);
+  // 清空场外主牌后，大王 + 红桃 A 均为绝顶
+  const memNoTrump = { ...mem, unknownByBucket: { ...mem.unknownByBucket, __main__: [] } };
+  assert.strictEqual(hintAi.countGuaranteedTricks(hand, memNoTrump, 'spade', '3'), 2);
+});
+
+test('V4 P1 策略：solveEndgame 残局确定性穷举（底牌公开且 <=2 张）精确决策且 < 15ms', () => {
+  const fullDeck = rules.createDeck();
+  const hand = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0heart4', suit: 'heart', value: '4', isJoker: false }
+  ];
+  const others = [
+    { id: '0heart5', suit: 'heart', value: '5', isJoker: false },
+    { id: '0heart6', suit: 'heart', value: '6', isJoker: false },
+    { id: '0heart7', suit: 'heart', value: '7', isJoker: false },
+    { id: '0heart8', suit: 'heart', value: '8', isJoker: false },
+    { id: '0heart9', suit: 'heart', value: '9', isJoker: false },
+    { id: '0heartJ', suit: 'heart', value: 'J', isJoker: false }
+  ];
+  const visibleBottomCards = [
+    { id: '0club4', suit: 'club', value: '4', isJoker: false },
+    { id: '0club6', suit: 'club', value: '6', isJoker: false },
+    { id: '0club7', suit: 'club', value: '7', isJoker: false },
+    { id: '0club8', suit: 'club', value: '8', isJoker: false },
+    { id: '0club9', suit: 'club', value: '9', isJoker: false },
+    { id: '0club10', suit: 'club', value: '10', isJoker: false }
+  ];
+  const usedIds = new Set([...hand, ...others, ...visibleBottomCards].map(c => c.id));
+  const playedRest = fullDeck.filter(c => !usedIds.has(c.id));
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 120,
+    bankerPosition: 'right',
+    handCounts: { top: 2, left: 2, bottom: 2, right: 2 },
+    visibleBottomCards,
+    playedHistory: [{ position: 'right', leadSuit: 'club', leadIsMain: false, cards: playedRest }],
+    roundPlays: []
+  };
+  const mem = hintAi.buildPublicMemory({ hand, position: 'bottom' }, gs);
+  const sit = hintAi.analyzeScoreSituation({ hand, position: 'bottom' }, gs, mem);
+  const cands = [
+    { cand: { cards: [hand[0]], kind: 'lead_single' }, utility: 10 },
+    { cand: { cards: [hand[1]], kind: 'lead_single' }, utility: 10 }
+  ];
+  const sol = hintAi.solveEndgame(cands, { hand, position: 'bottom' }, gs, mem, sit, ['left', 'top', 'right'], { algoVersion: 'v4', maxThinkMs: 18 });
+  assert.ok(sol && sol.exact === true, '底牌公开且剩余 6 张时应启用完全穷举');
+  assert.ok(sol.elapsedMs < 15, `穷举求解耗时应极低 (${sol.elapsedMs}ms)`);
+  assert.strictEqual(sol.best.cand.cards[0].id, '0heart4', '穷举精确识别先出红桃 4、留大王稳拿末墩抠底');
+});
+
+test('V4 P2 策略：长副牌建门候选在强主且含 A/K 时被纳入并合法出牌', () => {
+  const hand = [
+    { id: '0heartA', suit: 'heart', value: 'A', isJoker: false },
+    { id: '0heartK', suit: 'heart', value: 'K', isJoker: false },
+    { id: '0heart9', suit: 'heart', value: '9', isJoker: false },
+    { id: '0heart7', suit: 'heart', value: '7', isJoker: false },
+    { id: '0heart6', suit: 'heart', value: '6', isJoker: false },
+    { id: '0heart4', suit: 'heart', value: '4', isJoker: false },
+    ...Array.from({ length: 8 }, (_, i) => ({ id: `0spade_${i}`, suit: 'spade', value: i % 2 === 0 ? '6' : '7', isJoker: false }))
+  ];
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    idleScore: 20,
+    bankerPosition: 'bottom',
+    handCounts: { top: 14, left: 14, bottom: 14, right: 14 },
+    roundPlays: []
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true, algoVersion: 'v4' });
+  assertLegalPlay(hand, hint.cardIds, gs);
 });
 
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);
