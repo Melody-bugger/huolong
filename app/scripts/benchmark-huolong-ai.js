@@ -223,12 +223,14 @@ function main() {
   };
   const customPairsRaw = String(process.env.BENCH_PAIRS || '').trim();
   if (customPairsRaw) {
-    const deals = generateDeals(dealCount);
+    const seedOffset = benchSet === 'holdout' ? 10000 : 0;
+    const deals = generateDeals(dealCount, seedOffset);
     const customMatchups = customPairsRaw
       .split(',')
       .map(s => s.trim().split(':').map(x => x.trim()))
       .filter(p => p.length === 2 && p[0] && p[1]);
-    console.log(`\n=== 攉龙 AI 自定义消融对比（${deals.length} 副牌 × 2 局交换庄闲，${detOpts.worldCount} 世界/${detOpts.maxThinkMs}ms） ===`);
+    const setLabel = benchSet === 'holdout' ? 'Holdout' : 'Dev';
+    console.log(`\n=== 攉龙 AI 自定义消融对比（${setLabel} ${deals.length} 副牌 × 2 局交换庄闲，${detOpts.worldCount} 世界/${detOpts.maxThinkMs}ms） ===`);
     for (const [a, b] of customMatchups) {
       const r = runDuplicateMatchup(deals, a, b, detOpts);
       printMatchupRow(r);

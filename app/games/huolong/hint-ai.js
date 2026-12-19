@@ -14,6 +14,7 @@ const {
   getPlayType,
   getPlayPower
 } = require('./rules');
+const { extractStateFeatures, predictValue, loadValueModel } = require('./value-net');
 
 const SEAT_TURN_ORDER = ['top', 'left', 'bottom', 'right'];
 const MAX_ROLLOUT_CANDIDATES = 6;
@@ -545,7 +546,8 @@ function resolveAlgoVersion(options) {
   if (
     v === 'stage58' || v === 'v1' || v === 'v2' || v === 'v3' ||
     v === 'v4-p0' || v === 'v4-p1' || v === 'v4-p2' || v === 'v4' ||
-    v === 'v5' || v === 'v5-c' || v === 'v5-custom'
+    v === 'v5' || v === 'v5-c' || v === 'v5-custom' ||
+    v === 'v6-a25' || v === 'v6-a45' || v === 'v6-a65' || v === 'v6-pure' || v === 'v6'
   ) {
     return v;
   }
@@ -555,15 +557,24 @@ function resolveAlgoVersion(options) {
 function getAlgoFlags(algoVersion) {
   const v = algoVersion || 'v5';
   const isV5Any = v === 'v5' || v.startsWith('v5-');
-  const isV4Any = v === 'v4' || v.startsWith('v4-') || isV5Any;
+  const isV6Any = v === 'v6' || v.startsWith('v6-');
+  const isV4Any = v === 'v4' || v.startsWith('v4-') || isV5Any || isV6Any;
+  const useValueNet = isV6Any;
+  let valueNetAlpha = 0.45;
+  if (v === 'v6-a25') valueNetAlpha = 0.25;
+  else if (v === 'v6-a45' || v === 'v6') valueNetAlpha = 0.45;
+  else if (v === 'v6-a65') valueNetAlpha = 0.65;
+  else if (v === 'v6-pure') valueNetAlpha = 1.0;
   return {
     useV1: v !== 'stage58',
     useV2: v === 'v2' || v === 'v3' || isV4Any,
     useV3: v === 'v3' || isV4Any,
     useP0: isV4Any,
-    useP1: v === 'v4-p1' || v === 'v4-p2' || v === 'v4' || isV5Any,
-    useP2: v === 'v4-p2' || v === 'v4' || isV5Any,
-    useC: v === 'v5-c' || v === 'v5'
+    useP1: v === 'v4-p1' || v === 'v4-p2' || v === 'v4' || isV5Any || isV6Any,
+    useP2: v === 'v4-p2' || v === 'v4' || isV5Any || isV6Any,
+    useC: isV5Any || isV6Any,
+    useValueNet,
+    valueNetAlpha
   };
 }
 
@@ -1895,7 +1906,8 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
   }
 
   const algoVersion = resolveAlgoVersion(options);
-  const { useV1, useV3, useP0, useP1 } = getAlgoFlags(algoVersion);
+  const { useV1, useV3, useP0, useP1, useValueNet, valueNetAlpha } = getAlgoFlags(algoVersion);
+  const valueModel = useValueNet ? loadValueModel() : null;
   const baseWorlds = Number.isFinite(Number(options.worldCount)) ? Math.max(1, Number(options.worldCount)) : WORLD_COUNT;
   const maxThinkMs = Number.isFinite(Number(options.maxThinkMs)) ? Math.max(1, Number(options.maxThinkMs)) : MAX_THINK_MS;
   const { trumpSuit, currentLevel } = gs;
@@ -2022,7 +2034,6 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
         const finalIdle = kouDi ? simIdleScore + bottomScore : simIdleScore;
         worldValue = evaluateTerminalPayoff(finalIdle, kouDi, bottomBigJokers, situation.amBankerTeam) + myTeamScoreGain * 0.35;
       } else {
-        // 中盘估值：本阶段净分收益 + 手中剩余大主控制力 + 末墩先手价值
         const remainMasterBonus = (simHands[player.position] || []).reduce((s, c) => {
           const p = getCardPower(c, trumpSuit, currentLevel);
           if (p >= 9000) return s + 6;
@@ -2030,7 +2041,37 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
           if (p >= 5000) return s + 1.5;
           return s;
         }, 0);
-        worldValue = myTeamScoreGain * 1.15 + remainMasterBonus + (firstTrickWon ? 4 : -2);
+        const heurVal = myTeamScoreGain * 1.15 + remainMasterBonus + (firstTrickWon ? 4 : -2);
+
+        if (valueModel) {
+          const myPos = player.position;
+          const partnerPos = getPartnerPos(myPos);
+          let knownVoidOppCount = 0;
+          for (const p of SEAT_TURN_ORDER) {
+            if (p === myPos || p === partnerPos) continue;
+            if (memory.knownVoids[p]) knownVoidOppCount += memory.knownVoids[p].size;
+          }
+          const isNextLeaderMyTeam = (curLeader === myPos || curLeader === partnerPos) ? 1 : 0;
+          const feats = extractStateFeatures({
+            hand: simHands[myPos] || [],
+            trumpSuit,
+            currentLevel,
+            isBankerTeam: situation.amBankerTeam ? 1 : 0,
+            idleScore: simIdleScore,
+            remainingOutsideScore: memory.remainingOutsideScore,
+            bottomBigJokers,
+            knownVoidOppCount,
+            isNextLeaderMyTeam
+          });
+          const nnVal = predictValue(feats, valueModel);
+          if (valueNetAlpha >= 1.0) {
+            worldValue = nnVal * 0.5 + myTeamScoreGain * 0.5;
+          } else {
+            worldValue = heurVal * (1 - valueNetAlpha) + (nnVal * 0.45 + myTeamScoreGain * 0.65) * valueNetAlpha;
+          }
+        } else {
+          worldValue = heurVal;
+        }
       }
 
       const stat = accum.get(item);
