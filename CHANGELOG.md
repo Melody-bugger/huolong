@@ -898,5 +898,5 @@
 - **V5 唯一保留项 C**：`solveEndgame` 残局精确求解器触发条件从 `hand≤3` 放宽至 `hand=4 且 unknownCards≤12`；`enumerateVoidConstrainedWorlds` 内置组合数估算守卫（超 90 世界自动回退 5ms 预算内 48 世界高密度采样），无组合爆炸风险。
 - **V5 总收益**：v5 vs v4 +0.63、v5 vs v3 +2.63、v5 vs stage58 +1.88（64 副）；线上机器人档 +0.63、VIP 档 +0.31（32 副）。
 - **版本链**：V5 > V4 > V4-p1 > V4-p0 > V3 > V2 > V1 > Stage58 > Basic。
-- **改动文件**：`app/games/huolong/hint-ai.js`（`resolveAlgoVersion` 默认 `'v5'`、白名单追加 `v5`/`v5-c`、`getAlgoFlags` 追加 `useC`、`solveEndgame` 守卫放宽、`computeVipHint` 触发条件扩展）、`app/scripts/benchmark-huolong-ai.js`（默认对比组更新为 v5 链条、线上两档切 v5）、`app/scripts/test-huolong-rules.js`（默认版本断言 v4→v5）。
-- **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **79/79 通过**、`npm run test:ai-bench` **全链条断言通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **227/227 全部通过**、`npm audit --omit=dev` **0 漏洞**。
+- **改动文件**：`app/games/huolong/hint-ai.js`（`resolveAlgoVersion` 默认 `'v5'`、白名单追加 `v5`/`v5-c`、`getAlgoFlags` 追加 `useC`、`solveEndgame` 守卫放宽、`computeVipHint` 触发条件扩展；**审查修复**：将 `generateCandidates` 与 `evaluateCandidateAnalytically` 默认参数同步由 `'v4'` 切为 `'v5'`）、`app/scripts/benchmark-huolong-ai.js`（默认对比组更新为 v5 链条、线上两档切 v5）、`app/scripts/test-huolong-rules.js`（默认版本断言 v4→v5，并补齐 V5 `hand=4/unknown≤12` 残局求解专项单测）。
+- **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **80/80 通过**（攉龙 49 + 棋类 14 + SQLite 10 + 安全 7）、`npm run test:ai-bench` **全链条断言通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **227/227 全部通过**、`npm audit --omit=dev` **0 漏洞**。
