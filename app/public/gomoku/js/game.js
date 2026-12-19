@@ -102,7 +102,22 @@ function showReconnectOverlay() {
 function onMessage(msg) {
   switch (msg.type) {
     case 'identified':
+      if (typeof window.isSpectatePage === 'function' && window.isSpectatePage()) {
+        socket.send('spectateRoom', { roomId });
+        break;
+      }
       socket.send('joinRoom', { roomId, playerId: getGkPlayerId(), playerName: myName });
+      break;
+    case 'spectating':
+      hideReconnectOverlay();
+      if (typeof window.mountSpectateBanner === 'function') {
+        window.mountSpectateBanner('gomoku', roomId, (msg.gameState && msg.gameState.spectatorCount) || 1);
+      }
+      if (msg.gameState) applyState(msg.gameState, msg.roomInfo);
+      document.querySelectorAll('.game-controls, .board-controls, .game-actions').forEach(el => { el.style.display = 'none'; });
+      break;
+    case 'spectatorCount':
+      if (typeof window.updateSpectateCount === 'function') window.updateSpectateCount(msg.count || 0, roomId);
       break;
     case 'joinedRoom':
     case 'reconnected':

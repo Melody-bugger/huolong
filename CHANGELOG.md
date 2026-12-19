@@ -850,3 +850,32 @@
   - `handleRoundEnd` 延迟 550ms 后向赢家方位播放 0.4s 牌组聚拢淡出（`.trick-gathering`）与赢家信息条金色脉冲光圈（`.trick-winner-pulse`）；当 `roundScore > 0` 时从桌心向赢家飘出轻量 `+N 分` 徽章（与 `>=25` 高分横幅互补）；`clearPlayedCards` / `handleGameEnd` 清理待执行定时器防止跨轮残留；
   - 全部新增样式使用 CSS 主题变量适配 4 套主题（深色/浅色/护眼/淡黄），动画层 `pointer-events: none` 并完整尊重 `prefers-reduced-motion`。
 - **验证结果**：`verify-all.js` 新增 UX-1 / UX-2 回归断言（**210 项**）；`npm run lint` **0 报错**、`npm run test:mobile` **32/32 通过**、`npm run verify` **210/210 全部通过（失败 0 项）**。
+
+---
+
+## [阶段 65] 全站社交与观战基础设施（NF-1 好友系统 + NF-2 观战系统）
+- **改动文件**：`app/shared/db.js`、`app/shared/index.js`、`app/server.js`、`app/games/board-common.js`、`app/games/huolong/index.js`、`app/games/gomoku/index.js`、`app/games/xiangqi/index.js`、`app/games/go/index.js`、`app/public/js/site-utils.js`、`app/public/js/lobby-bridge.js`、`app/public/huolong/js/utils.js`、`app/public/huolong/js/home.js`、`app/public/huolong/js/game.js`、`app/public/gomoku/js/game.js`、`app/public/xiangqi/js/game.js`、`app/public/go/js/game.js`、`app/scripts/test-db-unit.js`、`app/scripts/verify-all.js`、`DATABASE.md`、`README.md`、`CHANGELOG.md`。
+- **NF-1 好友系统与实时约战**：
+  - 新增 SQLite `friends` 表与索引，支持 `BEGIN IMMEDIATE` 原子操作（发送/反向互加自动通过/同意/拒绝/删除），每日 20 次申请上限（**已修复** `created_at` 采用东八区日期前缀对齐 `LIKE` 限流窗口），公开战绩摘要严禁泄露邮箱/密码哈希；
+  - 新增 `/api/friends`、`/api/friends/search`（滑动窗口频控 + LIKE 通配符转义）、`/api/friends/request`、`/api/friends/respond`、`/api/friends/remove`、`/api/friends/:username/summary`（非好友 403）、`/api/friends/invite` 与 `/api/friends/invite/respond`（自动开私密/空房，WS 实时推送 15s 倒计时顶部邀请条，拒绝触发 60s 冷却）；
+  - `site-utils.js` 自动在四大游戏大厅注入「👥 好友」按钮（带待处理红点）、3 Tab 好友弹窗与约战邀请条（适配 4 套主题与 375px 手机端）。
+- **NF-2 实时观战系统与精彩对局**：
+  - 新增 `GET /api/spectate/featured`（返回进行中公开房 Top 5），四大游戏大厅自动注入「🔥 精彩对局」弹窗并在对局中公开房显示「👁️ 观战」按钮及实时观战人数；
+  - **攉龙观战（20 人/桌，私密房默认禁观战）**：`SPECTATOR_PUBLIC_TYPES` 白名单广播 + `buildSpectatorGameState` 严禁泄露任何玩家手牌/未公开底牌/扣王补牌；支持只读快捷短语（`[观战]` 前缀）并拦截一切出牌/扣底/托管/退出操作；
+  - **棋类观战（50 人/桌）**：统一在 `board-common.js` 封装 `spectateRoom`/`leaveSpectate`、`PRIVATE_BOARD_TYPES` 过滤与断线自动清理，五子棋/象棋/围棋三款前端接入 `?spectate=1` 只读模式与顶部观战条。
+- **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **78/78 通过**（攉龙 48 + 棋类 14 + SQLite 9 + 安全 7）、`npm run test:mobile` **32/32 通过**、`npm run verify` **221/221 全部通过（失败 0 项）**。
+
+---
+
+## [阶段 66] 个性化与局内设置（UX-3 头像名片 + UX-5 攉龙局内设置 + NF-3 成就徽章）
+- **改动文件**：`app/shared/db.js`、`app/shared/index.js`、`app/server.js`、`app/games/board-common.js`、`app/games/huolong/index.js`、`app/games/huolong/settlement.js`、`app/public/js/site-utils.js`、`app/public/huolong/game.html`、`app/public/huolong/js/game.js`、`app/scripts/test-db-unit.js`、`app/scripts/verify-all.js`、`DATABASE.md`、`README.md`、`CHANGELOG.md`。
+- **UX-3 玩家预设头像与 VIP 金框**：
+  - `users` 表新增 `avatar TEXT NOT NULL DEFAULT ''` 列（自动迁移），预设 20 款头像（12 生肖 + 8 扑克）；未设置时按用户名哈希稳定映射默认生肖头像；
+  - 新增 `POST /api/user/avatar`（登录鉴权 + 白名单校验），`site-utils.js` 自动在四大游戏大厅注入「🎭 头像」选择弹窗并在排行榜（总榜/周榜）、好友列表渲染头像；攉龙对局页 4 方位座位渲染 22px 圆形头像（VIP 鎏金外框）；**审查修复**：补全 `db.js` 本周活跃榜 `avatar` 透传、统一 `/api/leaderboard` 与 `/api/friends/:username/summary` 头像归一化、修复 `renderAvatarHtml` 用 `Array.from(p.icon).length` 避免生肖 Emoji 字号误缩小，以及优化 `mapPlayersForClient` 避免重复查库。
+- **UX-5 攉龙局内设置面板**：
+  - 攉龙对局页新增 `⚙️ 设置` 按钮与 `#gameSettingsOverlay` 弹窗（支持 `Esc` 关闭），集中管理音效开关、动画速度（`normal` / `fast` / `off`，持久化至 `localStorage.hl_anim_speed` + `body[data-anim-speed]`）、理牌模式（花色 / 牌力 / 牌型）、4 套全站主题（同步 `/api/huolong/theme`）与 4 套牌面风格（同步 `/api/huolong/cardStyle`）。
+- **NF-3 成就徽章系统**：
+  - 新增 SQLite `achievements` 表与 `idx_achievements_user` 索引，联合主键 + `BEGIN IMMEDIATE` + `INSERT OR IGNORE` 原子防并发重复发奖；
+  - 内置 18 枚成就（里程碑 5 / 攉龙 5 / 棋类 4 / 社交 4，奖励 `+5 ~ +30` 积分），接入 `POST /api/checkin`、好友互加、攉龙结算与**投降结算**、棋类结算（**回归测试发现并修复** `app/games/huolong/index.js` 本队投降结算漏调 `checkMatchAchievements` 导致 `win_1` 延迟到后续棋类和棋局发放 `+5` 积分的 Bug）；
+  - 新增 `GET /api/achievements` 接口，`site-utils.js` 自动在大厅注入「🏅 成就」弹窗（含进度条与 4 分类筛选）。
+- **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **79/79 通过**（攉龙 48 + 棋类 14 + SQLite 10 + 安全 7）、`npm run test:mobile` **32/32 通过**、`npm run verify` **227/227 全部通过（失败 0 项）**、`npm audit --omit=dev` **0 漏洞**。

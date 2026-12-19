@@ -725,10 +725,15 @@ function initBoardGameHome({ game, prefix, cap, socketName, seats, selectErrorMs
         </button>`;
       }).join('');
 
+      const spectateBtn = (playing && !amInRoom && r.allowSpectate !== false)
+        ? `<button type="button" class="sf-btn" style="margin-top:8px;width:100%;" onclick="enterSpectateRoom('${game}', ${r.id})">👁️ 观战${r.spectatorCount > 0 ? ` (${r.spectatorCount})` : ''}</button>`
+        : '';
+
       return `<div class="room-card">
         <div class="room-num">#${r.id}</div>
-        <div class="room-status">${statusText}${amInRoom ? ' · 我在' : ''}</div>
+        <div class="room-status">${statusText}${amInRoom ? ' · 我在' : ''}${r.spectatorCount > 0 ? ` · 👁${r.spectatorCount}` : ''}</div>
         <div class="room-seats">${seatBtns}</div>
+        ${spectateBtn}
       </div>`;
     }).join('');
   }
@@ -1450,7 +1455,7 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
               : '<span>0</span>';
           return `<tr class="${isMe ? 'site-stats-row-me' : ''}">
             <td style="width:52px;">${rank}</td>
-            <td>${escapeHtml(u.username)}${vipTag} ${badge}${meTag}</td>
+            <td>${renderAvatarHtml(u.avatar, { username: u.username, vip: u.vip, size: 22 })} ${escapeHtml(u.username)}${vipTag} ${badge}${meTag}</td>
             <td class="site-stats-dim" style="text-align:right;white-space:nowrap;">${games} 局</td>
             <td style="text-align:right;white-space:nowrap;">${deltaHtml}</td>
           </tr>`;
@@ -1468,7 +1473,7 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
           const badge = renderRankBadge(u.rank || u.score || 0);
           return `<tr class="${isMe ? 'site-stats-row-me' : ''}">
             <td style="width:52px;">${rank}</td>
-            <td>${escapeHtml(u.username)}${vipTag} ${badge}${meTag}</td>
+            <td>${renderAvatarHtml(u.avatar, { username: u.username, vip: u.vip, size: 22 })} ${escapeHtml(u.username)}${vipTag} ${badge}${meTag}</td>
             <td class="site-stats-accent" style="text-align:right;">${Number(u.score) || 0}</td>
           </tr>`;
         }).join('');
@@ -2772,6 +2777,7 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
         return `
           <div class="sf-row">
             <span class="sf-dot ${f.online ? 'online' : ''}"></span>
+            ${renderAvatarHtml(f.avatar, { username: f.username, vip: f.vip, size: 30 })}
             <div class="sf-info">
               <div class="sf-name" data-sf-summary="${escapeHtml(f.username)}" title="点击查看战绩摘要">${escapeHtml(f.username)}${vipMark} ${renderRankBadge(f.rank || f.score)}</div>
               <div class="sf-sub">${sub}</div>
@@ -3052,10 +3058,444 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
   window.openFriendsModal = openFriendsModal;
   window.handleFriendWsMessage = handleFriendWsMessage;
 
+  // ===================== 观战系统与精彩对局（NF-2） =====================
+  async function enterSpectateRoom(game, roomId) {
+    try {
+      const res = await authFetch('/api/roomAccess', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ game, roomId: Number(roomId), target: 'game' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok || !data.token) {
+        notifySafe(data.message || '无法进入观战', 'error');
+        return;
+      }
+      location.href = `/${game}/game.html?roomId=${Number(roomId)}&t=${encodeURIComponent(data.token)}&spectate=1`;
+    } catch (_) {
+      notifySafe('网络异常，请稍后重试', 'error');
+    }
+  }
+
+  function injectFeaturedSpectateButton() {
+    if (!getSiteToken()) return;
+    if (document.getElementById('siteFeaturedBtn')) return;
+    const anchor = document.getElementById('siteFriendsBtn') || document.getElementById('dailyCheckinBtn');
+    if (!anchor || !anchor.parentNode) return;
+    ensureFriendsStyles();
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'siteFeaturedBtn';
+    btn.className = anchor.className.replace(/\bfriends-entry-btn\b/g, '').replace(/\bcheckin-entry-btn\b/g, '').replace(/\bhas-red-dot\b/g, '').trim();
+    btn.textContent = '🔥 精彩对局';
+    btn.addEventListener('click', openSpectateFeaturedModal);
+    anchor.after(btn);
+  }
+
+  async function openSpectateFeaturedModal() {
+    ensureFriendsStyles();
+    let overlay = document.getElementById('siteFeaturedOverlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'siteFeaturedOverlay';
+      overlay.className = 'site-friends-overlay';
+      overlay.innerHTML = `
+        <div class="site-friends-box" role="dialog" aria-label="精彩对局观战">
+          <div class="site-friends-head">
+            <div class="site-friends-title">🔥 精彩对局（实时观战）</div>
+            <button type="button" class="site-friends-close" id="sftCloseBtn">关闭</button>
+          </div>
+          <div class="site-friends-body" id="sftBody"></div>
+        </div>
+      `;
+      overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.classList.remove('show'); });
+      document.body.appendChild(overlay);
+      overlay.querySelector('#sftCloseBtn').addEventListener('click', () => overlay.classList.remove('show'));
+    }
+    overlay.classList.add('show');
+    const body = overlay.querySelector('#sftBody');
+    body.innerHTML = '<div class="sf-empty">正在加载进行中的对局…</div>';
+    try {
+      const res = await authFetch('/api/spectate/featured');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        body.innerHTML = `<div class="sf-empty">${escapeHtml(data.message || '加载失败')}</div>`;
+        return;
+      }
+      const list = data.matches || [];
+      if (list.length === 0) {
+        body.innerHTML = '<div class="sf-empty">当前暂无进行中的公开对局，快去开一桌吧！</div>';
+        return;
+      }
+      body.innerHTML = list.map(m => {
+        const names = (m.players || []).map(p => (p.isBot ? '🤖' : '') + escapeHtml(p.name)).join(' vs ');
+        return `
+          <div class="sf-row">
+            <span class="sf-dot online"></span>
+            <div class="sf-info">
+              <div class="sf-name">${escapeHtml(m.gameLabel)} · ${m.roomId}号房</div>
+              <div class="sf-sub">${names} · 👁 ${m.spectatorCount} 人观战</div>
+            </div>
+            <div class="sf-actions">
+              <button type="button" class="sf-btn" data-sft-go="${escapeHtml(m.game)}:${m.roomId}">👁️ 观战</button>
+            </div>
+          </div>`;
+      }).join('');
+      body.querySelectorAll('[data-sft-go]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const [g, rid] = btn.dataset.sftGo.split(':');
+          enterSpectateRoom(g, Number(rid));
+        });
+      });
+    } catch (_) {
+      body.innerHTML = '<div class="sf-empty">网络异常，请稍后重试</div>';
+    }
+  }
+
+  function isSpectatePage() {
+    try { return new URLSearchParams(location.search).get('spectate') === '1'; } catch (_) { return false; }
+  }
+
+  function mountSpectateBanner(game, roomId, count) {
+    ensureFriendsStyles();
+    let bar = document.getElementById('siteSpectateBar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'siteSpectateBar';
+      bar.className = 'site-invite-toast';
+      bar.style.top = '8px';
+      bar.style.width = 'auto';
+      bar.style.maxWidth = '92vw';
+      bar.innerHTML = `
+        <span id="siteSpectateBarText">👁️ 观战模式（只读）· 房 #${Number(roomId)} · ${Number(count) || 0} 人观战</span>
+        <button type="button" class="sf-btn" id="siteSpectateExitBtn">退出观战</button>
+      `;
+      document.body.appendChild(bar);
+      bar.querySelector('#siteSpectateExitBtn').addEventListener('click', () => {
+        authFetch('/api/roomAccess', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ game, target: 'home' })
+        }).then(r => r.json()).then(d => {
+          location.href = (d && d.ok && d.token) ? `/${game}/index.html?t=${encodeURIComponent(d.token)}` : '/login.html';
+        }).catch(() => { location.href = '/login.html'; });
+      });
+    } else {
+      updateSpectateCount(count, roomId);
+    }
+  }
+
+  function updateSpectateCount(count, roomId) {
+    const el = document.getElementById('siteSpectateBarText');
+    if (!el) return;
+    const rid = roomId || new URLSearchParams(location.search).get('roomId') || '';
+    el.textContent = `👁️ 观战模式（只读）· 房 #${rid} · ${Number(count) || 0} 人观战`;
+  }
+
+  window.enterSpectateRoom = enterSpectateRoom;
+  window.openSpectateFeaturedModal = openSpectateFeaturedModal;
+  window.isSpectatePage = isSpectatePage;
+  window.mountSpectateBanner = mountSpectateBanner;
+  window.updateSpectateCount = updateSpectateCount;
+
+  // ===================== 玩家头像预设与名片（UX-3） =====================
+  const AVATAR_PRESETS = [
+    { key: 'rat', icon: '🐭', label: '子鼠', bg: '#475569' },
+    { key: 'ox', icon: '🐮', label: '丑牛', bg: '#78350f' },
+    { key: 'tiger', icon: '🐯', label: '寅虎', bg: '#b45309' },
+    { key: 'rabbit', icon: '🐰', label: '卯兔', bg: '#be185d' },
+    { key: 'dragon', icon: '🐲', label: '辰龙', bg: '#b91c1c' },
+    { key: 'snake', icon: '🐍', label: '巳蛇', bg: '#047857' },
+    { key: 'horse', icon: '🐴', label: '午马', bg: '#9a3412' },
+    { key: 'goat', icon: '🐐', label: '未羊', bg: '#4338ca' },
+    { key: 'monkey', icon: '🐵', label: '申猴', bg: '#92400e' },
+    { key: 'rooster', icon: '🐔', label: '酉鸡', bg: '#c2410c' },
+    { key: 'dog', icon: '🐶', label: '戌狗', bg: '#854d0e' },
+    { key: 'pig', icon: '🐷', label: '亥猪', bg: '#db2777' },
+    { key: 'spade_a', icon: '♠A', label: '黑桃A', bg: '#1e293b' },
+    { key: 'heart_k', icon: '♥K', label: '红桃K', bg: '#991b1b' },
+    { key: 'diamond_q', icon: '♦Q', label: '方块Q', bg: '#b91c1c' },
+    { key: 'club_j', icon: '♣J', label: '梅花J', bg: '#0f172a' },
+    { key: 'big_joker', icon: '王', label: '大王', bg: '#7c2d12' },
+    { key: 'small_joker', icon: '鬼', label: '小王', bg: '#3730a3' },
+    { key: 'spade_k', icon: '♠K', label: '黑桃K', bg: '#334155' },
+    { key: 'heart_a', icon: '♥A', label: '红桃A', bg: '#be123c' }
+  ];
+  const AVATAR_MAP = new Map(AVATAR_PRESETS.map(a => [a.key, a]));
+
+  function getDefaultAvatarKey(username) {
+    const s = String(username || '');
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return AVATAR_PRESETS[h % 12].key;
+  }
+
+  function resolveAvatarPreset(key, username) {
+    const k = String(key || '').trim().toLowerCase();
+    return AVATAR_MAP.get(k) || AVATAR_MAP.get(getDefaultAvatarKey(username)) || AVATAR_PRESETS[0];
+  }
+
+  function ensureAvatarAndAchStyles() {
+    if (document.getElementById('siteAvatarAchStyle')) return;
+    const style = document.createElement('style');
+    style.id = 'siteAvatarAchStyle';
+    style.textContent = `
+      .site-avatar {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 50%;
+        color: #ffffff;
+        font-weight: 800;
+        flex-shrink: 0;
+        vertical-align: middle;
+        line-height: 1;
+        border: 1.5px solid rgba(255, 255, 255, 0.28);
+        user-select: none;
+      }
+      .site-avatar.is-vip {
+        border: 2px solid #f5d36e;
+        box-shadow: 0 0 8px rgba(245, 211, 110, 0.65);
+      }
+      .sa-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 8px;
+        padding: 4px 0;
+      }
+      .sa-item {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        padding: 8px 4px;
+        border-radius: 10px;
+        border: 1px solid var(--panel-field-border, rgba(128, 128, 128, 0.24));
+        background: var(--panel-field-bg, rgba(128, 128, 128, 0.08));
+        color: var(--panel-text, inherit);
+        cursor: pointer;
+        font-size: 11px;
+      }
+      .sa-item.selected {
+        border-color: var(--panel-border, #f5d36e);
+        background: var(--panel-btn-bg, rgba(207, 169, 78, 0.22));
+      }
+      .ach-progress-bar {
+        height: 8px;
+        border-radius: 999px;
+        background: var(--panel-field-bg, rgba(128, 128, 128, 0.2));
+        overflow: hidden;
+        margin: 6px 0 12px;
+      }
+      .ach-progress-fill {
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #eab308, #f59e0b);
+        transition: width 0.3s ease;
+      }
+      .ach-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+        gap: 8px;
+      }
+      .ach-card {
+        display: flex;
+        gap: 9px;
+        align-items: center;
+        padding: 9px 10px;
+        border-radius: 10px;
+        border: 1px solid var(--panel-field-border, rgba(128, 128, 128, 0.22));
+        background: var(--panel-field-bg, rgba(128, 128, 128, 0.06));
+        opacity: 0.62;
+      }
+      .ach-card.unlocked {
+        opacity: 1;
+        border-color: var(--panel-border, rgba(245, 211, 110, 0.65));
+        background: var(--panel-btn-bg, rgba(207, 169, 78, 0.14));
+      }
+      .ach-icon { font-size: 22px; flex-shrink: 0; }
+      .ach-meta { flex: 1; min-width: 0; }
+      .ach-title { font-size: 13px; font-weight: 700; color: var(--panel-title, var(--panel-text, inherit)); }
+      .ach-desc { font-size: 11px; color: var(--panel-dim, #94a3b8); margin-top: 2px; }
+      .ach-bonus { font-size: 10.5px; color: var(--accent-strong, #eab308); margin-top: 2px; font-weight: 600; }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function renderAvatarHtml(key, opts = {}) {
+    ensureAvatarAndAchStyles();
+    const p = resolveAvatarPreset(key, opts.username);
+    const sz = Math.max(18, Math.min(64, Number(opts.size) || 28));
+    const fs = Array.from(p.icon).length >= 2 ? Math.round(sz * 0.4) : Math.round(sz * 0.56);
+    const vipCls = opts.vip ? ' is-vip' : '';
+    return `<span class="site-avatar${vipCls}" style="width:${sz}px;height:${sz}px;font-size:${fs}px;background:${p.bg};" title="${escapeHtml(opts.username || p.label)}">${escapeHtml(p.icon)}</span>`;
+  }
+
+  function openAvatarPickerModal() {
+    if (!getSiteToken()) return;
+    ensureFriendsStyles();
+    ensureAvatarAndAchStyles();
+    let overlay = document.getElementById('siteAvatarOverlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'siteAvatarOverlay';
+      overlay.className = 'site-friends-overlay';
+      overlay.innerHTML = `
+        <div class="site-friends-box" role="dialog" aria-label="选择个性头像">
+          <div class="site-friends-head">
+            <div class="site-friends-title">🎭 选择个性头像</div>
+            <button type="button" class="site-friends-close" id="saCloseBtn">关闭</button>
+          </div>
+          <div class="site-friends-body" id="saBody"></div>
+        </div>
+      `;
+      overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.classList.remove('show'); });
+      document.body.appendChild(overlay);
+      overlay.querySelector('#saCloseBtn').addEventListener('click', () => overlay.classList.remove('show'));
+    }
+    const u = getSiteUser() || {};
+    const curKey = resolveAvatarPreset(u.avatar, u.username).key;
+    const body = overlay.querySelector('#saBody');
+    body.innerHTML = `<div class="sa-grid">${AVATAR_PRESETS.map(p => `
+      <button type="button" class="sa-item ${p.key === curKey ? 'selected' : ''}" data-sa-key="${p.key}">
+        ${renderAvatarHtml(p.key, { username: u.username, vip: u.vip, size: 38 })}
+        <span>${escapeHtml(p.label)}</span>
+      </button>`).join('')}</div>`;
+    body.querySelectorAll('[data-sa-key]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.saKey;
+        try {
+          const res = await authFetch('/api/user/avatar', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ avatar: key })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) {
+            notifySafe(data.message || '保存头像失败', 'error');
+            return;
+          }
+          const cur = getSiteUser();
+          if (cur) { cur.avatar = key; setSiteUser(cur); }
+          overlay.classList.remove('show');
+          notifySafe('头像已更新！', 'success', 1800);
+          const pickerWelcome = document.getElementById('pickerWelcome');
+          if (pickerWelcome && cur) {
+            const vipTag = cur.vip ? ' · 👑VIP' : '';
+            pickerWelcome.innerHTML = `${renderAvatarHtml(cur.avatar, { username: cur.username, vip: cur.vip, size: 24 })} 欢迎，${escapeHtml(cur.username)}${vipTag} ${renderRankBadge(cur.rank || cur.score || 0)} · 积分 ${Number(cur.score) || 0}`;
+          }
+        } catch (_) {}
+      });
+    });
+    overlay.classList.add('show');
+  }
+
+  // ===================== 成就徽章弹窗（NF-3） =====================
+  let _achCat = 'all';
+  async function openAchievementsModal() {
+    if (!getSiteToken()) return;
+    ensureFriendsStyles();
+    ensureAvatarAndAchStyles();
+    let overlay = document.getElementById('siteAchOverlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'siteAchOverlay';
+      overlay.className = 'site-friends-overlay';
+      overlay.innerHTML = `
+        <div class="site-friends-box" style="width:min(560px,95vw);" role="dialog" aria-label="成就徽章">
+          <div class="site-friends-head">
+            <div class="site-friends-title">🏅 成就徽章</div>
+            <button type="button" class="site-friends-close" id="achCloseBtn">关闭</button>
+          </div>
+          <div class="site-friends-tabs">
+            <button type="button" class="site-friends-tab" data-ach-cat="all">全部</button>
+            <button type="button" class="site-friends-tab" data-ach-cat="milestone">里程碑</button>
+            <button type="button" class="site-friends-tab" data-ach-cat="huolong">攉龙</button>
+            <button type="button" class="site-friends-tab" data-ach-cat="board">棋类</button>
+            <button type="button" class="site-friends-tab" data-ach-cat="social">社交</button>
+          </div>
+          <div class="site-friends-body" id="achBody"></div>
+        </div>
+      `;
+      overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.classList.remove('show'); });
+      document.body.appendChild(overlay);
+      overlay.querySelector('#achCloseBtn').addEventListener('click', () => overlay.classList.remove('show'));
+    }
+    overlay.classList.add('show');
+    const body = overlay.querySelector('#achBody');
+    body.innerHTML = '<div class="sf-empty">正在加载成就…</div>';
+    try {
+      const res = await authFetch('/api/achievements');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        body.innerHTML = `<div class="sf-empty">${escapeHtml(data.message || '加载失败')}</div>`;
+        return;
+      }
+      const renderCat = () => {
+        overlay.querySelectorAll('[data-ach-cat]').forEach(b => b.classList.toggle('active', b.dataset.achCat === _achCat));
+        const pct = data.total > 0 ? Math.round((data.unlockedCount / data.total) * 100) : 0;
+        const filtered = _achCat === 'all' ? data.items : data.items.filter(a => a.cat === _achCat);
+        body.innerHTML = `
+          <div style="font-size:12px;color:var(--panel-dim,#94a3b8);display:flex;justify-content:space-between;">
+            <span>已解锁 <strong>${data.unlockedCount}</strong> / ${data.total} 枚</span>
+            <span>${pct}%</span>
+          </div>
+          <div class="ach-progress-bar"><div class="ach-progress-fill" style="width:${pct}%;"></div></div>
+          <div class="ach-grid">${filtered.map(a => `
+            <div class="ach-card ${a.unlocked ? 'unlocked' : ''}">
+              <span class="ach-icon">${escapeHtml(a.icon)}</span>
+              <div class="ach-meta">
+                <div class="ach-title">${escapeHtml(a.title)}${a.unlocked ? ' ✅' : ''}</div>
+                <div class="ach-desc">${escapeHtml(a.desc)}</div>
+                <div class="ach-bonus">奖励 +${Number(a.bonus) || 0} 积分</div>
+              </div>
+            </div>`).join('')}</div>
+        `;
+      };
+      overlay.querySelectorAll('[data-ach-cat]').forEach(b => {
+        b.onclick = () => { _achCat = b.dataset.achCat; renderCat(); };
+      });
+      renderCat();
+    } catch (_) {
+      body.innerHTML = '<div class="sf-empty">网络异常，请稍后重试</div>';
+    }
+  }
+
+  function injectAvatarAndAchButtons() {
+    if (!getSiteToken()) return;
+    const anchor = document.getElementById('siteFeaturedBtn') || document.getElementById('siteFriendsBtn') || document.getElementById('dailyCheckinBtn');
+    if (!anchor || !anchor.parentNode) return;
+    const baseCls = anchor.className.replace(/\bfriends-entry-btn\b/g, '').replace(/\bcheckin-entry-btn\b/g, '').replace(/\bhas-red-dot\b/g, '').trim();
+    if (!document.getElementById('siteAchBtn')) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'siteAchBtn';
+      btn.className = baseCls;
+      btn.textContent = '🏅 成就';
+      btn.addEventListener('click', openAchievementsModal);
+      anchor.after(btn);
+    }
+    if (!document.getElementById('siteAvatarBtn')) {
+      const achBtn = document.getElementById('siteAchBtn') || anchor;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'siteAvatarBtn';
+      btn.className = baseCls;
+      btn.textContent = '🎭 头像';
+      btn.addEventListener('click', openAvatarPickerModal);
+      achBtn.after(btn);
+    }
+  }
+
+  window.AVATAR_PRESETS = AVATAR_PRESETS;
+  window.renderAvatarHtml = renderAvatarHtml;
+  window.openAvatarPickerModal = openAvatarPickerModal;
+  window.openAchievementsModal = openAchievementsModal;
+
   // Esc 键统一关闭全局弹窗
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    ['siteThemeOverlay', 'siteRulesOverlay', 'siteAdminOverlay', 'siteCheckinOverlay', 'siteStatsOverlay', 'siteFriendsOverlay'].forEach(id => {
+    ['siteThemeOverlay', 'siteRulesOverlay', 'siteAdminOverlay', 'siteCheckinOverlay', 'siteStatsOverlay', 'siteFriendsOverlay', 'siteFeaturedOverlay', 'siteAvatarOverlay', 'siteAchOverlay'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.classList.remove('show');
     });
@@ -3071,6 +3511,8 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
     if (getSiteToken()) {
       refreshCheckinBadge();
       injectFriendsEntryButton();
+      injectFeaturedSpectateButton();
+      injectAvatarAndAchButtons();
       refreshFriendsData();
       authFetch('/api/profile')
         .then(r => r.json())

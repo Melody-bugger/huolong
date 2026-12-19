@@ -195,6 +195,83 @@ try {
     assert.ok(byMail.some(u => u.username === 'Alice'));
   });
 
+  test('friends 表：发送/反向互加自动通过/拒绝/删除/每日20次上限与公开战绩摘要', () => {
+    store.upsertUser({ username: 'FriA', email: 'fa@example.com', passwordHash: 'x', score: 100 });
+    store.upsertUser({ username: 'FriB', email: 'fb@example.com', passwordHash: 'x', score: 80 });
+    store.upsertUser({ username: 'FriC', email: 'fc@example.com', passwordHash: 'x', score: 50 });
+
+    const selfReq = store.sendFriendRequest('FriA', 'FriA', '2026-12-19', 20);
+    assert.strictEqual(selfReq.ok, false);
+    assert.strictEqual(selfReq.code, 'self');
+
+    const r1 = store.sendFriendRequest('FriA', 'FriB', '2026-12-19', 20);
+    assert.strictEqual(r1.ok, true);
+    assert.strictEqual(r1.autoAccepted, false);
+
+    // 重复发送拦截
+    const dup = store.sendFriendRequest('FriA', 'FriB', '2026-12-19', 20);
+    assert.strictEqual(dup.ok, false);
+    assert.strictEqual(dup.code, 'already_pending');
+
+    // 反向发送自动互加
+    const rev = store.sendFriendRequest('FriB', 'FriA', '2026-12-19', 20);
+    assert.strictEqual(rev.ok, true);
+    assert.strictEqual(rev.autoAccepted, true);
+    assert.strictEqual(store.areFriends('FriA', 'FriB'), true);
+    assert.strictEqual(store.areFriends('FriB', 'FriA'), true);
+
+    // 拒绝流程
+    assert.strictEqual(store.sendFriendRequest('FriA', 'FriC', '2026-12-19', 20).ok, true);
+    assert.strictEqual(store.respondFriendRequest('FriC', 'FriA', false).ok, true);
+    assert.strictEqual(store.areFriends('FriA', 'FriC'), false);
+
+    // 删除好友
+    assert.strictEqual(store.removeFriend('FriA', 'FriB').removed, true);
+    assert.strictEqual(store.areFriends('FriA', 'FriB'), false);
+
+    // 搜索通配符转义与公开摘要零隐私泄露
+    const found = store.searchUsersForFriend('FriA', 'Fri%', 10);
+    assert.strictEqual(found.length, 0);
+    const sum = store.getFriendSummary('FriB');
+    assert.ok(sum && sum.username === 'FriB' && !('email' in sum) && !('passwordHash' in sum));
+
+    // 每日上限校验（limit=1 测试）
+    const dayLimit = store.sendFriendRequest('FriB', 'FriC', '2026-12-20', 1);
+    assert.strictEqual(dayLimit.ok, true);
+    const over = store.sendFriendRequest('FriB', 'FriA', '2026-12-20', 1);
+    assert.strictEqual(over.ok, false);
+    assert.strictEqual(over.code, 'rate_limit');
+  });
+
+  test('users.avatar 持久化与 achievements 原子解锁防并发双发积分', () => {
+    store.upsertUser({ username: 'AchUser', email: 'au@example.com', passwordHash: 'x', score: 0, avatar: 'dragon' });
+    const u = store.getUserByName('AchUser');
+    assert.strictEqual(u.avatar, 'dragon');
+    assert.strictEqual(store.updateUserFields('AchUser', { avatar: 'spade_a' }), true);
+    assert.strictEqual(store.getUserByName('AchUser').avatar, 'spade_a');
+
+    const first = store.unlockAchievement('AchUser', 'win_1', 5);
+    const second = store.unlockAchievement('AchUser', 'win_1', 5);
+    assert.strictEqual(first.unlocked, true);
+    assert.strictEqual(first.bonus, 5);
+    assert.strictEqual(second.unlocked, false);
+    assert.strictEqual(second.bonus, 0);
+    assert.strictEqual(store.getUserByName('AchUser').score, 5, '成就奖励积分仅首次解锁时发放 1 次');
+    const list = store.getUnlockedAchievements('AchUser');
+    assert.strictEqual(list.length, 1);
+    assert.strictEqual(list[0].key, 'win_1');
+    store.addMatchRecord({
+      game: 'gomoku',
+      roomId: 1,
+      winner: 'AchUser',
+      players: [{ name: 'AchUser', position: 0 }, { name: 'Bot', position: 1, isBot: true }],
+      scoreChanges: { AchUser: 10 }
+    });
+    const weekBoard = store.getWeeklyLeaderboard(10, 7);
+    const achEntry = weekBoard.find(r => r.username === 'AchUser');
+    assert.ok(achEntry && achEntry.avatar === 'spade_a', '本周活跃榜应正确透传用户自定义 avatar');
+  });
+
   console.log(`\nSQLite 数据库层单元测试完成: 通过 ${passed} 项\n`);
 } finally {
   store.close();

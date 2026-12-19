@@ -2,6 +2,7 @@
 
 const params = new URLSearchParams(location.search);
 const roomId = parseInt(params.get('roomId')) || parseInt(sessionStorage.getItem('hl_room_id'));
+const isSpectateMode = params.get('spectate') === '1';
 let myName = getPlayerName() || '';
 const myPosition = sessionStorage.getItem('hl_position') || 'bottom';
 
@@ -56,12 +57,103 @@ let handSortMode = (() => {
   return 'suit';
 })();
 
+const ANIM_SPEED_STORAGE_KEY = 'hl_anim_speed';
+let hlAnimSpeed = (() => {
+  try {
+    const v = localStorage.getItem(ANIM_SPEED_STORAGE_KEY);
+    if (v === 'normal' || v === 'fast' || v === 'off') return v;
+  } catch (_) {}
+  return 'normal';
+})();
+
+function applyAnimSpeed(mode) {
+  hlAnimSpeed = (mode === 'fast' || mode === 'off') ? mode : 'normal';
+  if (document.body) document.body.setAttribute('data-anim-speed', hlAnimSpeed);
+}
+
+function setAnimSpeed(mode) {
+  applyAnimSpeed(mode);
+  try { localStorage.setItem(ANIM_SPEED_STORAGE_KEY, hlAnimSpeed); } catch (_) {}
+  syncGameSettingsUI();
+}
+
 function isReducedMotionPref() {
+  if (hlAnimSpeed === 'off') return true;
   try {
     return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   } catch (_) {
     return false;
   }
+}
+
+function setInGameSound(enabled) {
+  try {
+    if (typeof SoundFX !== 'undefined' && SoundFX && typeof SoundFX.setMuted === 'function') {
+      SoundFX.setMuted(!enabled);
+    } else if (typeof SoundFX !== 'undefined' && SoundFX && typeof SoundFX.setEnabled === 'function') {
+      SoundFX.setEnabled(!!enabled);
+    }
+    const btn = document.getElementById('soundToggleBtn');
+    if (btn) {
+      btn.classList.toggle('sound-muted', !enabled);
+      btn.textContent = enabled ? '🔊 音效' : '🔇 静音';
+    }
+  } catch (_) {}
+  syncGameSettingsUI();
+}
+
+async function setInGameTheme(mode) {
+  try {
+    if (typeof applySiteTheme === 'function') applySiteTheme(mode);
+    const u = typeof getSiteUser === 'function' ? getSiteUser() : null;
+    if (u) { u.theme = mode; if (typeof setSiteUser === 'function') setSiteUser(u); }
+    await authFetch('/api/huolong/theme', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode })
+    });
+  } catch (_) {}
+  syncGameSettingsUI();
+}
+
+async function setInGameCardStyle(mode) {
+  try {
+    if (typeof applyCardStyleMode === 'function') applyCardStyleMode(mode);
+    const u = typeof getSiteUser === 'function' ? getSiteUser() : null;
+    if (u) { u.cardStyle = mode; if (typeof setSiteUser === 'function') setSiteUser(u); }
+    renderHand({ preserveSelected: true });
+    await authFetch('/api/huolong/cardStyle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode })
+    });
+  } catch (_) {}
+  syncGameSettingsUI();
+}
+
+function syncGameSettingsUI() {
+  const muted = !!(typeof SoundFX !== 'undefined' && SoundFX && ((typeof SoundFX.isMuted === 'function' && SoundFX.isMuted()) || (typeof SoundFX.isEnabled === 'function' && !SoundFX.isEnabled())));
+  const onBtn = document.getElementById('gsSoundOnBtn');
+  const offBtn = document.getElementById('gsSoundOffBtn');
+  if (onBtn) onBtn.classList.toggle('active', !muted);
+  if (offBtn) offBtn.classList.toggle('active', muted);
+  document.querySelectorAll('[data-gs-anim]').forEach(el => el.classList.toggle('active', el.dataset.gsAnim === hlAnimSpeed));
+  document.querySelectorAll('[data-gs-sort]').forEach(el => el.classList.toggle('active', el.dataset.gsSort === handSortMode));
+  const curTheme = (document.body && document.body.getAttribute('data-theme')) || 'dark';
+  document.querySelectorAll('[data-gs-theme]').forEach(el => el.classList.toggle('active', el.dataset.gsTheme === curTheme));
+  const curStyle = (typeof getCurrentCardStyleMode === 'function') ? getCurrentCardStyleMode() : 'classic';
+  document.querySelectorAll('[data-gs-style]').forEach(el => el.classList.toggle('active', el.dataset.gsStyle === curStyle));
+}
+
+function openGameSettingsPanel() {
+  syncGameSettingsUI();
+  const ov = document.getElementById('gameSettingsOverlay');
+  if (ov) ov.classList.add('show');
+}
+
+function closeGameSettingsPanel() {
+  const ov = document.getElementById('gameSettingsOverlay');
+  if (ov) ov.classList.remove('show');
 }
 
 function updateSortModeUI() {
@@ -460,6 +552,7 @@ window.addEventListener('DOMContentLoaded', () => {
   }
   initHandPointerSelection();
   initSortModeControls();
+  applyAnimSpeed(hlAnimSpeed);
 
   socket = new GameSocket(onMessage, onOpen, onClose);
   socket.connect();
@@ -501,11 +594,30 @@ function onMessage(msg) {
       break;
 
     case 'identified':
+      if (isSpectateMode) {
+        socket.send('spectateRoom', { roomId });
+        break;
+      }
       socket.send('joinRoom', {
         roomId,
         playerId: getPlayerId(),
         playerName: getPlayerName() || myName
       });
+      break;
+
+    case 'spectating':
+      if (msg.gameState) {
+        if (typeof window.mountSpectateBanner === 'function') {
+          window.mountSpectateBanner('huolong', roomId, msg.gameState.spectatorCount || 1);
+        }
+        applySpectatorGameState(msg.gameState);
+      }
+      break;
+
+    case 'spectatorCount':
+      if (typeof window.updateSpectateCount === 'function') {
+        window.updateSpectateCount(msg.count || 0, roomId);
+      }
       break;
 
     case 'reconnected':
@@ -861,6 +973,19 @@ function handleDealingDone() {
     addMessage('系统', '发牌完成');
   }
   renderHand({ animate: true });
+}
+
+function applySpectatorGameState(gs) {
+  applyGameState({ ...gs, hand: [] }, 'bottom', -1);
+  ['handCards', 'playBtn', 'hintBtn', 'sortModeWrap', 'autoPlayBtn', 'exitGameBtn', 'buryControlBar'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = 'none';
+  });
+  const selfCount = document.getElementById('self-count');
+  if (selfCount) selfCount.textContent = '观战只读';
+  const selfName = document.getElementById('self-name');
+  if (selfName && gs.players && gs.players[0]) selfName.textContent = gs.players[0].name;
+  addMessage('系统', '已进入观战模式（只读，不可见玩家手牌）');
 }
 
 function applyGameState(gs, pos, playerIndex) {
@@ -2243,14 +2368,24 @@ function updatePlayerNames(players) {
   if (!players || players.length === 0) return;
   gameState.players = players;
 
+  const setSeatNameWithAvatar = (nameEl, p, fallback) => {
+    if (!nameEl) return;
+    const label = (p && p.name) || fallback || '-';
+    if (typeof window.renderAvatarHtml === 'function') {
+      const av = window.renderAvatarHtml(p && p.avatar, { username: label, vip: !!(p && p.vip), size: 22 });
+      nameEl.innerHTML = `${av} ${escapeHtml(label)}`;
+    } else {
+      nameEl.textContent = label;
+    }
+  };
+
   players.forEach((p, i) => {
     if (i === gameState.myIndex || p.position === myPosition) {
-      document.getElementById('self-name').textContent = p.name || myName;
+      setSeatNameWithAvatar(document.getElementById('self-name'), p, myName);
       return;
     }
     const slot = getRelativeSlot(p.position);
-    const nameEl = document.getElementById(`${slot}-name`);
-    if (nameEl) nameEl.textContent = p.name;
+    setSeatNameWithAvatar(document.getElementById(`${slot}-name`), p, '-');
   });
   updatePlayerScoresDisplay();
 }
@@ -2526,6 +2661,11 @@ document.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Escape') {
+    const gsOverlay = document.getElementById('gameSettingsOverlay');
+    if (gsOverlay && gsOverlay.classList.contains('show')) {
+      closeGameSettingsPanel();
+      return;
+    }
     const sortMenu = document.getElementById('sortModeMenu');
     if (sortMenu && sortMenu.classList.contains('show')) {
       closeSortModeMenu();

@@ -373,8 +373,10 @@ async function runTests(tempDb) {
     hlGameJsRes.raw.includes('initSortModeControls') &&
     hlGameJsRes.raw.includes('card-fly-in-') &&
     hlGameJsRes.raw.includes('triggerTrickGatherAnimation') &&
-    hlGameJsRes.raw.includes('playTrickScoreFloat'),
-    '/huolong/js/game.js 包含 UX-1 理牌模式切换与 UX-2 出牌/收拢/分牌飘字动画'
+    hlGameJsRes.raw.includes('playTrickScoreFloat') &&
+    hlGameJsRes.raw.includes('openGameSettingsPanel') &&
+    hlGameJsRes.raw.includes('hl_anim_speed'),
+    '/huolong/js/game.js 包含 UX-1 理牌、UX-2 动画与 UX-5 局内设置面板'
   );
 
   console.log('\n=== 4. 偏好设置与引擎接口 ===');
@@ -1509,7 +1511,7 @@ async function runTests(tempDb) {
         endA.reason === 'draw_agreed' && endA.winner === null && endA.winnerColor === 0 &&
         endB.reason === 'draw_agreed' && endB.winner === null && endB.winnerColor === 0 &&
         score1After === score1Before && score3After === score3Before,
-        'B 发起求和且 A 同意后双方收到 gameEnd(draw_agreed, winner=null, winnerColor=0) 且积分无变动'
+        `B 发起求和且 A 同意后双方收到 gameEnd(draw_agreed, winner=null, winnerColor=0) 且积分无变动 (reason=${endA.reason}/${endB.reason}, s1=${score1Before}->${score1After}, s3=${score3Before}->${score3After})`
       );
 
       // 10.8 阶段 40：棋类棋谱落库与回放接口权限校验（复用 10.7 刚写入的五子棋对局）
@@ -1787,12 +1789,94 @@ async function runTests(tempDb) {
       gm1.sendJson({ type: 'requestAiHint' });
       const hintSpamErr = await gm1.waitFor(m => m.type === 'error' && String(m.message || '').includes('冷却'), 2000);
       assert(hintSpamErr && hintSpamErr.type === 'error', '棋类连续刷 AI 提示触发 3 秒防刷算力冷却拦截');
+
+      // NF-2：精彩对局列表与五子棋实时观战只读拦截
+      const featRes = await request('GET', '/api/spectate/featured', { headers: u4.headers });
+      assert(
+        featRes.status === 200 && featRes.json?.ok && Array.isArray(featRes.json.matches) &&
+        featRes.json.matches.some(m => m.game === 'gomoku' && m.roomId === 9),
+        'GET /api/spectate/featured 正确返回正在进行的五子棋房间 9'
+      );
+      const specWs = await connectWs('/ws/gomoku', u4.token);
+      try {
+        specWs.sendJson({ type: 'identify', playerId: `spec_gm_${Date.now()}`, name: u4Name });
+        await specWs.waitFor(m => m.type === 'identified');
+        specWs.sendJson({ type: 'spectateRoom', roomId: 9 });
+        const specOk = await specWs.waitFor(m => m.type === 'spectating', 3000);
+        assert(
+          specOk && specOk.roomId === 9 && specOk.gameState && specOk.gameState.isSpectator === true &&
+          Array.isArray(specOk.gameState.board),
+          '棋类观战 WS 成功接收公开棋盘快照（isSpectator=true）'
+        );
+        specWs.sendJson({ type: 'placeStone', row: 7, col: 7 });
+        const specErr = await specWs.waitFor(m => m.type === 'error' && String(m.message || '').includes('观战'), 2000);
+        assert(specErr && specErr.type === 'error', '棋类观战者尝试落子被服务端拦截');
+      } finally {
+        try { specWs.sendJson({ type: 'leaveSpectate' }); } catch (_) {}
+        try { specWs.close(); } catch (_) {}
+      }
     } finally {
       try { gm1.sendJson({ type: 'leaveRoom' }); } catch (_) {}
       try { gm2.sendJson({ type: 'leaveRoom' }); } catch (_) {}
       try { gm1.close(); } catch (_) {}
       try { gm2.close(); } catch (_) {}
     }
+  }
+
+  // NF-1：好友系统与约战接口端到端校验（含越权拦截）
+  {
+    const noAuthFr = await request('GET', '/api/friends');
+    assert(noAuthFr.status === 401, '未登录访问 GET /api/friends 返回 401');
+
+    const nonFriSum = await request('GET', `/api/friends/${encodeURIComponent(u4Name)}/summary`, { headers: u1.headers });
+    assert(nonFriSum.status === 403, '非好友查看他人公开战绩摘要返回 403 越权拦截');
+
+    const req1 = await request('POST', '/api/friends/request', { headers: u1.headers, body: { target: u4Name } });
+    assert(req1.status === 200 && req1.json?.ok, 'POST /api/friends/request 发送好友请求成功');
+
+    const listU4 = await request('GET', '/api/friends', { headers: u4.headers });
+    assert(listU4.status === 200 && listU4.json?.pendingCount >= 1 && listU4.json.incoming.some(r => r.username === u1Name), '对方好友列表正确收到待处理请求红点');
+
+    const accRes = await request('POST', '/api/friends/respond', { headers: u4.headers, body: { from: u1Name, action: 'accept' } });
+    assert(accRes.status === 200 && accRes.json?.accepted === true, '对方同意好友请求成功');
+
+    const friSum = await request('GET', `/api/friends/${encodeURIComponent(u4Name)}/summary`, { headers: u1.headers });
+    assert(friSum.status === 200 && friSum.json?.summary && !('email' in friSum.json.summary), '好友可查看对方公开战绩摘要且无邮箱泄露');
+
+    const rmRes = await request('POST', '/api/friends/remove', { headers: u1.headers, body: { target: u4Name } });
+    assert(rmRes.status === 200 && rmRes.json?.removed === true, 'POST /api/friends/remove 删除好友成功');
+
+    // 前端公共模块断言
+    const suRes = await request('GET', '/js/site-utils.js');
+    assert(
+      suRes.status === 200 &&
+      suRes.raw.includes('openFriendsModal') &&
+      suRes.raw.includes('openSpectateFeaturedModal') &&
+      suRes.raw.includes('enterSpectateRoom') &&
+      suRes.raw.includes('openAvatarPickerModal') &&
+      suRes.raw.includes('openAchievementsModal'),
+      '/js/site-utils.js 包含好友系统、观战、头像选择与成就徽章公共入口'
+    );
+
+    // UX-3 头像接口校验（未登录 401、非法预设 400、合法保存生效）
+    const avNoAuth = await request('POST', '/api/user/avatar', { body: { avatar: 'dragon' } });
+    assert(avNoAuth.status === 401, '未登录修改头像返回 401');
+    const avBad = await request('POST', '/api/user/avatar', { headers: u1.headers, body: { avatar: 'evil_xss' } });
+    assert(avBad.status === 400, '非法头像预设被服务端白名单拦截 (400)');
+    const avOk = await request('POST', '/api/user/avatar', { headers: u1.headers, body: { avatar: 'dragon' } });
+    assert(avOk.status === 200 && avOk.json?.avatar === 'dragon', 'POST /api/user/avatar 合法保存成功');
+    const profAv = await request('GET', '/api/profile', { headers: u1.headers });
+    assert(profAv.status === 200 && profAv.json?.user?.avatar === 'dragon', 'GET /api/profile 返回已持久化头像');
+
+    // NF-3 成就接口校验（同意好友后自动解锁「以牌会友」成就）
+    const achNoAuth = await request('GET', '/api/achievements');
+    assert(achNoAuth.status === 401, '未登录访问 GET /api/achievements 返回 401');
+    const achOk = await request('GET', '/api/achievements', { headers: u1.headers });
+    assert(
+      achOk.status === 200 && achOk.json?.ok && achOk.json.total === 18 &&
+      achOk.json.items.some(a => a.key === 'social_friend_1' && a.unlocked === true),
+      'GET /api/achievements 返回 18 枚成就且已自动解锁 social_friend_1'
+    );
   }
 
   console.log('\n=== 11. 登出与会话清理 ===');

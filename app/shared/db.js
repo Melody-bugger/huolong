@@ -45,6 +45,7 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
       vip INTEGER NOT NULL DEFAULT 0,
       role TEXT NOT NULL DEFAULT 'user',
       banned INTEGER NOT NULL DEFAULT 0,
+      avatar TEXT NOT NULL DEFAULT '',
       extra_json TEXT NOT NULL DEFAULT '{}'
     );
     CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email));
@@ -117,6 +118,14 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
     );
     CREATE INDEX IF NOT EXISTS idx_friends_friend ON friends(friend_id, status);
     CREATE INDEX IF NOT EXISTS idx_friends_user_created ON friends(user_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS achievements (
+      user_id TEXT NOT NULL,
+      achievement_key TEXT NOT NULL,
+      unlocked_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, achievement_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_achievements_user ON achievements(user_id, unlocked_at DESC);
   `);
 
   // 自动迁移并清理已废弃列（allowed_games / bot_access / card_counter 直接移除；ai_help 合并入 vip 后移除）
@@ -141,6 +150,9 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
     if (!userCols.some(c => c.name === 'banned')) {
       db.exec('ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0');
     }
+    if (!userCols.some(c => c.name === 'avatar')) {
+      db.exec("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''");
+    }
     const matchCols = db.prepare('PRAGMA table_info(match_records)').all();
     if (!matchCols.some(c => c.name === 'moves_json')) {
       db.exec("ALTER TABLE match_records ADD COLUMN moves_json TEXT NOT NULL DEFAULT ''");
@@ -151,7 +163,7 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
 
   const KNOWN_FIELDS = new Set([
     'username', 'email', 'passwordHash', 'createdAt', 'score', 'theme',
-    'cardStyle', 'dealWeight', 'vip', 'role', 'banned'
+    'cardStyle', 'dealWeight', 'vip', 'role', 'banned', 'avatar'
   ]);
 
   function normalizeDbRole(r) {
@@ -181,7 +193,8 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
       dealWeight: Number(row.deal_weight) || 1,
       vip: row.vip === 1,
       role: normalizeDbRole(row.role),
-      banned: row.banned === 1
+      banned: row.banned === 1,
+      avatar: row.avatar || ''
     };
   }
 
@@ -204,6 +217,7 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
       vip: (u.vip === true || u.aiHelp === true) ? 1 : 0,
       role: normalizeDbRole(u.role),
       banned: u.banned === true ? 1 : 0,
+      avatar: String(u.avatar || ''),
       extra_json: JSON.stringify(extra)
     };
   }
@@ -218,10 +232,10 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
   const stmtUpsertUser = db.prepare(`
     INSERT INTO users (
       username, email, password_hash, created_at, score, theme, card_style,
-      deal_weight, vip, role, banned, extra_json
+      deal_weight, vip, role, banned, avatar, extra_json
     ) VALUES (
       @username, @email, @password_hash, @created_at, @score, @theme, @card_style,
-      @deal_weight, @vip, @role, @banned, @extra_json
+      @deal_weight, @vip, @role, @banned, @avatar, @extra_json
     )
     ON CONFLICT(username) DO UPDATE SET
       email = excluded.email,
@@ -234,6 +248,7 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
       vip = excluded.vip,
       role = excluded.role,
       banned = excluded.banned,
+      avatar = excluded.avatar,
       extra_json = excluded.extra_json
   `);
 
@@ -246,15 +261,16 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
     dealWeight: { col: 'deal_weight', cast: v => (Number.isFinite(Number(v)) ? Math.max(1, Math.floor(Number(v))) : 1) },
     vip: { col: 'vip', cast: v => (v === true ? 1 : 0) },
     role: { col: 'role', cast: v => normalizeDbRole(v) },
-    banned: { col: 'banned', cast: v => (v === true ? 1 : 0) }
+    banned: { col: 'banned', cast: v => (v === true ? 1 : 0) },
+    avatar: { col: 'avatar', cast: v => String(v || '') }
   };
   const stmtAdjustScore = db.prepare('UPDATE users SET score = score + ? WHERE username = ?');
   const stmtCountUsers = db.prepare('SELECT COUNT(*) AS cnt FROM users');
   const stmtCountBannedUsers = db.prepare('SELECT COUNT(*) AS cnt FROM users WHERE banned = 1');
   const stmtCountUsersCreatedLike = db.prepare('SELECT COUNT(*) AS cnt FROM users WHERE created_at LIKE ?');
   const stmtCountMatchesEndedLike = db.prepare('SELECT COUNT(*) AS cnt FROM match_records WHERE ended_at LIKE ?');
-  const stmtLeaderboard = db.prepare('SELECT username, score, vip FROM users WHERE banned = 0 ORDER BY score DESC, rowid ASC LIMIT ?');
-  const stmtSelectActiveUsers = db.prepare('SELECT username, score, vip FROM users WHERE banned = 0');
+  const stmtLeaderboard = db.prepare('SELECT username, score, vip, avatar FROM users WHERE banned = 0 ORDER BY score DESC, rowid ASC LIMIT ?');
+  const stmtSelectActiveUsers = db.prepare('SELECT username, score, vip, avatar FROM users WHERE banned = 0');
   const stmtSelectMatchesSince = db.prepare('SELECT players_json, score_changes_json FROM match_records WHERE ended_at >= ?');
 
   const stmtSelectCheckin = db.prepare('SELECT streak, bonus, created_at FROM daily_checkins WHERE username = ? AND checkin_date = ?');
@@ -327,7 +343,7 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
   const stmtFriendDelete = db.prepare('DELETE FROM friends WHERE user_id = ? AND friend_id = ?');
   const stmtFriendCountDaily = db.prepare('SELECT COUNT(*) AS cnt FROM friends WHERE user_id = ? AND created_at LIKE ?');
   const stmtFriendsAccepted = db.prepare(`
-    SELECT f.friend_id AS username, f.updated_at, u.score, u.vip, u.banned,
+    SELECT f.friend_id AS username, f.updated_at, u.score, u.vip, u.banned, u.avatar,
            (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.username = f.friend_id) AS last_seen_at
     FROM friends f
     INNER JOIN users u ON u.username = f.friend_id
@@ -355,11 +371,13 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
     LIMIT ?
   `);
   const stmtUserMatchesSummary = db.prepare(`
-    SELECT m.winner, m.score_changes_json
+    SELECT m.game, m.winner, m.score_changes_json
     FROM match_records m
     INNER JOIN match_players mp ON mp.match_id = m.id
     WHERE mp.username = ?
   `);
+  const stmtAchInsert = db.prepare('INSERT OR IGNORE INTO achievements (user_id, achievement_key, unlocked_at) VALUES (?, ?, ?)');
+  const stmtAchByUser = db.prepare('SELECT achievement_key, unlocked_at FROM achievements WHERE user_id = ? ORDER BY unlocked_at DESC');
 
   // 若存量 match_records 尚未写入 match_players，启动时自动回填一次
   try {
@@ -459,7 +477,8 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
       return stmtLeaderboard.all(lim).map(r => ({
         username: r.username,
         score: Number(r.score) || 0,
-        vip: r.vip === 1
+        vip: r.vip === 1,
+        avatar: r.avatar || ''
       }));
     },
     getWeeklyLeaderboard(limit = 50, days = 7) {
@@ -473,7 +492,8 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
         activeUsers.set(u.username, {
           username: u.username,
           score: Number(u.score) || 0,
-          vip: u.vip === 1
+          vip: u.vip === 1,
+          avatar: u.avatar || ''
         });
       }
 
@@ -499,7 +519,7 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
           let rec = agg.get(uname);
           if (!rec) {
             const u = activeUsers.get(uname);
-            rec = { username: uname, score: u.score, vip: u.vip, weekScore: 0, matches: 0 };
+            rec = { username: uname, score: u.score, vip: u.vip, avatar: u.avatar, weekScore: 0, matches: 0 };
             agg.set(uname, rec);
           }
           rec.matches += 1;
@@ -757,7 +777,9 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
       if (from === to) return { ok: false, code: 'self', message: '不能添加自己为好友' };
 
       const nowIso = new Date().toISOString();
-      const dayIsoPrefix = `${String(todayDateStr || nowIso.slice(0, 10))}%`;
+      const dayStr = String(todayDateStr || nowIso.slice(0, 10)).slice(0, 10);
+      const stampIso = `${dayStr}T${nowIso.slice(11)}`;
+      const dayIsoPrefix = `${dayStr}%`;
       db.exec('BEGIN IMMEDIATE');
       try {
         const targetRow = stmtSelectUser.get(to);
@@ -787,7 +809,7 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
           db.exec('ROLLBACK');
           return { ok: false, code: 'rate_limit', message: `今日发送好友请求已达上限（${dailyLimit} 次）` };
         }
-        stmtFriendInsert.run(from, to, 'pending', nowIso, nowIso);
+        stmtFriendInsert.run(from, to, 'pending', stampIso, nowIso);
         db.exec('COMMIT');
         return { ok: true, autoAccepted: false, message: `已向 ${to} 发送好友请求` };
       } catch (e) {
@@ -850,6 +872,7 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
         username: r.username,
         score: Number(r.score) || 0,
         vip: r.vip === 1,
+        avatar: r.avatar || '',
         lastSeenAt: r.last_seen_at ? Number(r.last_seen_at) : null,
         since: r.updated_at || ''
       }));
@@ -911,10 +934,58 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
         username: u.username,
         score: Number(u.score) || 0,
         vip: u.vip === 1,
+        avatar: u.avatar || '',
         totalMatches,
         wins,
         winRate
       };
+    },
+    getUserMatchStats(username) {
+      const uname = String(username || '').trim();
+      if (!uname) return { total: 0, wins: 0, byGame: {} };
+      const rows = stmtUserMatchesSummary.all(uname);
+      let total = 0;
+      let wins = 0;
+      const byGame = {};
+      for (const r of rows) {
+        total++;
+        const g = r.game || 'other';
+        if (!byGame[g]) byGame[g] = { total: 0, wins: 0 };
+        byGame[g].total++;
+        let sc = {};
+        try { sc = JSON.parse(r.score_changes_json || '{}'); } catch (_) {}
+        const delta = Number(sc && sc[uname]);
+        if (r.winner === uname || (Number.isFinite(delta) && delta > 0)) {
+          wins++;
+          byGame[g].wins++;
+        }
+      }
+      return { total, wins, byGame };
+    },
+    unlockAchievement(username, key, bonusScore = 0) {
+      const uname = String(username || '').trim();
+      const k = String(key || '').trim();
+      const bonus = Math.max(0, Math.trunc(Number(bonusScore) || 0));
+      if (!uname || !k) return { unlocked: false };
+      const nowIso = new Date().toISOString();
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const res = stmtAchInsert.run(uname, k, nowIso);
+        const unlocked = (res.changes || 0) > 0;
+        if (unlocked && bonus > 0) {
+          stmtAdjustScore.run(bonus, uname);
+        }
+        db.exec('COMMIT');
+        return { unlocked, key: k, bonus: unlocked ? bonus : 0, unlockedAt: nowIso };
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+        throw e;
+      }
+    },
+    getUnlockedAchievements(username) {
+      const uname = String(username || '').trim();
+      if (!uname) return [];
+      return stmtAchByUser.all(uname).map(r => ({ key: r.achievement_key, unlockedAt: r.unlocked_at }));
     },
     close() {
       try { db.close(); } catch (_) {}

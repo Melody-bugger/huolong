@@ -515,6 +515,7 @@ app.get('/api/friends', (req, res) => {
     const p = getUserPresence(f.username);
     return {
       ...f,
+      avatar: users.normalizeAvatar ? users.normalizeAvatar(f.avatar, f.username) : (f.avatar || ''),
       rank: users.getScoreRank(f.score),
       online: p.online,
       game: p.game,
@@ -570,6 +571,10 @@ app.post('/api/friends/request', (req, res) => {
     const statusMap = { self: 400, invalid: 400, not_found: 404, already_friends: 409, already_pending: 409, rate_limit: 429 };
     return res.status(statusMap[result.code] || 400).json(result);
   }
+  if (result.autoAccepted && typeof users.checkSocialAchievements === 'function') {
+    users.checkSocialAchievements(sess.username);
+    users.checkSocialAchievements(target);
+  }
   sendToUserAcrossGames(target, {
     type: 'friendNotice',
     kind: result.autoAccepted ? 'accepted' : 'request',
@@ -592,6 +597,10 @@ app.post('/api/friends/respond', (req, res) => {
     return res.status(result.code === 'not_found' ? 404 : 400).json(result);
   }
   if (result.accepted) {
+    if (typeof users.checkSocialAchievements === 'function') {
+      users.checkSocialAchievements(sess.username);
+      users.checkSocialAchievements(from);
+    }
     sendToUserAcrossGames(from, {
       type: 'friendNotice',
       kind: 'accepted',
@@ -621,6 +630,9 @@ app.get('/api/friends/:username/summary', (req, res) => {
   }
   const summary = users.getFriendSummary(target);
   if (!summary) return res.status(404).json({ ok: false, message: '玩家不存在' });
+  if (users.normalizeAvatar) {
+    summary.avatar = users.normalizeAvatar(summary.avatar, summary.username);
+  }
   res.json({ ok: true, summary });
 });
 

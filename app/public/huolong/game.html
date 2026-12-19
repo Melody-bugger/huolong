@@ -382,8 +382,9 @@
       color: var(--text-dim);
     }
 
-    /* 记牌器与音效开关 */
+    /* 记牌器、设置与音效开关 */
     .card-counter-btn,
+    .game-settings-btn,
     .sound-toggle-btn {
       position: fixed;
       top: 12px;
@@ -402,10 +403,61 @@
       font-family: inherit;
     }
     .card-counter-btn { right: 12px; }
+    .game-settings-btn { left: 96px; }
     .sound-toggle-btn { left: 12px; }
     .card-counter-btn:hover,
+    .game-settings-btn:hover,
     .sound-toggle-btn:hover { filter: brightness(1.08); border-color: var(--gold-light); transform: translateY(-1px); }
     .sound-toggle-btn.sound-muted { opacity: 0.7; }
+    .hl-settings-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 0;
+      border-bottom: 1px dashed var(--panel-divider, rgba(128, 128, 128, 0.24));
+      font-size: 13px;
+      color: var(--panel-text);
+    }
+    .hl-settings-row:last-child { border-bottom: none; }
+    .hl-settings-opts { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
+    .hl-set-pill {
+      padding: 4px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--panel-field-border);
+      background: var(--panel-field-bg);
+      color: var(--panel-text);
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .hl-set-pill.active {
+      background: var(--panel-btn-bg);
+      border-color: var(--panel-border);
+      color: var(--panel-title);
+      font-weight: 700;
+    }
+    body[data-anim-speed="fast"] .played-cards-group.card-fly-in-bottom,
+    body[data-anim-speed="fast"] .played-cards-group.card-fly-in-top,
+    body[data-anim-speed="fast"] .played-cards-group.card-fly-in-left,
+    body[data-anim-speed="fast"] .played-cards-group.card-fly-in-right {
+      animation-duration: 0.12s !important;
+    }
+    body[data-anim-speed="fast"] .played-cards-group.trick-gathering,
+    body[data-anim-speed="fast"] .hand-container .card.hl-sorting {
+      transition-duration: 0.16s !important;
+    }
+    body[data-anim-speed="off"] .played-cards-group.card-fly-in-bottom,
+    body[data-anim-speed="off"] .played-cards-group.card-fly-in-top,
+    body[data-anim-speed="off"] .played-cards-group.card-fly-in-left,
+    body[data-anim-speed="off"] .played-cards-group.card-fly-in-right,
+    body[data-anim-speed="off"] .player-info-row.trick-winner-pulse {
+      animation: none !important;
+    }
+    body[data-anim-speed="off"] .played-cards-group.trick-gathering,
+    body[data-anim-speed="off"] .hand-container .card.hl-sorting,
+    body[data-anim-speed="off"] .trick-score-float {
+      transition: none !important;
+    }
 
     /* 智能出牌提示、快捷语与理牌按钮 */
     .btn-hint,
@@ -830,12 +882,14 @@
         min-height: 100dvh;
       }
       .sound-toggle-btn,
+      .game-settings-btn,
       .card-counter-btn {
         top: 6px;
         padding: 4px 8px;
         font-size: 11px;
       }
       .sound-toggle-btn { left: 6px; }
+      .game-settings-btn { left: 74px; }
       .card-counter-btn { right: 6px; }
       .btn-hint,
       .btn-quick-chat,
@@ -900,12 +954,14 @@
 
     @media (max-width: 480px) {
       .sound-toggle-btn,
+      .game-settings-btn,
       .card-counter-btn {
         top: 6px;
         padding: 4px 8px;
         font-size: 11px;
       }
       .sound-toggle-btn { left: 6px; }
+      .game-settings-btn { left: 74px; }
       .card-counter-btn { right: 6px; }
       .btn-hint,
       .btn-quick-chat,
@@ -1487,7 +1543,60 @@
   </div>
 
   <button type="button" class="sound-toggle-btn" id="soundToggleBtn">🔊 音效</button>
+  <button type="button" class="game-settings-btn" id="gameSettingsBtn" onclick="openGameSettingsPanel()">⚙️ 设置</button>
   <button class="card-counter-btn" id="cardCounterBtn" style="display:none" onclick="toggleCardCounter()">记牌器</button>
+
+  <div class="card-counter-overlay" id="gameSettingsOverlay" onclick="if(event.target===this) closeGameSettingsPanel()">
+    <div class="card-counter-box" style="width:min(420px,94vw);" role="dialog" aria-label="对局设置">
+      <div class="card-counter-header">
+        <span>⚙️ 对局设置</span>
+        <button type="button" class="card-counter-close" onclick="closeGameSettingsPanel()">关闭</button>
+      </div>
+      <div class="card-counter-body">
+        <div class="hl-settings-row">
+          <span>🔊 游戏音效</span>
+          <div class="hl-settings-opts">
+            <button type="button" class="hl-set-pill" id="gsSoundOnBtn" onclick="setInGameSound(true)">开启</button>
+            <button type="button" class="hl-set-pill" id="gsSoundOffBtn" onclick="setInGameSound(false)">静音</button>
+          </div>
+        </div>
+        <div class="hl-settings-row">
+          <span>🎬 动画速度</span>
+          <div class="hl-settings-opts">
+            <button type="button" class="hl-set-pill" data-gs-anim="normal" onclick="setAnimSpeed('normal')">正常</button>
+            <button type="button" class="hl-set-pill" data-gs-anim="fast" onclick="setAnimSpeed('fast')">快速</button>
+            <button type="button" class="hl-set-pill" data-gs-anim="off" onclick="setAnimSpeed('off')">关闭</button>
+          </div>
+        </div>
+        <div class="hl-settings-row">
+          <span>🗂️ 手牌排序</span>
+          <div class="hl-settings-opts">
+            <button type="button" class="hl-set-pill" data-gs-sort="suit" onclick="setHandSortMode('suit',{animate:true,notify:false});syncGameSettingsUI()">花色</button>
+            <button type="button" class="hl-set-pill" data-gs-sort="power" onclick="setHandSortMode('power',{animate:true,notify:false});syncGameSettingsUI()">牌力</button>
+            <button type="button" class="hl-set-pill" data-gs-sort="type" onclick="setHandSortMode('type',{animate:true,notify:false});syncGameSettingsUI()">牌型</button>
+          </div>
+        </div>
+        <div class="hl-settings-row">
+          <span>🎨 页面主题</span>
+          <div class="hl-settings-opts">
+            <button type="button" class="hl-set-pill" data-gs-theme="dark" onclick="setInGameTheme('dark')">深色</button>
+            <button type="button" class="hl-set-pill" data-gs-theme="light" onclick="setInGameTheme('light')">浅色</button>
+            <button type="button" class="hl-set-pill" data-gs-theme="eye" onclick="setInGameTheme('eye')">护眼</button>
+            <button type="button" class="hl-set-pill" data-gs-theme="yellow" onclick="setInGameTheme('yellow')">淡黄</button>
+          </div>
+        </div>
+        <div class="hl-settings-row">
+          <span>🃏 牌面风格</span>
+          <div class="hl-settings-opts">
+            <button type="button" class="hl-set-pill" data-gs-style="classic" onclick="setInGameCardStyle('classic')">经典</button>
+            <button type="button" class="hl-set-pill" data-gs-style="dora" onclick="setInGameCardStyle('dora')">简笔</button>
+            <button type="button" class="hl-set-pill" data-gs-style="dora2" onclick="setInGameCardStyle('dora2')">可爱</button>
+            <button type="button" class="hl-set-pill" data-gs-style="dogs" onclick="setInGameCardStyle('dogs')">狗狗</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div class="card-counter-overlay" id="cardCounterOverlay" onclick="if(event.target===this) toggleCardCounter(false)">
     <div class="card-counter-box">
