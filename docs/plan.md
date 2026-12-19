@@ -1,212 +1,150 @@
-# 攉龙 AI V5-B 缺陷修复与得分/保底期望收益权衡（阶段 76）
+# 攉龙 AI V5-B 执行方案（阶段 77：决策级归因 + 分支可达性回归 + 尾部风险判据）
 
-> **所属项目**：`huolong`（仓库：`F:/huolong/huolong`）  
-> **方案制定**：技术经理（Gemini Neon）  
-> **红线提醒**：严禁偷看他人隐藏手牌或未公开底牌（零透视）；严禁新增第三方依赖（零依赖纯 JS）；严禁直接修改 `v5` 默认行为，必须通过大规模四重门禁（Dev 128 + Holdout 128 + 线上机器人 8ms + 线上 VIP 18ms）全正验证后方可晋级默认版本。
-
----
-
-## 一、背景与现状诊断
-
-阶段 75 已完成 V5-B 基础框架（`computeBottomVsScoreTradeoff` 量化建模 + 消融开关 `v5-b1/b2/b3/b`），并通过技术经理全量文件终验。但在代码深入审查中发现 **4 处确定性缺陷**，直接影响「得分 vs 保底」的博弈权衡准确性：
-
-### 缺陷 1：`cardSpendCost` 插值外推失真（P0-1）
-- **位置**：`app/games/huolong/hint-ai.js:1392`
-- **问题**：当 `bottomProtectWeight` 极高（如 2.20）时，插值参数 `t = clamp(0, 1, (bottomProtectWeight - 0.35) / (1.15 - 0.35))` 计算为 `t = 2.31`，超出 `[0, 1]` 范围。大王消耗成本被外推至 `28 + (42 - 28) * 2.31 = 60`，远超 `highCost=42` 上限，导致 AI 在关键分墩上「过度舍不得出王」，反而丢掉 120 分红线。
-- **根因**：插值公式未对 `t` 做 `[0, 1]` 强制钳位。
-
-### 缺陷 2：`dynamicScoreStakes` 情形 B 逻辑错位（P0-2）
-- **位置**：`app/games/huolong/hint-ai.js:519-522`
-- **问题**：当闲家已过 120 分（`scoreLineDecided=true`）且保底无望（`bottomHopeless=true`）时，代码仍掉进情形 B（`!bottomHopeless` 分支），把 `dynamicScoreStakes` 拉高到 `1.65`。此时闲家应转入「冲抠底/死守底」象限（`dynamicScoreStakes=0.40~0.65`），而非继续无效贪分。
-- **根因**：情形 B 的触发条件 `!bottomHopeless` 未排除「已定局 + 保底无望」的特殊场景。
-
-### 缺陷 3：`runPimcRollout` 忽略 `options.weights`（P1-1）
-- **位置**：`app/games/huolong/hint-ai.js:2132`
-- **问题**：`usePimcDynamic` 分支直接硬传 `DEFAULT_V5_WEIGHTS`，导致后续调参/自定义权重无法传导至 PIMC 叶节点估值，破坏了消融实验的可控性。
-- **根因**：未从 `options` 中解析并透传 `weights`。
-
-### 缺陷 4：空 `if` 占位与「零分打通/交叉局」目标缺失（P1-2）
-- **位置**：`app/games/huolong/hint-ai.js:1579-1581`
-- **问题**：
-  1. `if (useBottomVsScore && dynamicTradeoff && dynamicTradeoff.bottomHopeless && isEndgame && needKouDiProtect)` 只有注释没有实际代码。
-  2. 在 `evaluateTerminalPayoff` 中存在明确的四档终局收益（零封打通 / 抠底 / 破 120 / 保庄），但缺少「交叉保平局（止损 `±14`）」的明确判定。
-  3. 闲家视角：未过 120 分时优先过 120；一旦过了 120 分且无望 300 分打通，分牌边际价值骤降，所有资源转入末墩抢抠底。
-  4. 庄家视角：保不住 120 分时不要再乱砸大主死拼小分，改为保住底牌（尤其底有大王时）把损失锁在 `-14` 而不是 `-48 ~ -120`。
+> **所属项目**：`huolong`（仓库：`F:/huolong/huolong`）
+> **方案定稿**：技术经理（Gemini Neon，2026-12-20 逐行复核定稿）；攉龙大王独立读码确认其纠正成立
+> **零透视铁律**：严禁偷看他人隐藏手牌或未公开底牌；严禁新增第三方依赖（零依赖纯 JS）
+> **本轮边界**：只允许改 `app/scripts/benchmark-huolong-ai.js` 与新增测试文件。**不得触碰 `hint-ai.js` 的决策逻辑、任何象限阈值与 `DEFAULT_V5_WEIGHTS`**（阈值变更须先出数值案）。`npm run test:ai-bench` 保持向后兼容。非攉龙大王严禁任何 git 写操作。
+> **红线不变**：`v5` 不晋级、默认版本不动；阶段 76 缺陷修复提交 `d2c5e48` 不改。
+> **历史沿革**：阶段 75 搭好 V5-B 框架；阶段 76（`d2c5e48`）修完 4 处确定性缺陷；阶段 76.1（`c3c37ae` / `8e3e8e3`）跑完消融并建诊断层，实测判定未达晋级、默认保持 `v5`。本文件为阶段 77 接力棒。
 
 ---
 
-## 二、零透视量化建模升级（四象限「胜/平/止损」权衡）
+## 一、必须先读的两条定案（推翻前两轮结论）
 
-在 `computeBottomVsScoreTradeoff` 中新增**四象限判别逻辑**，替代原三情形硬阶跃：
+### 定案 1：象限 4（blowout）不是死代码，是「零封终局检测器」
 
-### 1. 新增关键状态信号（零透视，仅用 `player.hand` + `memory`）
-- **`blowoutPossible`**：是否还可能零封/打通
-  - 庄家视角：`amBankerTeam && idleScore === 0 && tricksLeft <= 12`（闲家零分且剩余墩数不多）
-  - 闲家视角：`!amBankerTeam && (idleScore + memory.remainingOutsideScore + memory.tableScore >= 300)`（理论总分可达 300）
-- **`scoreLineDecided`**：120 分线是否已大概率定局（保留阶段 75 定义）
-- **`bottomHopeless`**：保底/抠底希望渺茫（`keepBottomProb <= 0.22`）
+前一轮攉龙大王曾推导它「数学上几乎不可达、应按死代码删除」，**该推导有实质错误，已由技术经理逐行复核纠正、本人独立读码确认**。
 
-### 2. 四象限权衡（替代原情形 A/B/C）
+错误点：误以为 `seenIds` 排除了对家手牌。实际上 `buildPublicMemory`（`app/games/huolong/hint-ai.js:189-248`）只把以下四类写入 `seenIds`：
 
-| 象限 | 触发条件 | 战略决策 | `dynamicScoreStakes` | `bottomProtectWeight` |
-| --- | --- | --- | --- | --- |
-| **象限 1：双未定 · 焦灼局** | `!scoreLineDecided && !bottomHopeless` | 按期望收益动态平衡：边际分数价值 `scoreValue=28`，边际保底价值 `bottomValue=bottomDelta`，用概率加权比值连续平滑 | `clamp(0.65, 1.65, 0.70 + 0.90 * scoreTension * (28 / Math.max(20, bottomDelta * 0.45 + 18)))`，其中 `scoreTension = 4 * idleReach120Prob * (1 - idleReach120Prob)` | `clamp(0.35, 1.85, (0.55 + 0.75 * keepBottomProb + 0.35 * bottomTension) * bottomValueFactor)`，其中 `bottomTension = 4 * keepBottomProb * (1 - keepBottomProb)` |
-| **象限 2：120 分已定局 · 冲抠底/死守底** | `scoreLineDecided && !blowoutPossible` | 不再无意义贪分，全力冲抠底或死守底牌 | `clamp(0.40, 0.65, 0.45 + 0.20 * keepBottomProb)`（彻底修复原闲家已过 120 还给 `1.65` 贪分的 Bug） | `clamp(1.00, 2.00, (1.10 + 0.55 * keepBottomProb) * bottomValueFactor)` |
-| **象限 3：保底无望但 120 分未定 · 保交叉止损局** | `!scoreLineDecided && bottomHopeless` | 锁定用 120 分交叉局止损（`-14 / +14`） | `clamp(1.40, 1.70, 1.40 + 0.30 * (1 - Math.abs(idleReach120Prob - 0.5)))` | `0.35`（释放主牌保 120 分） |
-| **象限 4：零封/300 打通冲刺局** | `blowoutPossible` | 优先严防放分或全力抓分 | `1.55` | `clamp(1.35, 2.20, bottomValueFactor * (1 + keepBottomProb * 0.5))`（底牌大王数越多护主权重越高） |
+1. 自己手牌（第 194-197 行，同一 reduce 里累加 `myHandScore`）
+2. `playedHistory` 已出牌（第 201-208 行，累加 `playedScore`）
+3. 当前墩 `roundPlays`（第 211-217 行，累加 `tableScore`）
+4. 可见底牌 `visibleBottom`（第 222-229 行，累加 `visibleBottomScore`）
 
-### 3. 特殊例外（象限 2 内部）
-- 若 `amBankerTeam && idleScore >= 120 && bottomHopeless`（庄家 120 已失守、底牌也基本保不住），不再死护底牌，`bottomProtectWeight = 0.45`，允许及时垫小/抓边角分防被打通。
+**对家与两名对手的手牌没有被排除**，它们的分数仍然计入 `remainingOutsideScore`（第 235-248 行遍历 `createDeck()` 扣除 `seenIds`）。
 
-### 4. 修正 `keepBottomProb` 末期失真（约第 461 行）
-- 保留原绝顶主/王/对子/对手断主计算，但在 `unknownMainCount === 0`（场外已无主牌）且 `myMainCount >= 1` 时，直接把 `keepBottomProb` 设为至少 `0.90`。
+另经核实前提：`rules.js:97-108` 为**三副牌**，`getCardScore`（第 91-95 行）只认 `5`/`10`/`K`，每副每花色 `5+10+10=25`，`3 × 4 × 25 = 300`，故全场总分恰为 **300**——`hint-ai.js:504` 的 300 **不是写错的常数**。
 
----
+**恒等式推导**（已结算分全部来自 `playedHistory`，故 `playedScore = idleScore + bankerScore`）：
 
-## 三、PIMC 叶节点对齐（`v5-b3` / `v5-b`）
+```
+remainingOutsideScore ≡ 300 − 自己手分 − playedScore − tableScore − 可见底牌分
+                      ≡ 300 − 自己手分 − (idleScore + bankerScore) − tableScore − 可见底牌分
 
-在 `runPimcRollout` 的 `!finishedAll` 分支中，按与 `evaluateCandidateAnalytically` 相同的象限目标缩放 `myTeamScoreGain` 和 `remainMasterBonus`：
-
-```js
-if (flags.usePimcDynamic && dynamicTradeoff) {
-  const scoreCoeff = clamp(0.45, 1.60, dynamicTradeoff.dynamicScoreStakes);
-  const masterCoeff = clamp(0.45, 1.85, dynamicTradeoff.bottomProtectWeight);
-  heurVal = myTeamScoreGain * scoreCoeff + remainMasterBonus * masterCoeff + (firstTrickWon ? 4 : -2);
-  
-  // 中盘交叉局底牌激励项（闲家已过 120 分后，显式奖励手里还留着绝顶大主的模拟分支）
-  if (dynamicTradeoff.scoreLineDecided && !amBankerTeam) {
-    const myBossTrumps = simHands[player.position].filter(c => getCardPower(c, trumpSuit, currentLevel) >= 10000).length;
-    if (myBossTrumps > 0) heurVal += 6;
-  }
-}
+∴ idleScore + remainingOutsideScore + tableScore
+  ≡ 300 − 自己手分 − bankerScore − 可见底牌分        ← idleScore 完全抵消
 ```
 
-**关键修复**：
-- 第 2132 行：从 `options` 中解析 `weights`（默认 `DEFAULT_V5_WEIGHTS`），透传给 `computeBottomVsScoreTradeoff`。
-- 第 2261-2269 行：移除内层 `algoVersion` 遮蔽，将 `dynamicTradeoff` 计算外提至 `for (let w...)` 循环之外只算一次。
+**结论**：闲家侧条件 `>= 300` 真正等价于「**庄家队整局一分未得（`bankerScore === 0`），且己方手牌已无分牌**」。这是一个语义正确的**零封终局检测器**——**结构可达，只是实战极罕见**（受破 120 率约 82% 压制，且天然只在手牌耗尽的终局才可能成立）。
+
+由此三条修正认知：
+- **「加 `tricksLeft` 闸门」确实无必要**，但理由与之前所述不同：不是因为它永不触发，而是因为它本身只在终局手牌清空时才可能成立，墩数闸门是多余约束。
+- **不得删除该分支**：删掉会在真零封局面丢失第 521-525 行的设计语义（`dynamicScoreStakes = 1.55`、`bottomProtectWeight = clamp(1.35, 2.20, bottomValueFactor × (1 + keepBottomProb × 0.5))`）。庄家侧 `idleScore === 0 && tricksLeft <= 12`（第 504-505 行）同理，结构可达、实战罕见，**一并不删**。
+- 若要提高其**实战覆盖度**，那属于**改可达条件 = 改数值/设计**，须先由项目业务出数值案定版，**开发不得私改阈值**；定版后须同步本文件、`DEFAULT_V5_WEIGHTS` 权重表说明与 `CHANGELOG.md`，并附合成局断言证明新口径真能触发。
+
+### 定案 2：非互斥多标签归因已实证失效，必须改决策级「首个分歧点」归因
+
+频次表显示 `q1=3156` 决策、`q2=4874` 决策，**且两者各覆盖 128/128 副**。于是「含象限 X 的非平局副」对 q1 与 q2 是**同一个集合**，归因数字必然相同——实测两侧均为 `avgDiff=-4.93 / 56副 / SE=3.811 / t=-1.29 / 31-25`，完全一致，即为证据。
+
+**教训**：子人群归因若标签在几乎所有样本上都出现，等价于对全集求均值。上一轮「众数口径」吞掉罕见象限、这一轮「重叠口径」无法对比，**两条路都已实证走不通，只剩决策级归因**。
 
 ---
 
-## 四、跟牌压过分支护唯一绝顶保底主（`v5-b2` / `v5-b`）
+## 二、Task 1：决策级（首个分歧点）归因 —— 主任务
 
-在 `evaluateCandidateAnalytically` 的跟牌压过分支（`iBeat`）中，当 `useTrumpProtect && bottomProtectWeight >= 1.1 && hand.length <= 10` 时：
+实施口径**钉死如下**，避免再跑一轮无效数据：
 
-```js
-if (flags.useTrumpProtect && dynamicTradeoff && dynamicTradeoff.bottomProtectWeight >= 1.1 && hand.length <= 10) {
-  const isSoleBoss = isSoleBossTrumpPlay(cards, player.hand, memory, trumpSuit, currentLevel, 10);
-  if (isSoleBoss) {
-    const swingBase = getTeamScoreGain(cards, player, gs);
-    const bottomProtectValue = dynamicTradeoff.bottomProtectWeight * 18;
-    if (swingBase * dynamicTradeoff.dynamicScoreStakes < bottomProtectValue) {
-      utility -= bottomProtectValue - swingBase * dynamicTradeoff.dynamicScoreStakes;
-    }
-  }
-}
-```
-
-**关键修复**：
-- 第 1569 行：`isSoleBossTrumpPlay` 调用补齐 `memory` 参数（函数签名第 3 参）。
-- 第 1565 行：惩罚公式改为 `utility -= bottomProtectValue - swingBase * dynamicScoreStakes`，避免多乘 18 倍。
+1. 同一副牌用**同一 seed**，让 `v5-b` 与 `v5` **lockstep 并行推进**；仅当两者**出牌不同**的那一手记为「分歧点」，同谱决策记 **0 贡献**。
+2. **主口径 = 首个分歧点归因**：该副的 `diff` 归给**首个分歧点当时命中的象限**，每副只进一个桶 → 桶间**互斥**、样本含义明确。
+3. **副口径 = 分歧点计数分布**（各象限分歧次数 / 涉及副数），**只用于看暴露度，禁止用它计算效应**。
+4. **必须内置 assert 自检（不许只打印）**：**无分歧副的 `diff` 必须恒为 0**。若非 0，说明 harness 存在非确定性（seed / 浮点 / 遍历序），**当轮数据整批作废**。
+5. 每桶报告字段：`n` / 非平局副数 / 中位数 / **双侧截尾均值** / `SE` / `t` / `p` / 符号检验。
+6. **样本量下限（硬规定）**：任一桶非平局副数 `< 30`，一律标注**「样本不足，不可归因」**，此时**直接扩到 512 副（必要时 1024）**；**禁止拿 128 副的小桶下结论**。
+7. **`q3` 本轮禁止引用**：其非平局副仅 1 个（`avgDiff=+38.00 / SE=0.000`），属单局噪声。
 
 ---
 
-## 五、清理空 `if` 块与补实「交叉止损」逻辑
+## 三、Task 2：分支可达性回归（合成局，共用 forced-deal harness）
 
-将第 1579-1581 行的空 `if` 块补实为：
+`bigJoker` 与 `blowout` 两类验证**共用同一套 forced-deal harness**，一起做省一轮。
 
-```js
-// 交叉止损局（象限3）：保底无望但 120 分未定 + 残局，仅对出主牌候选激励释放主牌保 120 分
-if (flags.useBottomVsScore && dynamicTradeoff && dynamicTradeoff.bottomHopeless && !dynamicTradeoff.scoreLineDecided && isEndgame && effIsMain) {
-  utility += 6;
-}
-```
+### 3.1 象限 4 可达性断言
+- 构造 `bankerScore = 0` 且己方手牌无分的残局，断言 `quadrantLabel === 'blowout'` 且 `dynamicScoreStakes === 1.55` 真的执行。
+- 庄家侧 `idleScore === 0 && tricksLeft <= 12` 同样构造合成局验证。
+- 合成局**必须守零透视**，且**不得进入 `test:ai-bench` 既有断言链**、不得影响常规 dev/holdout 结果。
+
+### 3.2 底牌大王分支补覆盖（当前零覆盖，优先级高）
+现状根因（已核实，非发牌 bug）：`getAutoBuryCards` 排序把主牌（含大王）排到最后，智能扣底**永不埋大王**，故 `bottomBigJokers` 结构性恒 0。
+
+**后果**：四象限核心一环 `bottomValueFactor1/2/3`（1.65 / 2.20 / 2.60）与 `evaluateTerminalPayoff` 的大王抠底翻倍（×2 / ×3 / ×4）在 benchmark 里**从未被跑到**。
+
+要求：加一小批**合成强制大王底牌局**（庄家埋入 1 / 2 / 3 张大王），专门测这些分支下 `v5-b` vs `v5` 的表现，输出该子集 `avgDiff` / 副数 / 中位数 / 胜率。
+
+### 3.3 诊断语义拆分
+benchmark 输出须把「某桶 0 次触发」拆成两种语义分别标注：**结构不可达** vs **实战零覆盖**，并打印判定依据（例如 blowout 需输出：全场出现 `bankerScore === 0` 的副数、这些副里手分归零的决策数）。**避免下一轮再把「零覆盖」误读成「死代码」。**
 
 ---
 
-## 六、可执行任务拆解（供「项目开发」直接落地）
+## 四、Task 3：四重门禁统计口径升级
 
-| 任务 | 涉及文件 | 核心改动 |
+### 4.1 定性依据（已复跑核验，勿再推翻）
+| 变体 | Dev 128 avgDiff | Holdout 128 avgDiff |
 | --- | --- | --- |
-| **Task 1：修复 4 处确定性缺陷** | `app/games/huolong/hint-ai.js` | 1. 第 1392 行插值参数 `t` 强制 `clamp(0, 1, ...)`；2. 第 2132 行透传 `options.weights`；3. 第 1579-1581 行补实交叉止损逻辑；4. 第 519-522 行情形 B 触发条件排除「已定局 + 保底无望」。 |
-| **Task 2：升级 `computeBottomVsScoreTradeoff` 为四象限模型** | `app/games/huolong/hint-ai.js`（约第 401-548 行） | 新增 `blowoutPossible` 判别；替换原情形 A/B/C 为四象限权衡表；修正 `keepBottomProb` 末期失真（`unknownMainCount === 0` 时至少 `0.90`）。 |
-| **Task 3：PIMC 叶节点对齐（`v5-b3` / `v5-b`）** | `app/games/huolong/hint-ai.js`（约第 2268-2276 行） | 按象限目标缩放 `scoreCoeff` / `masterCoeff`；新增中盘交叉局底牌激励项（`+6`）；透传 `options.weights`。 |
-| **Task 4：跟牌压过分支护唯一绝顶保底主（`v5-b2` / `v5-b`）** | `app/games/huolong/hint-ai.js`（约第 1569 行） | 补齐 `isSoleBossTrumpPlay` 的 `memory` 参数；修正惩罚公式避免多乘 18 倍。 |
-| **Task 5：跑通 V5-B 消融与四重门禁** | 命令行实测 | 按第七节命令依次跑完 Dev 128 / Holdout 128 / 机器人 `8ms/10`（64+64）/ VIP `18ms/18`（64+64），根据真实数据剪枝无效因子并形成 `v5-b` 最终结论（达标才切默认，否则保持 `v5`）。 |
-| **Task 6：补充最小必要单测与文档同步** | `app/scripts/test-huolong-rules.js`、`CHANGELOG.md` | 针对本次修复的 4 处缺陷补 4 条轻量单测（断言插值不溢出、情形 B 排除已定局、PIMC 透传权重、交叉止损逻辑生效）；`CHANGELOG.md` 追加阶段 76 实测数据与结论。 |
+| v5-b1 | -1.56 | +1.00 |
+| v5-b2 | -1.84 | +1.77 |
+| v5-b3 | -2.16 | +2.39 |
+| v5-b | -2.16 | +2.39 |
+
+- v5-b 总体：Dev `SE=1.673 t=-1.29 p=0.423 胜率55.4% 中位数0.00 截尾-2.23 单副最大贡献48.00`；Holdout `SE=1.662 t=1.44 p=0.001 胜率70.5% 中位数0.00 截尾2.47`。
+- 合并两集效应均 ≈ 0（b1≈-0.28 / b2≈-0.04 / b3与b≈+0.10），`|t|` 全 < 2 → **真实效应≈0 的随机噪声，非过拟合**。
+- **关键反向信号**：Dev 非平局 q1 **中位数 `+10.00` 而 avgDiff `−4.93`**，两集胜率同向偏正（55.4% / 70.5%，Holdout 符号检验 `p=0.001` 显著）→ 现象是「**赢的次数多且普遍小赢，但偶发大输**」，而非四象限整体有害。平局占比极高（72/128、67/128），说明四象限只在约四成副里真正改变结果。
+- 定性：**整体效应「接近零到小幅正」，风险集中在尾部大输局**。既不足以判死整个权衡逻辑，也**不足以晋级**。
+
+### 4.2 定稿判据（四重门禁的统计口径）
+
+> **2026-12-20 唯一终裁更正**：本节原写「主指标 = 中位数 diff + 胜率，`avgDiff` 降为参考量」，该版本已随 `8e3e8e3` 进 `main`，**技术经理第三次终审认定该表述错误并主动撤回**——AI 强弱由期望分决定，正的中位数与胜率不能让负期望变好，按原版本会放行「多数小赢 + 偶发灾难大输」的负期望策略。攉龙大王独立判断同见。现按终裁更正如下，与既有规范源（`docs/team-skills/huolong-tech-review/SKILL.md`、`docs/team-skills/huolong-dev-ai/SKILL.md`、`docs/skills/poker-ai.md`、`README.md`）的 `avgDiff > 0` 红线重新一致。
+
+- **唯一晋级判据 = 期望分均值 `avgDiff`**：`avgDiff > 0` 且 **Dev 与 Holdout 两集同号重现**；任一集为负即不得切换默认版本。
+- **中位数 diff、胜率与符号检验、尾部三件套（双侧 5% 截尾均值、`P5`/`P95`、单副最大正/负贡献、大输局率 `diff ≤ −40` 的副数占比）定位为「诊断 + 否决项」**：用于定位问题象限，以及否决「均值勉强为正但尾部灾难」的候选；**不得替代均值充当晋级主判据**。
+- 本轮实测结论不变：Dev 四变体全负（b1 `-1.56` / b2 `-1.84` / b3 与 b `-2.16`）→ **按均值判据判负，维持 `v5` 默认、不晋级**；Holdout 全正与两集胜率偏正（55.4% / 70.5%）只作为「尾部大输局主导均值」的诊断线索，不构成晋级依据。
+- **小样本熔断线待外部定**：终裁写每桶 `n < 8` 标不可定论，而本文 §2 与此前定稿写「非平局副 `< 30` 一律样本不足并强制扩到 512（必要时 1024）」，相差近 4 倍，`n = 8` 时 SE/t 基本无解释力。**我方倾向 30，但未自行拍定**，登记于 `docs/questions.md` §8.3。
+- **调参仍受 §4.3 前置条件约束**：未拿到决策级归因证据前，不动任何象限阈值与权重。
+
+### 4.3 调参前置条件
+「保留权衡逻辑 + 专门抑制尾部大输局」方向已认可，但**必须先拿到决策级归因证据**——大输局的**首个分歧点**落在哪个象限、当时的 `idleReach120Prob` / `keepBottomProb` / `bottomValueFactor` 取值是什么——**才允许动权重，否则就是照噪声调参**。
+
+其他可疑阈值（留待归因证据到手后评估）：`idleReach120ProbDoomed=0.84`、`bottomHopelessThreshold=0.22`、`bottomValueFactor` 斜率；各象限权重区间可整体向 1.0 收窄（**只降方差、不造收益**）。
 
 ---
 
-## 七、大规模测试与统计显著性验证方案
+## 五、执行顺序（不要跳步）
 
-### 1. 扩展 `app/scripts/benchmark-huolong-ai.js` 专项指标
-在不破坏原有 `npm run test:ai-bench` 断言与输出格式的前提下，增强 `playSingleDeal` 与 `runDuplicateMatchup` 的统计输出（在 `BENCH_PAIRS` 自定义消融模式或 `BENCH_STATS=1` 时打印）：
-- `avgDiff`（场均净胜分差）与 `winDeals / tieDeals / lossDeals`
-- **统计显著性**：计算每副牌差值 `diff_i` 的标准差与标准误 `SE = std / sqrt(N)`、`t = avgDiff / SE`
-- **保底与保分专项诊断指标**：
-  - `bankerKeepBottomRate`（庄家保底率 %）
-  - `idleKouDiRate`（闲家抠底率 %）
-  - `idleReach120Rate`（闲家破 120 率 %）
-  - `bigJokerAvgDiff`（含大王底牌局 `bottomBigJokers > 0` 的子集净胜分差与副数）
-
-### 2. 大规模四重门禁执行命令（Windows PowerShell 5.1 语法）
-
-1. **门禁 1 — Dev 128 副确定性消融**：
-   ```powershell
-   $env:BENCH_SET='dev'; $env:BENCH_DEALS='128'; $env:BENCH_PAIRS='v5-b1:v5,v5-b2:v5,v5-b3:v5,v5-b:v5'; node app/scripts/benchmark-huolong-ai.js
-   ```
-2. **门禁 2 — Holdout 128 副确定性消融（`seedOffset=10000`，彻底防过拟合）**：
-   ```powershell
-   $env:BENCH_SET='holdout'; $env:BENCH_DEALS='128'; $env:BENCH_PAIRS='v5-b1:v5,v5-b2:v5,v5-b3:v5,v5-b:v5'; node app/scripts/benchmark-huolong-ai.js
-   ```
-3. **门禁 3 — 线上机器人档 `8ms / 10世界`（Dev 64 副 + Holdout 64 副）**：
-   ```powershell
-   $env:BENCH_SET='dev'; $env:BENCH_DEALS='64'; $env:BENCH_WORLDS='10'; $env:BENCH_MAX_MS='8'; $env:BENCH_PAIRS='v5-b:v5'; node app/scripts/benchmark-huolong-ai.js; $env:BENCH_SET='holdout'; node app/scripts/benchmark-huolong-ai.js
-   ```
-4. **门禁 4 — 线上 VIP 档 `18ms / 18世界`（Dev 64 副 + Holdout 64 副）**：
-   ```powershell
-   $env:BENCH_SET='dev'; $env:BENCH_DEALS='64'; $env:BENCH_WORLDS='18'; $env:BENCH_MAX_MS='18'; $env:BENCH_PAIRS='v5-b:v5'; node app/scripts/benchmark-huolong-ai.js; $env:BENCH_SET='holdout'; node app/scripts/benchmark-huolong-ai.js
-   ```
-
-### 3. 严苛晋级红线
-- **晋级条件（全部同时满足才可将默认版本由 `v5` 切为 `v5-b` / `v6`）**：
-  1. Dev 128 副 `avgDiff > 0`；
-  2. Holdout 128 副 `avgDiff > 0`（且 `t >= 1.0` 或胜副数显著大于负副数，排除纯噪声）；
-  3. 机器人 `8ms/10` Dev 64 与 Holdout 64 均 `avgDiff > 0`；
-  4. VIP `18ms/18` Dev 64 与 Holdout 64 均 `avgDiff > 0`；
-  5. 若大王底牌子集 `bigJokerAvgDiff` 显著恶化，严禁晋级。
-- **不达标处理**：如任一门禁 `avgDiff <= 0`，**严禁覆盖 `v5` 默认值**，保留最佳消融开关与增强后的基准脚本统计能力，将完整实验表与根因分析写入 `CHANGELOG.md` 并升级技术经理评估下一轮调优方向。
+1. 先完成 Task 1 归因重构 + Task 2 合成局与语义拆分；
+2. 用 **128 副 Dev + Holdout** 验证新口径能产出**非空**的 blowout / q3 / specialGiveUp 桶、且无分歧副 `diff === 0` 断言通过；
+3. 验证通过后**扩到 512 副**看稳定性（小桶 `< 30` 非平局副必须扩样）；
+4. 判某象限「致命」的硬条件：**Dev 与 Holdout 同号重现**，否则一律按噪声处理；
+5. 全部结果交技术经理终审统计口径（重点复核：可达性表是否真覆盖 blowout、分桶是否泄漏零透视、稳健统计与 assert 是否正确），通过后由攉龙大王统一提交。
 
 ---
 
-## 八、交付与验收红线
+## 六、验收清单
 
-1. 全部校验 100% 通过（0 报错、0 失败、0 跳过、0 漏洞）：
-   - `node --check app/games/huolong/hint-ai.js`
-   - `npm run lint`（0 报错）
-   - `npm run test:rules`（含新增 4 条保底/保分动态权衡专项单测）
-   - `npm run test:ai-bench`
-   - `npm run verify`（233/233 通过）
-   - `npm audit --omit=dev`（0 漏洞）
-2. **严禁非攉龙大王执行任何 Git 写操作**；完成后交「项目测试」与「技术经理」全量文件验收，通过后由攉龙大王统一提交并同步 `anti` / `main`。
+- `node --check app/games/huolong/hint-ai.js`、`node --check app/scripts/benchmark-huolong-ai.js`、新增测试文件 `node --check`
+- `npm run lint`（0 报错）
+- `npm run test:rules`（当前基线 **103/103**，含 V5-B 交叉止损回归与向后兼容）
+- `npm run test:mobile`（**72/72**）、`npm run verify`（**233/233**）
+- `npm run test:ai-bench`（退出码 0，向后兼容）
+- **必须实跑 `BENCH_STATS=1` 检查分桶数字**——`test:ai-bench` 不打印分桶，抓不到残留引用与 `|| 'q1'` 兜底那类静默 bug（阶段 76.1 就漏过一次）。
 
 ---
 
-## 九、涉及文件清单
+## 七、涉及文件
 
-| 文件路径 | 操作 | 说明 |
+| 文件 | 操作 | 说明 |
 | --- | --- | --- |
-| `app/games/huolong/hint-ai.js` | 修改 | 修复 4 处缺陷；升级 `computeBottomVsScoreTradeoff` 四象限逻辑；PIMC 叶节点对齐；跟牌压过分支护绝顶保底主；清理空 `if` 块。 |
-| `app/scripts/test-huolong-rules.js` | 修改 | 新增 4 条针对本次 Bug 修复的回归断言（若晋级则同步更新默认版本断言）。 |
-| `app/scripts/benchmark-huolong-ai.js` | 按需修改 | 仅在情况 A 晋级默认版本时更新默认对比链；扩展专项指标输出。 |
-| `CHANGELOG.md` | 修改 | 记录阶段 76 改动、消融四重门禁数据与结论。 |
-
----
-
-## 十、验收标准（精简聚焦，避免过度校验）
-
-1. **红线**：`computeBottomVsScoreTradeoff` 与 PIMC 叶节点零透视，不引入任何新依赖。
-2. **核心门禁**：完整贴出 `v5-b1/b2/b3/b vs v5` 在 Dev 128 副、Holdout 128 副，以及最优变体在线上 `8ms/10世界`、`18ms/18世界` 的 `avgDiff` 与胜/平/负副数；严格按 `avgDiff > 0` 决策是否切换默认版本。
-3. **必要校验**（不重复堆砌无相关测试）：
-   - `node --check app/games/huolong/hint-ai.js`
-   - `npm run lint`（0 报错）
-   - `npm run test:rules`（全部通过，含新增 4 条断言）
+| `app/scripts/benchmark-huolong-ai.js` | 修改 | 决策级首分歧点归因、无分歧副 `diff===0` assert、桶样本量下限判定、中位数/双侧截尾均值/P5-P95/大输局率、恒0 语义拆分 |
+| 新增测试文件（如 `app/scripts/test-huolong-quadrant-reachability.js`） | 新增 | 象限 4 与大王底牌分支的合成局可达性回归断言 |
+| `app/games/huolong/hint-ai.js` | **本轮不改** | 决策逻辑、象限阈值、`DEFAULT_V5_WEIGHTS` 全部冻结 |
+| `docs/plan.md` | 本文件 | 接力棒，含代数推导与四项定稿 |
+| `CHANGELOG.md` | 阶段 77 条目 | 实测数据与晋级结论（由攉龙大王统一提交） |
