@@ -40,20 +40,26 @@
 </head>
 <body class="xiangqi-scroll-page">
   <script>document.documentElement.classList.add('xiangqi-scroll-page');</script>
-  <header class="home-header">
+  <header class="home-header lobby-header">
     <h1>中国象棋</h1>
     <p style="color:var(--board-muted);font-size:13px;">双人对弈 · 10 个房间</p>
-    <div style="margin-top:12px;">
-      <span id="currentName"></span>
-      <span id="currentScore" style="margin-left:12px;color:var(--board-accent);"></span>
-      <button type="button" id="dailyCheckinBtn" class="btn-link checkin-entry-btn" onclick="openCheckinModal()">📅 每日签到</button>
-      <button class="btn-link" onclick="openRecordsModal()">我的战绩</button>
-      <button class="btn-link" onclick="openLeaderboardModal()">积分榜</button>
-      <button type="button" class="btn-link" onclick="openThemeModal()">🎨 背景设置</button>
-      <button type="button" class="btn-link" onclick="openBoardRulesModal('xiangqi')">📜 游戏规则</button>
-      <button class="btn-link admin-only-btn" style="display:none;" onclick="openAdminModal()">管理后台</button>
-      <button class="btn-link" onclick="logout()">退出</button>
-      <a class="btn-link" href="/login.html">切换游戏</a>
+    <div class="lobby-header-row">
+      <!-- 左侧：个人信息区 -->
+      <div class="lobby-personal">
+        <span id="currentName" class="current-name"></span>
+        <span id="currentScore" class="current-score"></span>
+        <span id="currentRankBadge" class="rank-badge-placeholder"></span>
+      </div>
+      <!-- 中部：核心操作区 -->
+      <div class="lobby-actions">
+        <button type="button" class="board-quick-btn" onclick="quickMatchBoardRoom()">⚡ 快速开始</button>
+        <div class="board-filter-group" role="group" aria-label="房间筛选">
+          <button type="button" class="board-filter-btn active" data-room-filter="all" onclick="setBoardRoomFilter('all')">全部房间</button>
+          <button type="button" class="board-filter-btn" data-room-filter="joinable" onclick="setBoardRoomFilter('joinable')">仅看可加入</button>
+        </div>
+      </div>
+      <!-- 右侧：⋯ 更多触发按钮 -->
+      <button type="button" class="btn-link lobby-more-trigger" id="lobbyMoreTrigger" onclick="toggleLobbyMorePanel()" aria-label="更多选项">⋯ 更多</button>
     </div>
     <div id="adminEnginePanel" style="display:none;">
       <div class="engine-config">
@@ -84,22 +90,174 @@
       </div>
     </div>
   </header>
-  <main>
-    <div class="board-lobby-toolbar">
-      <button type="button" class="board-quick-btn" onclick="quickMatchBoardRoom()">⚡ 快速开始</button>
-      <div class="board-filter-group" role="group" aria-label="房间筛选">
-        <button type="button" class="board-filter-btn active" data-room-filter="all" onclick="setBoardRoomFilter('all')">全部房间</button>
-        <button type="button" class="board-filter-btn" data-room-filter="joinable" onclick="setBoardRoomFilter('joinable')">仅看可加入</button>
+
+  <!-- ⋯ 更多面板 -->
+  <div class="lobby-more-overlay" id="lobbyMoreOverlay" onclick="if(event.target===this) closeLobbyMorePanel()">
+    <div class="lobby-more-panel">
+      <div class="lobby-more-header">
+        <span class="lobby-more-title">更多选项</span>
+        <button type="button" class="lobby-more-close" onclick="closeLobbyMorePanel()" aria-label="关闭">×</button>
+      </div>
+      <div class="lobby-more-body">
+        <!-- 数据组 -->
+        <div class="lobby-group">
+          <div class="lobby-group-title">数据</div>
+          <div class="lobby-group-items" id="lobbySlotData">
+            <button type="button" id="dailyCheckinBtn" class="btn-link checkin-entry-btn lobby-item-btn" onclick="openCheckinModal(); closeLobbyMorePanel();">📅 每日签到</button>
+            <button class="btn-link lobby-item-btn" onclick="openRecordsModal(); closeLobbyMorePanel();">我的战绩</button>
+            <button class="btn-link lobby-item-btn" onclick="openLeaderboardModal(); closeLobbyMorePanel();">积分榜</button>
+          </div>
+        </div>
+        <!-- 社交组 -->
+        <div class="lobby-group">
+          <div class="lobby-group-title">社交</div>
+          <div class="lobby-group-items" id="lobbySlotSocial"></div>
+        </div>
+        <!-- 个人组 -->
+        <div class="lobby-group">
+          <div class="lobby-group-title">个人</div>
+          <div class="lobby-group-items" id="lobbySlotPersonal"></div>
+        </div>
+        <!-- 设置组 -->
+        <div class="lobby-group">
+          <div class="lobby-group-title">设置</div>
+          <div class="lobby-group-items">
+            <button type="button" class="btn-link lobby-item-btn" onclick="openThemeModal(); closeLobbyMorePanel();">🎨 背景设置</button>
+          </div>
+        </div>
+        <!-- 帮助组 -->
+        <div class="lobby-group">
+          <div class="lobby-group-title">帮助</div>
+          <div class="lobby-group-items">
+            <button type="button" class="btn-link lobby-item-btn" onclick="openBoardRulesModal('xiangqi'); closeLobbyMorePanel();">📜 游戏规则</button>
+          </div>
+        </div>
+        <!-- 管理组 -->
+        <div class="lobby-group" id="lobbyGroupAdmin" style="display:none;">
+          <div class="lobby-group-title">管理</div>
+          <div class="lobby-group-items">
+            <button class="btn-link admin-only-btn lobby-item-btn" style="display:none;" onclick="openAdminModal(); closeLobbyMorePanel();">⚙️ 管理后台</button>
+          </div>
+        </div>
+        <!-- 退出组 -->
+        <div class="lobby-group">
+          <div class="lobby-group-title">退出</div>
+          <div class="lobby-group-items">
+            <a class="btn-link lobby-item-btn" href="/login.html">🔄 切换游戏</a>
+            <button class="btn-link lobby-item-btn" onclick="logout()">🚪 退出</button>
+          </div>
+        </div>
       </div>
     </div>
+  </div>
+
+  <main>
     <h2 style="text-align:center;color:var(--board-muted);font-size:14px;margin-bottom:8px;">— 选择房间与执子 —</h2>
     <div class="rooms-grid" id="roomsGrid"></div>
   </main>
+
   <div id="notification" class="notification hidden"></div>
   <script src="/js/site-utils.js"></script>
   <script src="/js/sound-fx.js"></script>
   <script src="js/config.js"></script>
   <script src="js/utils.js"></script>
   <script src="js/home.js"></script>
+  <script>
+    // ===================== ⋯ 更多面板开合 =====================
+    var _lobbyMorePanelOpen = false;
+
+    function toggleLobbyMorePanel() {
+      if (_lobbyMorePanelOpen) {
+        closeLobbyMorePanel();
+      } else {
+        openLobbyMorePanel();
+      }
+    }
+
+    function openLobbyMorePanel() {
+      var overlay = document.getElementById('lobbyMoreOverlay');
+      if (!overlay) return;
+      overlay.classList.add('show');
+      _lobbyMorePanelOpen = true;
+      syncLobbyAdminVisibility();
+    }
+
+    function closeLobbyMorePanel() {
+      var overlay = document.getElementById('lobbyMoreOverlay');
+      if (!overlay) return;
+      overlay.classList.remove('show');
+      _lobbyMorePanelOpen = false;
+    }
+
+    function syncLobbyAdminVisibility() {
+      try {
+        var u = typeof getSiteUser === 'function' ? getSiteUser() : null;
+        var isAdmin = u && (u.role === 'superadmin' || u.role === 'admin' || u.isAdmin === true);
+        var adminGroup = document.getElementById('lobbyGroupAdmin');
+        var adminBtn = adminGroup ? adminGroup.querySelector('.admin-only-btn') : null;
+        if (adminGroup) adminGroup.style.display = isAdmin ? '' : 'none';
+        if (adminBtn) adminBtn.style.display = isAdmin ? '' : 'none';
+      } catch (_) {}
+    }
+
+    document.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape' && _lobbyMorePanelOpen) {
+        closeLobbyMorePanel();
+      }
+    });
+
+    // ===================== 红点聚合监听 =====================
+    (function initLobbyRedDotAggregation() {
+      var moreTrigger = document.getElementById('lobbyMoreTrigger');
+      if (!moreTrigger) return;
+
+      function updateAggregatedDot() {
+        var checkinBtn = document.getElementById('dailyCheckinBtn');
+        var friendsBtn = document.getElementById('siteFriendsBtn');
+        var hasCheckinDot = checkinBtn && checkinBtn.classList.contains('has-red-dot');
+        var hasFriendsDot = friendsBtn && friendsBtn.classList.contains('has-red-dot');
+        if (hasCheckinDot || hasFriendsDot) {
+          moreTrigger.classList.add('has-aggregated-dot');
+        } else {
+          moreTrigger.classList.remove('has-aggregated-dot');
+        }
+      }
+
+      updateAggregatedDot();
+
+      var observer = new MutationObserver(function(mutations) {
+        for (var i = 0; i < mutations.length; i++) {
+          var m = mutations[i];
+          if (m.type === 'attributes' && m.attributeName === 'class') {
+            var target = m.target;
+            if (target.id === 'dailyCheckinBtn' || target.id === 'siteFriendsBtn') {
+              updateAggregatedDot();
+              break;
+            }
+          }
+        }
+      });
+
+      var checkinBtn = document.getElementById('dailyCheckinBtn');
+      if (checkinBtn) {
+        observer.observe(checkinBtn, { attributes: true, attributeFilter: ['class'] });
+      }
+
+      function bindFriendsBtn() {
+        var friendsBtn = document.getElementById('siteFriendsBtn');
+        if (friendsBtn && !friendsBtn._lobbyDotObserved) {
+          observer.observe(friendsBtn, { attributes: true, attributeFilter: ['class'] });
+          friendsBtn._lobbyDotObserved = true;
+          updateAggregatedDot();
+        }
+      }
+      bindFriendsBtn();
+      var friendsObserver = new MutationObserver(bindFriendsBtn);
+      var socialSlot = document.getElementById('lobbySlotSocial');
+      if (socialSlot) {
+        friendsObserver.observe(socialSlot, { childList: true });
+      }
+    })();
+  </script>
 </body>
 </html>
