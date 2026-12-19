@@ -41,11 +41,6 @@ function safeNum(v) {
 
 /**
  * 提取 16 维零透视状态特征
- * @param {object} ctx
- *   hand, trumpSuit, currentLevel, isBankerTeam,
- *   idleScore, remainingOutsideScore, bottomBigJokers,
- *   knownVoidOppCount, isNextLeaderMyTeam
- * @returns {Float64Array} 长度 16
  */
 function extractStateFeatures(ctx) {
   const hand = Array.isArray(ctx.hand) ? ctx.hand : [];
@@ -74,7 +69,6 @@ function extractStateFeatures(ctx) {
   }
 
   const pairCount = countGroupCombos(hand);
-
   const voidSuits = countVoidSuits(hand, trumpSuit, currentLevel);
 
   const idleScore = safeNum(ctx.idleScore);
@@ -151,16 +145,25 @@ function countVoidSuits(hand, trumpSuit, currentLevel) {
   return voids;
 }
 
+function normalizeFeatures(features, model) {
+  if (!model.featMeans || !model.featStds) return features;
+  const means = model.featMeans;
+  const stds = model.featStds;
+  const out = new Float64Array(FEATURE_COUNT);
+  for (let i = 0; i < FEATURE_COUNT; i++) {
+    const s = stds[i] >= 1e-6 ? stds[i] : 1;
+    out[i] = (features[i] - means[i]) / s;
+  }
+  return out;
+}
+
 /**
- * 纯 JS MLP 前向推理
- * 支持结构：{ layers: [{rows, cols, w: number[], b: number[]}], reluAfter: boolean[] }
- * @param {Float64Array|number[]} features 长度 16
- * @param {object} model 由 loadValueModel 加载的模型
- * @returns {number} 缩放至 [-110, 110] 的估值
+ * 纯 JS MLP 前向推理（支持特征标准化 + NaN 兜底）
  */
 function predictValue(features, model) {
   if (!model || !model.layers || model.layers.length === 0) return 0;
-  let input = features;
+  const input = normalizeFeatures(features, model);
+  let act = input;
   for (let l = 0; l < model.layers.length; l++) {
     const layer = model.layers[l];
     const rows = layer.rows;
@@ -173,51 +176,117 @@ function predictValue(features, model) {
       let sum = b[r];
       const offset = r * cols;
       for (let c = 0; c < cols; c++) {
-        sum += w[offset + c] * input[c];
+        sum += w[offset + c] * act[c];
       }
       output[r] = isRelu ? (sum > 0 ? sum : 0) : sum;
     }
-    input = output;
+    act = output;
   }
-  const raw = input.length > 0 ? input[0] : 0;
+  const raw = act.length > 0 ? act[0] : 0;
+  if (!Number.isFinite(raw)) return 0;
   return clampRange(raw * 110, -110, 110);
 }
 
-let _cachedModel = null;
-let _modelLoadAttempted = false;
+const _MODEL_CACHE_MAX = 8;
+let _modelCache = new Map();
+let _loadFailedPaths = new Set();
 
 function loadValueModel(modelPath) {
-  if (_cachedModel) return _cachedModel;
-  if (_modelLoadAttempted) return null;
-  _modelLoadAttempted = true;
-  const filePath = modelPath || path.join(__dirname, 'value-model.json');
+  const filePath = path.resolve(modelPath || path.join(__dirname, 'value-model.json'));
+  if (_modelCache.has(filePath)) return _modelCache.get(filePath);
+  if (_loadFailedPaths.has(filePath)) return null;
   try {
-    if (!fs.existsSync(filePath)) return null;
+    if (!fs.existsSync(filePath)) {
+      _loadFailedPaths.add(filePath);
+      return null;
+    }
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size > 1024 * 1024) {
+      _loadFailedPaths.add(filePath);
+      return null;
+    }
     const raw = fs.readFileSync(filePath, 'utf8');
     const data = JSON.parse(raw);
-    if (!data || !Array.isArray(data.layers) || data.layers.length === 0) return null;
-    if (data.inputDim !== FEATURE_COUNT) return null;
-    for (const layer of data.layers) {
-      if (!layer || !Number.isFinite(layer.rows) || !Number.isFinite(layer.cols)) return null;
-      if (!Array.isArray(layer.w) || layer.w.length !== layer.rows * layer.cols) return null;
-      if (!Array.isArray(layer.b) || layer.b.length !== layer.rows) return null;
+    if (!data || !Array.isArray(data.layers) || data.layers.length === 0) {
+      _loadFailedPaths.add(filePath);
+      return null;
+    }
+    if (data.inputDim !== FEATURE_COUNT) {
+      _loadFailedPaths.add(filePath);
+      return null;
+    }
+    for (let l = 0; l < data.layers.length; l++) {
+      const layer = data.layers[l];
+      if (!layer || !Number.isInteger(layer.rows) || !Number.isInteger(layer.cols) || layer.rows <= 0 || layer.cols <= 0) {
+        _loadFailedPaths.add(filePath);
+        return null;
+      }
+      if (l === 0 && layer.cols !== FEATURE_COUNT) {
+        _loadFailedPaths.add(filePath);
+        return null;
+      }
+      if (l > 0 && layer.cols !== data.layers[l - 1].rows) {
+        _loadFailedPaths.add(filePath);
+        return null;
+      }
+      if (l === data.layers.length - 1 && layer.rows !== 1) {
+        _loadFailedPaths.add(filePath);
+        return null;
+      }
+      if (!Array.isArray(layer.w) || layer.w.length !== layer.rows * layer.cols) {
+        _loadFailedPaths.add(filePath);
+        return null;
+      }
+      if (!Array.isArray(layer.b) || layer.b.length !== layer.rows) {
+        _loadFailedPaths.add(filePath);
+        return null;
+      }
       for (let i = 0; i < layer.w.length; i++) {
-        if (!Number.isFinite(layer.w[i])) return null;
+        if (!Number.isFinite(layer.w[i])) {
+          _loadFailedPaths.add(filePath);
+          return null;
+        }
       }
       for (let i = 0; i < layer.b.length; i++) {
-        if (!Number.isFinite(layer.b[i])) return null;
+        if (!Number.isFinite(layer.b[i])) {
+          _loadFailedPaths.add(filePath);
+          return null;
+        }
       }
     }
-    _cachedModel = data;
-    return _cachedModel;
+    const hasMeans = data.featMeans !== undefined;
+    const hasStds = data.featStds !== undefined;
+    if (hasMeans !== hasStds) {
+      _loadFailedPaths.add(filePath);
+      return null;
+    }
+    if (hasMeans) {
+      if (!Array.isArray(data.featMeans) || data.featMeans.length !== FEATURE_COUNT || !Array.isArray(data.featStds) || data.featStds.length !== FEATURE_COUNT) {
+        _loadFailedPaths.add(filePath);
+        return null;
+      }
+      for (let i = 0; i < FEATURE_COUNT; i++) {
+        if (!Number.isFinite(data.featMeans[i]) || !Number.isFinite(data.featStds[i])) {
+          _loadFailedPaths.add(filePath);
+          return null;
+        }
+      }
+    }
+    if (_modelCache.size >= _MODEL_CACHE_MAX) {
+      const oldestKey = _modelCache.keys().next().value;
+      _modelCache.delete(oldestKey);
+    }
+    _modelCache.set(filePath, data);
+    return data;
   } catch (_) {
+    _loadFailedPaths.add(filePath);
     return null;
   }
 }
 
 function clearValueModelCache() {
-  _cachedModel = null;
-  _modelLoadAttempted = false;
+  _modelCache = new Map();
+  _loadFailedPaths = new Set();
 }
 
 module.exports = {
@@ -226,5 +295,6 @@ module.exports = {
   extractStateFeatures,
   predictValue,
   loadValueModel,
-  clearValueModelCache
+  clearValueModelCache,
+  normalizeFeatures
 };

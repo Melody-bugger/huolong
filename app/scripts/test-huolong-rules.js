@@ -3,6 +3,8 @@
  * 用法：node app/scripts/test-huolong-rules.js
  */
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const rules = require('../games/huolong/rules');
 const bot = require('../games/huolong/bot');
 const env = require('../games/huolong/env');
@@ -1706,12 +1708,131 @@ test('R3 value-net 16 维特征提取：长度 16、全部有限且在合理范�
   assert.strictEqual(feats[15], 1, 'isNextLeaderMyTeam 应为 1');
 });
 
-test('R3 value-net 前向推理：输出有限且在 [-110, 110]，1000 次推理性能 < 0.05ms/次', () => {
-  const model = valueNet.loadValueModel();
-  if (!model) {
-    console.log('    [SKIP] value-model.json 不存在，跳过推理测试');
-    return;
+test('R3 v5-custom useC 回归：v5-custom 与 v5 在 hand=4 残局输出一致', () => {
+  const hand = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0spadeA', suit: 'spade', value: 'A', isJoker: false },
+    { id: '0heartK', suit: 'heart', value: 'K', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade', currentLevel: '3', idleScore: 60,
+    bankerPosition: 'right',
+    handCounts: { top: 4, left: 4, bottom: 4, right: 4 },
+    roundPlays: [], playedHistory: [],
+    visibleBottomCards: [
+      { id: 'b1', suit: 'club', value: '5', isJoker: false },
+      { id: 'b2', suit: 'club', value: '6', isJoker: false }
+    ],
+    bottomBigJokers: 0
+  };
+  const resV5 = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true, algoVersion: 'v5' });
+  const resCustom = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true, algoVersion: 'v5-custom' });
+  assert.deepStrictEqual(resCustom.cardIds, resV5.cardIds, 'v5-custom 与 v5 在 hand=4 残局应输出完全一致');
+});
+
+// ===================== R3 收尾：MLP 结构、backward 数值梯度、训练/推理对齐测试 =====================
+
+const trainModule = require('../scripts/train-huolong-value');
+
+test('R3 收尾 createModel 3 层结构：rows [32, 16, 1]，He(ReLU)/Xavier(Linear) 初始化', () => {
+  const rng = (() => { let a = 99 | 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
+  const model = trainModule.createModel(16, rng);
+  assert.strictEqual(model.layers.length, 3, '应有 3 层');
+  assert.strictEqual(model.layers[0].rows, 32);
+  assert.strictEqual(model.layers[1].rows, 16);
+  assert.strictEqual(model.layers[2].rows, 1);
+  assert.strictEqual(model.layers[0].cols, 16);
+  assert.strictEqual(model.layers[1].cols, 32);
+  assert.strictEqual(model.layers[2].cols, 16);
+  for (const layer of model.layers) {
+    for (let i = 0; i < layer.w.length; i++) assert.ok(Number.isFinite(layer.w[i]), `w[${i}] 必须有限`);
+    for (let i = 0; i < layer.b.length; i++) assert.ok(Number.isFinite(layer.b[i]), `b[${i}] 必须有限`);
   }
+});
+
+test('R3 收尾 backward 数值梯度验证：3 层 MLP 各层 w[0] 相对误差 < 1e-4', () => {
+  const rng = (() => { let a = 55 | 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
+  const model = trainModule.createModel(16, rng);
+  const feats = new Float64Array(16);
+  for (let i = 0; i < 16; i++) feats[i] = (rng() - 0.5) * 2;
+  const target = 0.15;
+  const delta = 0.5;
+  const eps = 1e-5;
+  for (let l = 0; l < model.layers.length; l++) {
+    const { activations } = trainModule.forward(model, feats);
+    const grads = trainModule.backward(model, activations, target, delta);
+    const wIdx = 0;
+    const analGrad = grads[l].dw[wIdx];
+    const origW = model.layers[l].w[wIdx];
+    model.layers[l].w[wIdx] = origW + eps;
+    const { output: plusOut } = trainModule.forward(model, feats);
+    const plusLoss = Math.abs(plusOut - target) <= delta ? 0.5 * (plusOut - target) ** 2 : delta * (Math.abs(plusOut - target) - 0.5 * delta);
+    model.layers[l].w[wIdx] = origW - eps;
+    const { output: minusOut } = trainModule.forward(model, feats);
+    const minusLoss = Math.abs(minusOut - target) <= delta ? 0.5 * (minusOut - target) ** 2 : delta * (Math.abs(minusOut - target) - 0.5 * delta);
+    model.layers[l].w[wIdx] = origW;
+    const numGrad = (plusLoss - minusLoss) / (2 * eps);
+    const denom = Math.max(Math.abs(numGrad), Math.abs(analGrad), 1e-8);
+    const relErr = Math.abs(numGrad - analGrad) / denom;
+    assert.ok(relErr < 1e-4, `Layer ${l} w[0] 数值梯度=${numGrad.toFixed(8)} 解析梯度=${analGrad.toFixed(8)} 相对误差=${relErr.toExponential(2)}`);
+  }
+});
+
+test('R3 收尾 短训 5 步 loss 下降且权重非全零', () => {
+  const rng = (() => { let a = 123 | 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
+  const model = trainModule.createModel(16, rng);
+  const samples = [];
+  for (let i = 0; i < 64; i++) {
+    const feats = new Array(16);
+    for (let j = 0; j < 16; j++) feats[j] = (rng() - 0.5) * 2;
+    samples.push({ features: feats, target: (rng() - 0.5) * 40, seed: i + 20000 });
+  }
+  let totalLossBefore = 0;
+  for (const s of samples) {
+    const { output } = trainModule.forward(model, s.features);
+    const y = s.target / 110;
+    const pred = Math.max(-1, Math.min(1, output));
+    totalLossBefore += Math.abs(pred - y);
+  }
+  const lr = 1e-3;
+  const delta = 0.5;
+  for (let step = 0; step < 5; step++) {
+    const accumGrads = model.layers.map(l => ({ dw: new Array(l.w.length).fill(0), db: new Array(l.b.length).fill(0) }));
+    for (const s of samples) {
+      const y = s.target / 110;
+      const { activations } = trainModule.forward(model, s.features);
+      const grads = trainModule.backward(model, activations, y, delta);
+      for (let l = 0; l < model.layers.length; l++) {
+        for (let j = 0; j < grads[l].dw.length; j++) accumGrads[l].dw[j] += grads[l].dw[j];
+        for (let j = 0; j < grads[l].db.length; j++) accumGrads[l].db[j] += grads[l].db[j];
+      }
+    }
+    for (let l = 0; l < model.layers.length; l++) {
+      for (let j = 0; j < model.layers[l].w.length; j++) model.layers[l].w[j] -= lr * accumGrads[l].dw[j] / samples.length;
+      for (let j = 0; j < model.layers[l].b.length; j++) model.layers[l].b[j] -= lr * accumGrads[l].db[j] / samples.length;
+    }
+  }
+  let totalLossAfter = 0;
+  for (const s of samples) {
+    const { output } = trainModule.forward(model, s.features);
+    const y = s.target / 110;
+    const pred = Math.max(-1, Math.min(1, output));
+    totalLossAfter += Math.abs(pred - y);
+  }
+  assert.ok(totalLossAfter < totalLossBefore, `5 步训练后 loss 应下降：before=${totalLossBefore.toFixed(4)} after=${totalLossAfter.toFixed(4)}`);
+  let allZero = true;
+  for (const layer of model.layers) {
+    for (let i = 0; i < layer.w.length; i++) { if (Math.abs(layer.w[i]) > 1e-10) { allZero = false; break; } }
+    if (!allZero) break;
+  }
+  assert.ok(!allZero, '训练后权重不应全零');
+});
+
+test('R3 收尾 predictValue 用内存 3 层模型推理：输出有限且在 [-110, 110]，1000 次性能 < 0.05ms/次', () => {
+  const rng = (() => { let a = 88 | 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
+  const model = trainModule.createModel(16, rng);
+  const memModel = { ...model, inputDim: 16, featMeans: new Array(16).fill(0), featStds: new Array(16).fill(1) };
   const feats = valueNet.extractStateFeatures({
     hand: [{ suit: 'spade', value: 'A', isJoker: false }],
     trumpSuit: 'spade', currentLevel: '3',
@@ -1719,25 +1840,55 @@ test('R3 value-net 前向推理：输出有限且在 [-110, 110]，1000 次推�
     remainingOutsideScore: 60, bottomBigJokers: 0,
     knownVoidOppCount: 1, isNextLeaderMyTeam: 0
   });
-  const val = valueNet.predictValue(feats, model);
+  const val = valueNet.predictValue(feats, memModel);
   assert.ok(Number.isFinite(val), 'predictValue 输出必须有限');
   assert.ok(val >= -110 && val <= 110, `输出应在 [-110, 110]，实际为 ${val}`);
-
   const t0 = process.hrtime.bigint();
   const iters = 1000;
-  for (let i = 0; i < iters; i++) {
-    valueNet.predictValue(feats, model);
-  }
+  for (let i = 0; i < iters; i++) valueNet.predictValue(feats, memModel);
   const elapsed = Number(process.hrtime.bigint() - t0) / 1e6;
   const perIter = elapsed / iters;
   assert.ok(perIter < 0.05, `单次推理应 < 0.05ms，实际 ${perIter.toFixed(4)}ms`);
 });
 
-test('R3 模型缺失安全降级：loadValueModel 返回 null，v6 下 computeVipHint 不抛异常', () => {
-  valueNet.clearValueModelCache();
-  const model = valueNet.loadValueModel('/nonexistent/path/model.json');
-  assert.strictEqual(model, null, '不存在的模型文件应返回 null');
+test('R3 收尾 predictValue 带 featMeans/featStds 与训练脚本 forward 对齐（误差 < 1e-3）', () => {
+  const rng = (() => { let a = 77 | 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
+  const model = trainModule.createModel(16, rng);
+  const featMeans = new Array(16).fill(0);
+  const featStds = new Array(16).fill(1);
+  for (let i = 0; i < 16; i++) { featMeans[i] = rng() * 0.5; featStds[i] = 0.2 + rng() * 0.3; }
+  const modelWithStats = { ...model, featMeans: featMeans.map(v => Math.round(v * 1e4) / 1e4), featStds: featStds.map(v => Math.round(v * 1e4) / 1e4) };
+  const rawFeats = valueNet.extractStateFeatures({
+    hand: [{ suit: 'spade', value: 'A', isJoker: false }, { suit: 'heart', value: 'K', isJoker: false }],
+    trumpSuit: 'spade', currentLevel: '3',
+    isBankerTeam: 1, idleScore: 50, remainingOutsideScore: 100,
+    bottomBigJokers: 0, knownVoidOppCount: 1, isNextLeaderMyTeam: 0
+  });
+  const standardized = valueNet.normalizeFeatures(rawFeats, modelWithStats);
+  const trainOutput = trainModule.forward(model, standardized).output;
+  const trainPred = Math.max(-1, Math.min(1, trainOutput)) * 110;
+  const inferencePred = valueNet.predictValue(rawFeats, modelWithStats);
+  assert.ok(Math.abs(trainPred - inferencePred) < 1e-3, `训练推理对齐：train=${trainPred}, inference=${inferencePred}, diff=${Math.abs(trainPred - inferencePred)}`);
+});
 
+test('R3 收尾 真实损坏 JSON 文件降级 + 不存在路径不污染默认缓存', () => {
+  valueNet.clearValueModelCache();
+  const tmpPath = path.join(__dirname, '..', '..', 'logs', '_test_broken_model.json');
+  fs.writeFileSync(tmpPath, '{broken json!!!', 'utf8');
+  const broken = valueNet.loadValueModel(tmpPath);
+  assert.strictEqual(broken, null, '损坏 JSON 应返回 null');
+  try { fs.unlinkSync(tmpPath); } catch (_) {}
+  const badPath = valueNet.loadValueModel('/nonexistent/bad/path.json');
+  assert.strictEqual(badPath, null, '不存在路径应返回 null');
+  const defaultModel = valueNet.loadValueModel();
+  if (defaultModel) {
+    assert.ok(Array.isArray(defaultModel.layers), '默认模型加载不受自定义路径失败影响');
+  }
+  valueNet.clearValueModelCache();
+});
+
+test('R3 收尾 模型缺失安全降级：v6 下 computeVipHint 不抛异常', () => {
+  valueNet.clearValueModelCache();
   const hand = [
     { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
     { id: '0spadeA', suit: 'spade', value: 'A', isJoker: false },

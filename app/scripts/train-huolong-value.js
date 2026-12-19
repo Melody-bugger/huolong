@@ -59,8 +59,8 @@ function splitBySeed(samples, trainRatio = 0.85) {
   return { train, val };
 }
 
-function heInit(rows, cols, rng) {
-  const std = Math.sqrt(2.0 / cols);
+function heInit(rows, cols, rng, isReluLayer) {
+  const std = isReluLayer ? Math.sqrt(2.0 / cols) : Math.sqrt(1.0 / cols);
   const w = new Array(rows * cols);
   for (let i = 0; i < w.length; i++) {
     const u1 = Math.max(1e-8, rng());
@@ -75,7 +75,9 @@ function createModel(inputDim, rng) {
   return {
     inputDim,
     layers: [
-      heInit(1, inputDim, rng)
+      heInit(32, inputDim, rng, true),
+      heInit(16, 32, rng, true),
+      heInit(1, 16, rng, false)
     ]
   };
 }
@@ -98,7 +100,7 @@ function forward(model, features) {
       output[r] = isRelu ? Math.max(0, sum) : sum;
     }
     input = output;
-    activations.push(output);
+    activations.push(input);
   }
   return { output: input[0], activations };
 }
@@ -116,6 +118,9 @@ function huberGrad(pred, target, delta) {
   return delta * Math.sign(diff);
 }
 
+/**
+ * 反向传播（P0 修复：用 deltaVec 数组 + 复用 g.db[r] 反传）
+ */
 function backward(model, activations, target, delta) {
   const numLayers = model.layers.length;
   const grads = [];
@@ -128,8 +133,7 @@ function backward(model, activations, target, delta) {
   }
 
   const rawOutput = activations[numLayers][0];
-  const clippedOutput = Math.max(-1, Math.min(1, rawOutput));
-  let delta_out = huberGrad(clippedOutput, target, delta);
+  let deltaVec = [huberGrad(rawOutput, target, delta)];
 
   for (let l = numLayers - 1; l >= 0; l--) {
     const layer = model.layers[l];
@@ -139,9 +143,7 @@ function backward(model, activations, target, delta) {
     const g = grads[l];
 
     for (let r = 0; r < layer.rows; r++) {
-      let localGrad = delta_out;
-      if (isRelu && actThis[r] <= 0) localGrad = 0;
-
+      const localGrad = (isRelu && actThis[r] <= 0) ? 0 : deltaVec[r];
       g.db[r] = localGrad;
       const offset = r * layer.cols;
       for (let c = 0; c < layer.cols; c++) {
@@ -150,17 +152,16 @@ function backward(model, activations, target, delta) {
     }
 
     if (l > 0) {
-      const newDeltaOut = new Array(layer.cols).fill(0);
-      for (let c = 0; c < layer.cols; c++) {
-        let sum = 0;
-        for (let r = 0; r < layer.rows; r++) {
-          let localGrad = delta_out;
-          if (isRelu && actThis[r] <= 0) localGrad = 0;
-          sum += localGrad * layer.w[r * layer.cols + c];
+      const newDelta = new Array(layer.cols).fill(0);
+      for (let r = 0; r < layer.rows; r++) {
+        const lg = g.db[r];
+        if (lg === 0) continue;
+        const offset = r * layer.cols;
+        for (let c = 0; c < layer.cols; c++) {
+          newDelta[c] += lg * layer.w[offset + c];
         }
-        newDeltaOut[c] = sum;
       }
-      delta_out = newDeltaOut;
+      deltaVec = newDelta;
     }
   }
   return grads;
@@ -184,7 +185,9 @@ function applyAdam(model, adamState, grads, lr, weightDecay) {
       const mHat = state.mw[i] / (1 - Math.pow(beta1, adamState.t));
       const vHat = state.vw[i] / (1 - Math.pow(beta2, adamState.t));
       layer.w[i] -= lr * mHat / (Math.sqrt(vHat) + eps);
-      if (!Number.isFinite(layer.w[i])) layer.w[i] = 0;
+      if (!Number.isFinite(layer.w[i])) {
+        throw new Error(`Non-finite weight at layer ${l} index ${i}: ${layer.w[i]}`);
+      }
     }
     for (let i = 0; i < layer.b.length; i++) {
       const grad = g.db[i];
@@ -193,7 +196,9 @@ function applyAdam(model, adamState, grads, lr, weightDecay) {
       const mHat = state.mb[i] / (1 - Math.pow(beta1, adamState.t));
       const vHat = state.vb[i] / (1 - Math.pow(beta2, adamState.t));
       layer.b[i] -= lr * mHat / (Math.sqrt(vHat) + eps);
-      if (!Number.isFinite(layer.b[i])) layer.b[i] = 0;
+      if (!Number.isFinite(layer.b[i])) {
+        throw new Error(`Non-finite bias at layer ${l} index ${i}: ${layer.b[i]}`);
+      }
     }
   }
 }
@@ -281,44 +286,53 @@ function main() {
   console.log(`  总样本: ${allSamples.length} | 训练集: ${train.length} | 验证集: ${val.length}`);
   console.log(`  特征维度: ${FEATURE_COUNT}`);
 
-  const meanTarget = allSamples.reduce((s, x) => s + x.target, 0) / allSamples.length;
-  const baselineMAE = allSamples.reduce((s, x) => s + Math.abs(x.target - meanTarget), 0) / allSamples.length;
-  const baselineRMSE = Math.sqrt(allSamples.reduce((s, x) => s + (x.target - meanTarget) ** 2, 0) / allSamples.length);
-  console.log(`  常数均值基线 MAE: ${baselineMAE.toFixed(2)} | RMSE: ${baselineRMSE.toFixed(2)}`);
+  const trainMeanTarget = train.reduce((s, x) => s + x.target, 0) / train.length;
+  const baselineMAE = train.reduce((s, x) => s + Math.abs(x.target - trainMeanTarget), 0) / train.length;
+  const baselineRMSE = Math.sqrt(train.reduce((s, x) => s + (x.target - trainMeanTarget) ** 2, 0) / train.length);
+  console.log(`  训练集常数均值基线 MAE: ${baselineMAE.toFixed(2)} | RMSE: ${baselineRMSE.toFixed(2)}`);
 
   const featMeans = new Array(FEATURE_COUNT).fill(0);
   const featStds = new Array(FEATURE_COUNT).fill(0);
-  const targetVals = allSamples.map(s => s.target);
+  const targetVals = train.map(s => s.target);
   const tMean = targetVals.reduce((a, b) => a + b, 0) / targetVals.length;
   const tStd = Math.sqrt(targetVals.reduce((a, b) => a + (b - tMean) ** 2, 0) / targetVals.length);
-  for (const s of allSamples) for (let i = 0; i < FEATURE_COUNT; i++) featMeans[i] += s.features[i];
-  for (let i = 0; i < FEATURE_COUNT; i++) featMeans[i] /= allSamples.length;
-  for (const s of allSamples) for (let i = 0; i < FEATURE_COUNT; i++) featStds[i] += (s.features[i] - featMeans[i]) ** 2;
+  for (const s of train) for (let i = 0; i < FEATURE_COUNT; i++) featMeans[i] += s.features[i];
+  for (let i = 0; i < FEATURE_COUNT; i++) featMeans[i] /= train.length;
+  for (const s of train) for (let i = 0; i < FEATURE_COUNT; i++) featStds[i] += (s.features[i] - featMeans[i]) ** 2;
   for (let i = 0; i < FEATURE_COUNT; i++) {
-    featStds[i] = Math.sqrt(featStds[i] / allSamples.length);
+    featStds[i] = Math.sqrt(featStds[i] / train.length);
     if (featStds[i] < 1e-6) featStds[i] = 1;
   }
-  console.log(`  目标分布: mean=${tMean.toFixed(1)} std=${tStd.toFixed(1)} min=${Math.min(...targetVals)} max=${Math.max(...targetVals)}`);
-  console.log(`  特征均值(前5): ${featMeans.slice(0, 5).map(v => v.toFixed(4)).join(', ')}`);
-  console.log(`  特征标准差(前5): ${featStds.slice(0, 5).map(v => v.toFixed(4)).join(', ')}`);
+  const featMeansRounded = featMeans.map(v => Math.round(v * 1e4) / 1e4);
+  const featStdsRounded = featStds.map(v => Math.round(v * 1e4) / 1e4);
+  console.log(`  目标分布(train): mean=${tMean.toFixed(1)} std=${tStd.toFixed(1)} min=${Math.min(...targetVals)} max=${Math.max(...targetVals)}`);
+  console.log(`  特征均值(train, 前5): ${featMeans.slice(0, 5).map(v => v.toFixed(4)).join(', ')}`);
+  console.log(`  特征标准差(train, 前5): ${featStds.slice(0, 5).map(v => v.toFixed(4)).join(', ')}`);
 
-  for (const s of allSamples) {
+  for (const s of train) {
     for (let i = 0; i < FEATURE_COUNT; i++) {
-      s.features[i] = (s.features[i] - featMeans[i]) / featStds[i];
+      s.features[i] = (s.features[i] - featMeansRounded[i]) / (featStdsRounded[i] >= 1e-6 ? featStdsRounded[i] : 1);
     }
   }
+  for (const s of val) {
+    for (let i = 0; i < FEATURE_COUNT; i++) {
+      s.features[i] = (s.features[i] - featMeansRounded[i]) / (featStdsRounded[i] >= 1e-6 ? featStdsRounded[i] : 1);
+    }
+  }
+
+  const valBaselineMAE = val.reduce((s, x) => s + Math.abs(x.target / 110 - trainMeanTarget / 110), 0) / val.length;
 
   const initRng = createSeededRng(42);
   const model = createModel(FEATURE_COUNT, initRng);
   const adamState = createAdamState(model);
 
-  const maxEpochs = 80;
-  const patience = 15;
+  const maxEpochs = 40;
+  const patience = 6;
   const batchSize = 128;
-  const lrStart = 1e-2;
-  const lrEnd = 1e-3;
-  const weightDecay = 0;
-  const delta = 1.0;
+  const lrStart = 1e-3;
+  const lrEnd = 1e-4;
+  const weightDecay = 1e-4;
+  const delta = 0.5;
 
   let bestValMAE = Infinity;
   let bestEpoch = -1;
@@ -410,12 +424,13 @@ function main() {
   roundWeights(bestWeights);
 
   const finalValMetrics = evaluate(bestWeights, val, delta);
-  const baselineScaledMAE = baselineMAE / 110;
+  const improvement = 1 - finalValMetrics.mae / valBaselineMAE;
+  const trainMetrics = evaluate(bestWeights, train, delta);
   console.log(`\n📊 最优模型（epoch ${bestEpoch + 1}）:`);
+  console.log(`  Train MAE=${trainMetrics.mae.toFixed(4)} (×110=${(trainMetrics.mae * 110).toFixed(2)}) RMSE=${trainMetrics.rmse.toFixed(4)} r=${trainMetrics.r.toFixed(4)}`);
   console.log(`  Val MAE: ${finalValMetrics.mae.toFixed(4)} (×110=${(finalValMetrics.mae * 110).toFixed(2)}) | RMSE: ${finalValMetrics.rmse.toFixed(4)} | Pearson r: ${finalValMetrics.r.toFixed(4)}`);
-  console.log(`  基线 MAE (scaled): ${baselineScaledMAE.toFixed(4)} | 模型 MAE: ${finalValMetrics.mae.toFixed(4)} | 改善: ${((1 - finalValMetrics.mae / baselineScaledMAE) * 100).toFixed(1)}%`);
+  console.log(`  Val 基线 MAE: ${valBaselineMAE.toFixed(4)} | 改善: ${(improvement * 100).toFixed(1)}%`);
 
-  const improvement = 1 - finalValMetrics.mae / baselineScaledMAE;
   if (improvement < 0.15) {
     console.log(`\n⚠️ 验证集 MAE 改善仅 ${(improvement * 100).toFixed(1)}%（< 15% 阈值），不保存模型文件`);
     console.log('   保留训练工具链供下一轮迭代继续优化');
@@ -437,7 +452,8 @@ function main() {
   }
 
   const modelPath = path.join(__dirname, '..', 'games', 'huolong', 'value-model.json');
-  const jsonStr = JSON.stringify(bestWeights);
+  const saveObj = { ...bestWeights, featMeans: featMeansRounded, featStds: featStdsRounded };
+  const jsonStr = JSON.stringify(saveObj);
   const sizeKB = (Buffer.byteLength(jsonStr, 'utf8') / 1024).toFixed(1);
   console.log(`  模型文件大小: ${sizeKB}KB`);
   if (parseFloat(sizeKB) >= 15) {
@@ -453,4 +469,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { forward, createModel, loadSamples, splitBySeed };
+module.exports = { forward, backward, createModel, loadSamples, splitBySeed };
