@@ -56,7 +56,7 @@ if errorlevel 1 (
 :: 3. 由 Antigravity 进行审查、修复、全量验证并提交代码
 echo.
 echo [3/3] Antigravity 正在执行代码审查、全量验证并提交代码...
-agy --dangerously-skip-permissions -p "审查：请结合 git diff 与 docs/plan.md 进行全面代码审查（核对前后端契约、权限与安全边界、并发容错、4套主题与375px移动端适配、文档同步），修复所有发现的问题，确保 npm run lint、npm run test:rules、npm run test:mobile、npm run verify 与 npm audit --omit=dev 全部100%%通过，最后执行 git add -A 与 git commit 提交到本地当前分支（不要执行 git push）。"
+agy --dangerously-skip-permissions -p "审查：请结合 git diff 与 docs/plan.md 进行全面代码审查（核对前后端契约、权限与安全边界、并发容错、4套主题与375px移动端适配、文档同步），修复所有发现的问题，确保 npm run lint、npm run test:rules、npm run test:mobile、npm run verify 与 npm audit --omit=dev 全部100%%通过，最后自动执行 git add -A、git commit、git push 当前分支、合并到 main 主分支并 git push origin main，完成后切回原开发分支。"
 if errorlevel 1 (
     echo [错误] Antigravity 审查或提交失败，请检查上方日志。
     pause
