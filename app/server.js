@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -447,6 +448,288 @@ app.post('/api/reconnectState', (req, res) => {
     }
   }
   res.json({ ok: true, canReconnect: false });
+});
+
+// ===================== 好友系统与约战（NF-1） =====================
+const GAME_LABEL_MAP = { huolong: '攉龙', gomoku: '五子棋', xiangqi: '中国象棋', go: '围棋' };
+const INVITE_TTL_MS = 15 * 1000;
+const INVITE_REJECT_COOLDOWN_MS = 60 * 1000;
+const battleInvites = new Map(); // inviteId -> { id, from, to, game, roomId, expiresAt, timer }
+const inviteCooldowns = new Map(); // `${from}>>${to}` -> expiresAt
+const friendSearchLimiter = createSlidingWindowLimiter({ windowMs: 10000, maxHits: 12 });
+const friendActionLimiter = createSlidingWindowLimiter({ windowMs: 10000, maxHits: 15 });
+
+function getUserPresence(username) {
+  const uname = String(username || '').trim();
+  if (!uname) return { online: false, game: null, roomId: null, status: null };
+  for (const { name, instance } of allGames) {
+    const wss = instance && instance.wss;
+    if (!wss || !wss.clients) continue;
+    for (const ws of wss.clients) {
+      if (ws.readyState === WebSocket.OPEN && ws.playerName === uname) {
+        const rid = ws.roomId != null ? Number(ws.roomId) : null;
+        const room = (rid != null && instance.rooms) ? instance.rooms[rid] : null;
+        return {
+          online: true,
+          game: name,
+          gameLabel: GAME_LABEL_MAP[name] || name,
+          roomId: rid,
+          status: room ? room.status : (ws.currentPage || 'home')
+        };
+      }
+    }
+  }
+  return { online: false, game: null, gameLabel: null, roomId: null, status: null };
+}
+
+function sendToUserAcrossGames(username, payload) {
+  const uname = String(username || '').trim();
+  if (!uname) return 0;
+  const text = JSON.stringify(payload);
+  let sent = 0;
+  for (const { instance } of allGames) {
+    const wss = instance && instance.wss;
+    if (!wss || !wss.clients) continue;
+    for (const ws of wss.clients) {
+      if (ws.readyState === WebSocket.OPEN && ws.playerName === uname) {
+        try { ws.send(text); sent++; } catch (_) {}
+      }
+    }
+  }
+  return sent;
+}
+
+function clearBattleInvite(inviteId) {
+  const inv = battleInvites.get(inviteId);
+  if (!inv) return null;
+  if (inv.timer) clearTimeout(inv.timer);
+  battleInvites.delete(inviteId);
+  return inv;
+}
+
+app.get('/api/friends', (req, res) => {
+  const sess = auth.getSession(req);
+  if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+  const data = users.listFriends(sess.username);
+  const friends = (data.friends || []).map(f => {
+    const p = getUserPresence(f.username);
+    return {
+      ...f,
+      rank: users.getScoreRank(f.score),
+      online: p.online,
+      game: p.game,
+      gameLabel: p.gameLabel,
+      roomId: p.roomId,
+      status: p.status
+    };
+  });
+  // 在线好友优先，其次按积分降序
+  friends.sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || b.score - a.score);
+  const incoming = (data.incoming || []).map(r => ({ ...r, rank: users.getScoreRank(r.score) }));
+  const outgoing = (data.outgoing || []).map(r => ({ ...r, rank: users.getScoreRank(r.score) }));
+  res.json({
+    ok: true,
+    friends,
+    incoming,
+    outgoing,
+    pendingCount: incoming.length
+  });
+});
+
+app.get('/api/friends/search', (req, res) => {
+  const sess = auth.getSession(req);
+  if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+  if (!friendSearchLimiter.check(sess.username).ok) {
+    return res.status(429).json({ ok: false, message: '搜索过于频繁，请稍后再试' });
+  }
+  const q = String(req.query.q || '').trim().slice(0, 20);
+  if (!q) return res.json({ ok: true, results: [] });
+  const list = users.searchUsersForFriend(sess.username, q, 10).map(u => {
+    const p = getUserPresence(u.username);
+    return {
+      ...u,
+      rank: users.getScoreRank(u.score),
+      online: p.online
+    };
+  });
+  res.json({ ok: true, results: list });
+});
+
+app.post('/api/friends/request', (req, res) => {
+  const sess = auth.getSession(req);
+  if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+  if (!friendActionLimiter.check(sess.username).ok) {
+    return res.status(429).json({ ok: false, message: '操作过于频繁，请稍后再试' });
+  }
+  const target = String((req.body && req.body.target) || '').trim();
+  if (!users.isValidUsername(target)) {
+    return res.status(400).json({ ok: false, message: '目标用户名格式无效' });
+  }
+  const result = users.sendFriendRequest(sess.username, target);
+  if (!result.ok) {
+    const statusMap = { self: 400, invalid: 400, not_found: 404, already_friends: 409, already_pending: 409, rate_limit: 429 };
+    return res.status(statusMap[result.code] || 400).json(result);
+  }
+  sendToUserAcrossGames(target, {
+    type: 'friendNotice',
+    kind: result.autoAccepted ? 'accepted' : 'request',
+    from: sess.username,
+    message: result.autoAccepted ? `${sess.username} 已同意你的好友请求！` : `${sess.username} 向你发送了好友请求`
+  });
+  res.json(result);
+});
+
+app.post('/api/friends/respond', (req, res) => {
+  const sess = auth.getSession(req);
+  if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+  const from = String((req.body && req.body.from) || '').trim();
+  const action = String((req.body && req.body.action) || '').trim().toLowerCase();
+  if (!from || (action !== 'accept' && action !== 'reject')) {
+    return res.status(400).json({ ok: false, message: '参数无效' });
+  }
+  const result = users.respondFriendRequest(sess.username, from, action === 'accept');
+  if (!result.ok) {
+    return res.status(result.code === 'not_found' ? 404 : 400).json(result);
+  }
+  if (result.accepted) {
+    sendToUserAcrossGames(from, {
+      type: 'friendNotice',
+      kind: 'accepted',
+      from: sess.username,
+      message: `${sess.username} 已同意你的好友请求！`
+    });
+  }
+  res.json(result);
+});
+
+app.post('/api/friends/remove', (req, res) => {
+  const sess = auth.getSession(req);
+  if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+  const target = String((req.body && req.body.target) || '').trim();
+  if (!target) return res.status(400).json({ ok: false, message: '参数无效' });
+  const result = users.removeFriend(sess.username, target);
+  res.json({ ok: true, removed: !!result.removed, message: result.removed ? `已删除好友 ${target}` : '好友关系不存在' });
+});
+
+app.get('/api/friends/:username/summary', (req, res) => {
+  const sess = auth.getSession(req);
+  if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+  const target = String(req.params.username || '').trim();
+  if (!target) return res.status(400).json({ ok: false, message: '用户名无效' });
+  if (target !== sess.username && !users.areFriends(sess.username, target)) {
+    return res.status(403).json({ ok: false, message: '仅可查看本人或好友的公开战绩摘要' });
+  }
+  const summary = users.getFriendSummary(target);
+  if (!summary) return res.status(404).json({ ok: false, message: '玩家不存在' });
+  res.json({ ok: true, summary });
+});
+
+app.post('/api/friends/invite', (req, res) => {
+  const sess = auth.getSession(req);
+  if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+  const target = String((req.body && req.body.target) || '').trim();
+  const game = String((req.body && req.body.game) || 'huolong').trim().toLowerCase();
+  if (!target || !gamesMap[game]) {
+    return res.status(400).json({ ok: false, message: '目标好友或游戏类型无效' });
+  }
+  if (!users.areFriends(sess.username, target)) {
+    return res.status(403).json({ ok: false, message: '仅可向已添加的好友发送约战' });
+  }
+  const cdKey = `${sess.username}>>${target}`;
+  const cdUntil = inviteCooldowns.get(cdKey) || 0;
+  if (cdUntil > Date.now()) {
+    const waitSec = Math.ceil((cdUntil - Date.now()) / 1000);
+    return res.status(429).json({ ok: false, message: `对方刚刚拒绝了邀请，请 ${waitSec} 秒后再试` });
+  }
+  const presence = getUserPresence(target);
+  if (!presence.online) {
+    return res.status(409).json({ ok: false, message: '好友当前不在线' });
+  }
+  const gameInst = gamesMap[game];
+  const roomId = typeof gameInst.createInviteRoom === 'function' ? gameInst.createInviteRoom(sess.username) : null;
+  if (!roomId) {
+    return res.status(503).json({ ok: false, message: '暂时无法分配空房，请稍后重试' });
+  }
+  const inviterToken = auth.issueRoomAccessToken(sess, { game, roomId, target: 'room' });
+  const inviteId = crypto.randomBytes(8).toString('hex');
+  const expiresAt = Date.now() + INVITE_TTL_MS;
+  const timer = setTimeout(() => {
+    const expired = clearBattleInvite(inviteId);
+    if (expired) {
+      sendToUserAcrossGames(expired.from, {
+        type: 'friendInviteResult',
+        inviteId,
+        target: expired.to,
+        accepted: false,
+        expired: true,
+        message: `${expired.to} 的约战邀请已超时`
+      });
+    }
+  }, INVITE_TTL_MS);
+  timer.unref?.();
+
+  battleInvites.set(inviteId, { id: inviteId, from: sess.username, to: target, game, roomId, expiresAt, timer });
+  const gameLabel = GAME_LABEL_MAP[game] || game;
+  sendToUserAcrossGames(target, {
+    type: 'friendInvite',
+    inviteId,
+    from: sess.username,
+    game,
+    gameLabel,
+    roomId,
+    expiresAt
+  });
+  res.json({
+    ok: true,
+    inviteId,
+    game,
+    gameLabel,
+    roomId,
+    token: inviterToken,
+    url: `/${game}/room.html?roomId=${roomId}&t=${encodeURIComponent(inviterToken)}`,
+    expiresAt
+  });
+});
+
+app.post('/api/friends/invite/respond', (req, res) => {
+  const sess = auth.getSession(req);
+  if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+  const inviteId = String((req.body && req.body.inviteId) || '').trim();
+  const accept = !!(req.body && req.body.accept);
+  const inv = battleInvites.get(inviteId);
+  if (!inv || inv.to !== sess.username) {
+    return res.status(404).json({ ok: false, message: '约战邀请不存在或已失效' });
+  }
+  if (Date.now() > inv.expiresAt) {
+    clearBattleInvite(inviteId);
+    return res.status(410).json({ ok: false, message: '约战邀请已过期' });
+  }
+  clearBattleInvite(inviteId);
+
+  if (!accept) {
+    inviteCooldowns.set(`${inv.from}>>${inv.to}`, Date.now() + INVITE_REJECT_COOLDOWN_MS);
+    sendToUserAcrossGames(inv.from, {
+      type: 'friendInviteResult',
+      inviteId,
+      target: sess.username,
+      accepted: false,
+      message: `${sess.username} 拒绝了你的约战邀请`
+    });
+    return res.json({ ok: true, accepted: false });
+  }
+
+  const token = auth.issueRoomAccessToken(sess, { game: inv.game, roomId: inv.roomId, target: 'room' });
+  const url = `/${inv.game}/room.html?roomId=${inv.roomId}&t=${encodeURIComponent(token)}`;
+  sendToUserAcrossGames(inv.from, {
+    type: 'friendInviteResult',
+    inviteId,
+    target: sess.username,
+    accepted: true,
+    game: inv.game,
+    roomId: inv.roomId,
+    message: `${sess.username} 已接受约战！正在进入房间 ${inv.roomId}`
+  });
+  res.json({ ok: true, accepted: true, game: inv.game, roomId: inv.roomId, token, url });
 });
 
 app.get('/health', (req, res) => {

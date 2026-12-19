@@ -74,6 +74,7 @@ function attach(app, server, deps) {
     clearTurnTimer,
     resetDrawState,
     checkReconnect,
+    findOrCreateEmptyRoom,
     createBoardHandlers,
     setupWebSocket
   } = createBoardRoomInfra({
@@ -906,7 +907,7 @@ function attach(app, server, deps) {
     console.log('[gomoku] Rapfi 未找到，机器人使用内置 JS AI（见 app/engines/rapfi/README.md）');
   }
 
-  return { name: 'gomoku', wss, rooms, getAllRooms, checkReconnect };
+  return { name: 'gomoku', wss, rooms, getAllRooms, checkReconnect, createInviteRoom: findOrCreateEmptyRoom };
 }
 
 module.exports = { attach };

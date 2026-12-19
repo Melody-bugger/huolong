@@ -367,6 +367,15 @@ async function runTests(tempDb) {
     hlGameJsRes.status === 200 && hlGameJsRes.raw.includes("addEventListener('keydown'"),
     '/huolong/js/game.js 包含桌面键盘快捷键支持'
   );
+  assert(
+    hlGameJsRes.status === 200 &&
+    hlGameJsRes.raw.includes('hl_hand_sort_mode') &&
+    hlGameJsRes.raw.includes('initSortModeControls') &&
+    hlGameJsRes.raw.includes('card-fly-in-') &&
+    hlGameJsRes.raw.includes('triggerTrickGatherAnimation') &&
+    hlGameJsRes.raw.includes('playTrickScoreFloat'),
+    '/huolong/js/game.js 包含 UX-1 理牌模式切换与 UX-2 出牌/收拢/分牌飘字动画'
+  );
 
   console.log('\n=== 4. 偏好设置与引擎接口 ===');
   const setTheme = await request('POST', '/api/huolong/theme', { headers: u1.headers, body: { mode: 'eye' } });

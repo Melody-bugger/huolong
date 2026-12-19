@@ -837,3 +837,16 @@
   - 64 副牌确定性档位：`v1 vs stage58` **`+3.78`**（18/39/7）、`v2 vs v1` **`+2.88`**（11/51/2）、`v3 vs v2` **`+0.16`**（10/44/10）、`v4-p0 vs v3` **`+1.81`**（8/54/2）、`v4-p1 vs v4-p0` **`+0.50`**（9/52/3）、`v4 vs v4-p1` **`+1.53`**（12/44/8）、`v4 vs v3` **`+2.19`**（21/34/9）、`v4 vs stage58` **`+1.13`**（24/26/14）、`v4 vs basic` **`+46.38`**（**64/0/0**）；
   - 32 副牌线上算力档位：`[机器人 8ms/10世界]` `v4 vs stage58` **`+5.13`**（9/19/4）、`[VIP提示 18ms/18世界]` `v4 vs stage58` **`+2.75`**（9/18/5）。
 - **单测与验证结果**：新增 3 项 V4 专项单测（攉龙单测增至 **48 项**）；`npm run lint` **0 报错**、`npm run test:rules` **77/77 通过**（攉龙 48 + 棋类 14 + SQLite 8 + 安全 7）、`npm run test:ai-bench` **9 组确定性 + 2 档线上算力全部通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **209/209 全部通过（失败 0 项）**、`npm audit --omit=dev` **0 漏洞**。
+
+---
+
+## [阶段 64] 攉龙对局体验第一批（UX-1 手牌智能理牌 + UX-2 出牌/墩结算动画）
+- **改动文件**：`app/public/huolong/game.html`、`app/public/huolong/js/game.js`、`app/scripts/verify-all.js`、`README.md`、`CHANGELOG.md`。
+- **UX-1 手牌智能排序与分组**：
+  - 对局控制栏新增「理牌」按钮与 3 模式弹出菜单（点击循环切换，长按 450ms / 右键打开菜单，`Esc` 与点击外部关闭），支持 **按花色分组**（默认）、**按牌力降序**、**按牌型聚拢**（三张及以上 → 对子 → 散牌），偏好持久化至 `localStorage`（`hl_hand_sort_mode`）；
+  - `renderHand` 新增 `animate` / `preserveSelected` 参数：切换理牌模式时保留已选牌并播放 0.3s FLIP GPU 位移动画；`handleDealingDone` 发牌完成自动应用当前理牌模式并平滑整理。
+- **UX-2 出牌飞入、墩收拢与分牌飘字演出**：
+  - 新增四方位出牌飞入动画 `card-fly-in-{top,bottom,left,right}`（0.25s `cubic-bezier(0.22, 1, 0.36, 1)`，重连恢复显式传 `{ animate: false }` 不重播）；
+  - `handleRoundEnd` 延迟 550ms 后向赢家方位播放 0.4s 牌组聚拢淡出（`.trick-gathering`）与赢家信息条金色脉冲光圈（`.trick-winner-pulse`）；当 `roundScore > 0` 时从桌心向赢家飘出轻量 `+N 分` 徽章（与 `>=25` 高分横幅互补）；`clearPlayedCards` / `handleGameEnd` 清理待执行定时器防止跨轮残留；
+  - 全部新增样式使用 CSS 主题变量适配 4 套主题（深色/浅色/护眼/淡黄），动画层 `pointer-events: none` 并完整尊重 `prefers-reduced-motion`。
+- **验证结果**：`verify-all.js` 新增 UX-1 / UX-2 回归断言（**210 项**）；`npm run lint` **0 报错**、`npm run test:mobile` **32/32 通过**、`npm run verify` **210/210 全部通过（失败 0 项）**。

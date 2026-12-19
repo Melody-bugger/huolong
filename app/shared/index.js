@@ -275,6 +275,71 @@ function getCheckinStatus(username) {
   }
 }
 
+function sendFriendRequest(fromUser, toUser) {
+  const { today } = getLocalDateStrings();
+  try {
+    return sqliteStore.sendFriendRequest(fromUser, toUser, today, 20);
+  } catch (e) {
+    console.error('发送好友请求失败', { error: e.message });
+    return { ok: false, code: 'error', message: '发送好友请求失败，请稍后重试' };
+  }
+}
+
+function respondFriendRequest(toUser, fromUser, accept) {
+  try {
+    return sqliteStore.respondFriendRequest(toUser, fromUser, !!accept);
+  } catch (e) {
+    console.error('处理好友请求失败', { error: e.message });
+    return { ok: false, code: 'error', message: '操作失败，请稍后重试' };
+  }
+}
+
+function removeFriend(userA, userB) {
+  try {
+    return sqliteStore.removeFriend(userA, userB);
+  } catch (e) {
+    console.error('删除好友失败', { error: e.message });
+    return { ok: false, message: '删除失败，请稍后重试' };
+  }
+}
+
+function areFriends(userA, userB) {
+  try {
+    return sqliteStore.areFriends(userA, userB);
+  } catch (_) {
+    return false;
+  }
+}
+
+function listFriends(username) {
+  try {
+    return sqliteStore.listFriends(username);
+  } catch (e) {
+    console.error('获取好友列表失败', { error: e.message });
+    return { friends: [], incoming: [], outgoing: [] };
+  }
+}
+
+function searchUsersForFriend(currentUser, keyword, limit = 10) {
+  try {
+    return sqliteStore.searchUsersForFriend(currentUser, keyword, limit);
+  } catch (e) {
+    console.error('搜索好友候选失败', { error: e.message });
+    return [];
+  }
+}
+
+function getFriendSummary(username) {
+  try {
+    const s = sqliteStore.getFriendSummary(username);
+    if (!s) return null;
+    return { ...s, rank: getScoreRank(s.score) };
+  } catch (e) {
+    console.error('获取好友战绩摘要失败', { error: e.message });
+    return null;
+  }
+}
+
 function performDailyCheckin(username) {
   const { today, yesterday } = getLocalDateStrings();
   try {
@@ -461,6 +526,13 @@ const users = {
   deleteSessionsByUsername: deleteSessionsByUsernameDirect,
   addFeedback,
   getRecentFeedbacks,
+  sendFriendRequest,
+  respondFriendRequest,
+  removeFriend,
+  areFriends,
+  listFriends,
+  searchUsersForFriend,
+  getFriendSummary,
   closeStore,
   storageType: sqliteStore ? 'sqlite' : 'json',
   normalizeTheme,

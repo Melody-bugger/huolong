@@ -407,9 +407,10 @@
     .sound-toggle-btn:hover { filter: brightness(1.08); border-color: var(--gold-light); transform: translateY(-1px); }
     .sound-toggle-btn.sound-muted { opacity: 0.7; }
 
-    /* 智能出牌提示与快捷语按钮 */
+    /* 智能出牌提示、快捷语与理牌按钮 */
     .btn-hint,
-    .btn-quick-chat {
+    .btn-quick-chat,
+    .btn-sort {
       padding: 6px 15px;
       border: 1px solid var(--panel-btn-border);
       background: var(--panel-btn-bg);
@@ -421,17 +422,160 @@
       transition: all 0.2s ease;
     }
     .btn-hint:hover:not(:disabled),
-    .btn-quick-chat:hover:not(:disabled) {
+    .btn-quick-chat:hover:not(:disabled),
+    .btn-sort:hover:not(:disabled) {
       background: rgba(207, 169, 78, 0.28);
       border-color: var(--gold-light);
       transform: translateY(-1px);
     }
     .btn-hint:disabled,
-    .btn-quick-chat:disabled { opacity: 0.42; cursor: not-allowed; }
-    .btn-quick-chat.active {
+    .btn-quick-chat:disabled,
+    .btn-sort:disabled { opacity: 0.42; cursor: not-allowed; }
+    .btn-quick-chat.active,
+    .btn-sort.active {
       background: rgba(207, 169, 78, 0.36);
       border-color: var(--gold-light);
       box-shadow: 0 0 12px rgba(207, 169, 78, 0.26);
+    }
+    .sort-mode-wrap {
+      position: relative;
+      display: inline-flex;
+    }
+    .sort-mode-menu {
+      position: absolute;
+      bottom: calc(100% + 8px);
+      left: 50%;
+      transform: translateX(-50%);
+      min-width: 112px;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      border-radius: 10px;
+      padding: 5px;
+      display: none;
+      flex-direction: column;
+      gap: 3px;
+      box-shadow: 0 12px 28px var(--panel-shadow);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      z-index: 12600;
+    }
+    .sort-mode-menu.show {
+      display: flex;
+      animation: sortMenuFadeIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .sort-mode-item {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--panel-text);
+      font-size: 12px;
+      font-family: inherit;
+      padding: 6px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      text-align: left;
+      white-space: nowrap;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .sort-mode-item:hover {
+      background: var(--panel-btn-bg);
+      color: var(--panel-title);
+    }
+    .sort-mode-item.selected {
+      background: var(--panel-btn-bg);
+      border-color: var(--panel-border);
+      color: var(--panel-title);
+      font-weight: 700;
+    }
+    @keyframes sortMenuFadeIn {
+      from { opacity: 0; transform: translate(-50%, 6px) scale(0.96); }
+      to   { opacity: 1; transform: translate(-50%, 0) scale(1); }
+    }
+    .hand-container .card.hl-sorting {
+      transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), margin 0.1s;
+    }
+    /* UX-2：出牌飞入、墩收拢、赢家光圈与小分飘字动画（非阻塞 GPU transform） */
+    .played-cards-group.card-fly-in-bottom { animation: hlCardFlyBottom 0.25s cubic-bezier(0.22, 1, 0.36, 1); }
+    .played-cards-group.card-fly-in-top    { animation: hlCardFlyTop 0.25s cubic-bezier(0.22, 1, 0.36, 1); }
+    .played-cards-group.card-fly-in-left   { animation: hlCardFlyLeft 0.25s cubic-bezier(0.22, 1, 0.36, 1); }
+    .played-cards-group.card-fly-in-right  { animation: hlCardFlyRight 0.25s cubic-bezier(0.22, 1, 0.36, 1); }
+    @keyframes hlCardFlyBottom {
+      0%   { opacity: 0.25; transform: translate(-50%, 58px) scale(0.86); }
+      65%  { opacity: 1;    transform: translate(-50%, -6px) scale(1.03); }
+      100% { opacity: 1;    transform: translate(-50%, 0) scale(1); }
+    }
+    @keyframes hlCardFlyTop {
+      0%   { opacity: 0.25; transform: translate(-50%, -52px) scale(0.86); }
+      65%  { opacity: 1;    transform: translate(-50%, 5px) scale(1.03); }
+      100% { opacity: 1;    transform: translate(-50%, 0) scale(1); }
+    }
+    @keyframes hlCardFlyLeft {
+      0%   { opacity: 0.25; transform: translate(-64px, -50%) scale(0.86); }
+      65%  { opacity: 1;    transform: translate(5px, -50%) scale(1.03); }
+      100% { opacity: 1;    transform: translate(0, -50%) scale(1); }
+    }
+    @keyframes hlCardFlyRight {
+      0%   { opacity: 0.25; transform: translate(64px, -50%) scale(0.86); }
+      65%  { opacity: 1;    transform: translate(-5px, -50%) scale(1.03); }
+      100% { opacity: 1;    transform: translate(0, -50%) scale(1); }
+    }
+    .played-cards-group.trick-gathering {
+      transition: transform 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.4s ease;
+      opacity: 0;
+      pointer-events: none;
+    }
+    .player-info-row.trick-winner-pulse {
+      animation: hlWinnerPulse 0.72s ease-out;
+      border-radius: 999px;
+    }
+    @keyframes hlWinnerPulse {
+      0%   { box-shadow: 0 0 0 0 rgba(242, 208, 107, 0.72); }
+      60%  { box-shadow: 0 0 0 10px rgba(242, 208, 107, 0.16); }
+      100% { box-shadow: 0 0 0 16px rgba(242, 208, 107, 0); }
+    }
+    .trick-score-float {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%) scale(0.85);
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      color: var(--panel-title);
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+      box-shadow: 0 6px 18px var(--panel-shadow);
+      pointer-events: none;
+      z-index: 170;
+      opacity: 0;
+      white-space: nowrap;
+      will-change: transform, opacity;
+      transition: transform 0.85s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.85s ease;
+    }
+    .trick-score-float.is-idle {
+      color: var(--accent-strong, var(--gold-light));
+    }
+    .trick-score-float.show {
+      opacity: 1;
+    }
+    .trick-score-float.fade {
+      opacity: 0;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .played-cards-group.card-fly-in-bottom,
+      .played-cards-group.card-fly-in-top,
+      .played-cards-group.card-fly-in-left,
+      .played-cards-group.card-fly-in-right,
+      .player-info-row.trick-winner-pulse,
+      .sort-mode-menu.show {
+        animation: none !important;
+      }
+      .played-cards-group.trick-gathering,
+      .hand-container .card.hl-sorting,
+      .trick-score-float {
+        transition: none !important;
+      }
     }
 
     /* 快捷短语浮层面板 */
@@ -695,6 +839,7 @@
       .card-counter-btn { right: 6px; }
       .btn-hint,
       .btn-quick-chat,
+      .btn-sort,
       .btn-auto {
         padding: 5px 10px;
         font-size: 12px;
@@ -764,6 +909,7 @@
       .card-counter-btn { right: 6px; }
       .btn-hint,
       .btn-quick-chat,
+      .btn-sort,
       .btn-auto {
         padding: 5px 10px;
         font-size: 12px;
@@ -1116,7 +1262,7 @@
 
     <!-- 顶部：对家 -->
     <div class="top-area">
-      <div class="player-info-row">
+      <div class="player-info-row" id="info-top">
         <div class="turn-highlight" id="turn-top"></div>
         <span class="pname" id="top-name">-</span>
         <span class="banker-badge" id="banker-top">庄</span>
@@ -1132,7 +1278,7 @@
 
       <!-- 左家 -->
       <div class="side-area left-area">
-        <div class="player-info-row">
+        <div class="player-info-row" id="info-left">
           <div class="turn-highlight" id="turn-left"></div>
           <span class="pname" id="left-name">-</span>
           <span class="banker-badge" id="banker-left">庄</span>
@@ -1185,7 +1331,7 @@
 
       <!-- 右家 -->
       <div class="side-area right-area">
-        <div class="player-info-row">
+        <div class="player-info-row" id="info-right">
           <div class="turn-highlight" id="turn-right"></div>
           <span class="pname" id="right-name">-</span>
           <span class="banker-badge" id="banker-right">庄</span>
@@ -1200,7 +1346,7 @@
 
     <!-- 底部：自己 -->
     <div class="bottom-area">
-      <div class="player-info-row" style="justify-content:center;">
+      <div class="player-info-row" id="info-bottom" style="justify-content:center;">
         <div class="turn-highlight" id="turn-bottom"></div>
         <span class="pname" id="self-name">我</span>
         <span class="banker-badge" id="banker-bottom">庄</span>
@@ -1218,6 +1364,14 @@
       <div class="game-controls">
         <button class="btn-play" id="playBtn" onclick="playSelectedCards()" title="出牌 (快捷键 Enter / Space)" disabled>出牌</button>
         <button type="button" class="btn-hint" id="hintBtn" onclick="requestPlayHint()" title="智能提示 (快捷键 H)" disabled>💡 提示</button>
+        <div class="sort-mode-wrap" id="sortModeWrap">
+          <button type="button" class="btn-sort" id="sortHandBtn" title="点击切换理牌顺序，长按或右键选择模式">🗂️ 花色</button>
+          <div class="sort-mode-menu" id="sortModeMenu" role="menu" aria-label="手牌排序模式">
+            <button type="button" class="sort-mode-item" data-sort-mode="suit" role="menuitem">按花色分组</button>
+            <button type="button" class="sort-mode-item" data-sort-mode="power" role="menuitem">按牌力降序</button>
+            <button type="button" class="sort-mode-item" data-sort-mode="type" role="menuitem">按牌型聚拢</button>
+          </div>
+        </div>
         <div class="quick-chat-wrap">
           <button type="button" class="btn-quick-chat" id="quickChatBtn" onclick="toggleQuickChatPanel()">💬 快捷语</button>
         </div>

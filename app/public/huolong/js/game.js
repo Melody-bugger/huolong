@@ -44,6 +44,128 @@ let playHintCooldownTimer = null;
 let vipHintBannerTimer = null;
 let gameEndRevealTimer = null;
 let hasShownDeclareFx = false;
+let trickGatherTimer = null;
+const HAND_SORT_STORAGE_KEY = 'hl_hand_sort_mode';
+const HAND_SORT_ORDER = ['suit', 'power', 'type'];
+const HAND_SORT_LABELS = { suit: '🗂️ 花色', power: '🗂️ 牌力', type: '🗂️ 牌型' };
+let handSortMode = (() => {
+  try {
+    const saved = localStorage.getItem(HAND_SORT_STORAGE_KEY);
+    if (HAND_SORT_ORDER.includes(saved)) return saved;
+  } catch (_) {}
+  return 'suit';
+})();
+
+function isReducedMotionPref() {
+  try {
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  } catch (_) {
+    return false;
+  }
+}
+
+function updateSortModeUI() {
+  const btn = document.getElementById('sortHandBtn');
+  if (btn) {
+    btn.textContent = HAND_SORT_LABELS[handSortMode] || HAND_SORT_LABELS.suit;
+  }
+  const menu = document.getElementById('sortModeMenu');
+  if (menu) {
+    menu.querySelectorAll('.sort-mode-item').forEach(el => {
+      el.classList.toggle('selected', el.dataset.sortMode === handSortMode);
+    });
+  }
+}
+
+function closeSortModeMenu() {
+  const menu = document.getElementById('sortModeMenu');
+  if (menu) menu.classList.remove('show');
+  const btn = document.getElementById('sortHandBtn');
+  if (btn) btn.classList.remove('active');
+}
+
+function setHandSortMode(mode, opts = {}) {
+  const next = HAND_SORT_ORDER.includes(mode) ? mode : 'suit';
+  handSortMode = next;
+  try { localStorage.setItem(HAND_SORT_STORAGE_KEY, next); } catch (_) {}
+  updateSortModeUI();
+  closeSortModeMenu();
+  if (opts.rerender !== false) {
+    renderHand({ animate: opts.animate !== false, preserveSelected: true });
+  }
+  if (opts.notify !== false) {
+    const names = { suit: '按花色分组', power: '按牌力降序', type: '按牌型聚拢' };
+    showNotification(`已切换理牌：${names[next]}`, 'info', 1400);
+  }
+}
+
+function initSortModeControls() {
+  const wrap = document.getElementById('sortModeWrap');
+  const btn = document.getElementById('sortHandBtn');
+  const menu = document.getElementById('sortModeMenu');
+  if (!btn || !menu || btn.dataset.inited) return;
+  btn.dataset.inited = '1';
+  updateSortModeUI();
+
+  let longPressTimer = null;
+  let longPressOpened = false;
+
+  const openMenu = () => {
+    menu.classList.add('show');
+    btn.classList.add('active');
+  };
+
+  btn.addEventListener('pointerdown', () => {
+    longPressOpened = false;
+    if (longPressTimer) clearTimeout(longPressTimer);
+    longPressTimer = setTimeout(() => {
+      longPressTimer = null;
+      longPressOpened = true;
+      openMenu();
+    }, 450);
+  });
+  const clearPress = () => {
+    if (longPressTimer) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  };
+  btn.addEventListener('pointerup', clearPress);
+  btn.addEventListener('pointerleave', clearPress);
+  btn.addEventListener('pointercancel', clearPress);
+
+  btn.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (menu.classList.contains('show')) closeSortModeMenu();
+    else openMenu();
+  });
+
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (longPressOpened) {
+      longPressOpened = false;
+      return;
+    }
+    const curIdx = HAND_SORT_ORDER.indexOf(handSortMode);
+    const nextMode = HAND_SORT_ORDER[(curIdx + 1) % HAND_SORT_ORDER.length];
+    setHandSortMode(nextMode, { animate: true, notify: true });
+    playSoundFx('playCardSelect');
+  });
+
+  menu.querySelectorAll('.sort-mode-item').forEach(item => {
+    item.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setHandSortMode(item.dataset.sortMode, { animate: true, notify: true });
+      playSoundFx('playCardSelect');
+    });
+  });
+
+  document.addEventListener('click', (e) => {
+    if (wrap && !wrap.contains(e.target)) {
+      closeSortModeMenu();
+    }
+  });
+}
 
 // 手牌统一 Pointer Events 拖拽/滑动连选状态
 const handDragState = {
@@ -337,6 +459,7 @@ window.addEventListener('DOMContentLoaded', () => {
     initSoundAndQuickChat();
   }
   initHandPointerSelection();
+  initSortModeControls();
 
   socket = new GameSocket(onMessage, onOpen, onClose);
   socket.connect();
@@ -737,7 +860,7 @@ function handleDealingDone() {
     setTurnIndicator('发牌完成，等待扣底...');
     addMessage('系统', '发牌完成');
   }
-  renderHand();
+  renderHand({ animate: true });
 }
 
 function applyGameState(gs, pos, playerIndex) {
@@ -791,7 +914,7 @@ function applyGameState(gs, pos, playerIndex) {
     gameState.roundLeadCount = gs.roundPlays[0].cards.length;
     gs.roundPlays.forEach(rp => {
       const slot = getRelativeSlot(rp.position);
-      showPlayedCards(slot, rp.cards);
+      showPlayedCards(slot, rp.cards, { animate: false });
       recordUsedCards(rp.cards);
     });
   } else {
@@ -1296,21 +1419,53 @@ function handleBuryingDone(msg) {
 
 // ===================== 手牌渲染 =====================
 
-function renderHand() {
+function renderHand(opts = {}) {
   resetHandDragState();
   const container = document.getElementById('handCards');
+  if (!container) return;
+
+  const preserveSelected = !!opts.preserveSelected;
+  const shouldAnimate = !!opts.animate && !isReducedMotionPref();
+  const prevRects = shouldAnimate ? new Map() : null;
+  if (prevRects) {
+    container.querySelectorAll('.card').forEach(el => {
+      if (el.dataset.cardId) prevRects.set(el.dataset.cardId, el.getBoundingClientRect());
+    });
+  }
+
+  const prevSelected = preserveSelected ? new Set(gameState.selectedCardIds) : new Set();
   container.innerHTML = '';
+  const validHandIds = new Set((gameState.myHand || []).map(c => c && c.id));
   gameState.selectedCardIds = new Set();
+  if (preserveSelected) {
+    prevSelected.forEach(id => {
+      if (validHandIds.has(id)) gameState.selectedCardIds.add(id);
+    });
+  }
 
   const sorted = sortHand(gameState.myHand);
+  const groupCounts = new Map();
+  if (handSortMode === 'type') {
+    sorted.forEach(c => {
+      const k = `${isMain(c) ? '__main__' : c.suit}|${c.value}`;
+      groupCounts.set(k, (groupCounts.get(k) || 0) + 1);
+    });
+  }
 
   let lastGroup = null;
+  const newCardEls = [];
   sorted.forEach((card, idx) => {
-    // 确定当前牌的分组
-    const cardIsMain = isMain(card);
-    const group = cardIsMain ? '__main__' : card.suit;
+    let group;
+    if (handSortMode === 'power') {
+      group = isMain(card) ? '__main__' : '__off__';
+    } else if (handSortMode === 'type') {
+      const cnt = groupCounts.get(`${isMain(card) ? '__main__' : card.suit}|${card.value}`) || 1;
+      group = cnt >= 3 ? 'g3' : (cnt === 2 ? 'g2' : 'g1');
+    } else {
+      group = isMain(card) ? '__main__' : card.suit;
+    }
 
-    // 在花色组切换时加间隔
+    // 分组切换时加间隔
     if (lastGroup !== null && group !== lastGroup) {
       const spacer = document.createElement('div');
       spacer.className = 'hand-spacer';
@@ -1331,9 +1486,38 @@ function renderHand() {
 
     if (gameState.phase === 'burying' && gameState.myIndex === gameState.bankerIndex) {
       if (burySelectedIds.has(card.id)) el.classList.add('selected');
+    } else if (preserveSelected && gameState.selectedCardIds.has(card.id)) {
+      el.classList.add('selected');
     }
     container.appendChild(el);
+    newCardEls.push(el);
   });
+
+  if (prevRects && prevRects.size > 0 && newCardEls.length > 0) {
+    newCardEls.forEach(el => {
+      const prev = prevRects.get(el.dataset.cardId);
+      if (!prev) return;
+      const next = el.getBoundingClientRect();
+      const dx = prev.left - next.left;
+      const dy = prev.top - next.top;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+      el.style.transition = 'none';
+      el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+    });
+    // 强制一次重排后再开启 0.3s FLIP 平滑过渡
+    void container.offsetWidth;
+    requestAnimationFrame(() => {
+      newCardEls.forEach(el => {
+        if (!el.style.transform) return;
+        el.classList.add('hl-sorting');
+        el.style.transition = '';
+        el.style.transform = '';
+        setTimeout(() => {
+          el.classList.remove('hl-sorting');
+        }, 320);
+      });
+    });
+  }
 
   const mainCount = gameState.myHand.filter(c => isMain(c)).length;
   document.getElementById('self-count').textContent = `${gameState.myHand.length}张（主牌${mainCount}张）`;
@@ -1378,8 +1562,46 @@ function sortHand(hand) {
   }
 
   const suitOrder = getSuitOrder();
+  const groupCounts = new Map();
+  if (handSortMode === 'type') {
+    hand.forEach(c => {
+      const k = `${isMain(c) ? '__main__' : c.suit}|${c.value}`;
+      groupCounts.set(k, (groupCounts.get(k) || 0) + 1);
+    });
+  }
+
+  function cardPowerCmp(a, b) {
+    const aMain = isMain(a);
+    const bMain = isMain(b);
+    if (aMain !== bMain) return aMain ? -1 : 1;
+    if (aMain && bMain) {
+      const wa = mainWeight(a);
+      const wb = mainWeight(b);
+      if (wa !== wb) return wb - wa;
+    } else {
+      const vDiff = (valueOrder[b.value] || 0) - (valueOrder[a.value] || 0);
+      if (vDiff !== 0) return vDiff;
+    }
+    if (!a.isJoker && !b.isJoker && a.suit !== b.suit) {
+      const sa = suitOrder[a.suit] || 9;
+      const sb = suitOrder[b.suit] || 9;
+      if (sa !== sb) return sa - sb;
+    }
+    return (valueOrder[b.value] || 0) - (valueOrder[a.value] || 0);
+  }
 
   return [...hand].sort((a, b) => {
+    if (handSortMode === 'power') {
+      return cardPowerCmp(a, b);
+    }
+
+    if (handSortMode === 'type') {
+      const ca = Math.min(3, groupCounts.get(`${isMain(a) ? '__main__' : a.suit}|${a.value}`) || 1);
+      const cb = Math.min(3, groupCounts.get(`${isMain(b) ? '__main__' : b.suit}|${b.value}`) || 1);
+      if (ca !== cb) return cb - ca;
+      return cardPowerCmp(a, b);
+    }
+
     const aMain = isMain(a);
     const bMain = isMain(b);
 
@@ -1609,10 +1831,13 @@ function handleCardsPlayed(msg) {
   if (overlay && overlay.classList.contains('show')) renderCardCounter();
 }
 
-function showPlayedCards(slot, cards) {
+function showPlayedCards(slot, cards, opts = {}) {
   const area = document.getElementById(`played-${slot}`);
   if (!area) return;
   area.innerHTML = '';
+  area.classList.remove('trick-gathering', 'card-fly-in-top', 'card-fly-in-bottom', 'card-fly-in-left', 'card-fly-in-right');
+  area.style.transform = '';
+  area.style.opacity = '';
 
   cards.forEach((card, idx) => {
     const el = createCardEl(card, {
@@ -1628,15 +1853,89 @@ function showPlayedCards(slot, cards) {
     area.appendChild(el);
   });
 
+  if (opts.animate !== false && !isReducedMotionPref()) {
+    void area.offsetWidth;
+    area.classList.add(`card-fly-in-${slot}`);
+    setTimeout(() => {
+      area.classList.remove(`card-fly-in-${slot}`);
+    }, 280);
+  }
+
   gameState.playedCards[slot] = cards;
 }
 
 function clearPlayedCards() {
+  if (trickGatherTimer) {
+    clearTimeout(trickGatherTimer);
+    trickGatherTimer = null;
+  }
   ['top', 'bottom', 'left', 'right'].forEach(slot => {
     const el = document.getElementById(`played-${slot}`);
-    if (el) el.innerHTML = '';
+    if (el) {
+      el.innerHTML = '';
+      el.classList.remove('trick-gathering', 'card-fly-in-top', 'card-fly-in-bottom', 'card-fly-in-left', 'card-fly-in-right');
+      el.style.transform = '';
+      el.style.opacity = '';
+    }
   });
   gameState.playedCards = {};
+}
+
+function getSlotGatherVector(slot) {
+  switch (slot) {
+    case 'top':    return { x: 0, y: -90 };
+    case 'bottom': return { x: 0, y: 90 };
+    case 'left':   return { x: -110, y: 0 };
+    case 'right':  return { x: 110, y: 0 };
+    default:       return { x: 0, y: 0 };
+  }
+}
+
+function playTrickScoreFloat(winnerSlot, roundScore, winnerIsBankerTeam) {
+  const zone = document.getElementById('playZone');
+  if (!zone || !roundScore || roundScore <= 0) return;
+  const chip = document.createElement('div');
+  chip.className = `trick-score-float${winnerIsBankerTeam ? '' : ' is-idle'}`;
+  chip.textContent = `+${roundScore} 分`;
+  zone.appendChild(chip);
+
+  if (isReducedMotionPref()) {
+    chip.classList.add('show');
+    setTimeout(() => { if (chip.parentNode) chip.parentNode.removeChild(chip); }, 950);
+    return;
+  }
+
+  const vec = getSlotGatherVector(winnerSlot);
+  requestAnimationFrame(() => {
+    chip.classList.add('show');
+    chip.style.transform = `translate(calc(-50% + ${vec.x}px), calc(-50% + ${vec.y}px)) scale(1.06)`;
+  });
+  setTimeout(() => {
+    chip.classList.add('fade');
+  }, 560);
+  setTimeout(() => {
+    if (chip.parentNode) chip.parentNode.removeChild(chip);
+  }, 1050);
+}
+
+function triggerTrickGatherAnimation(winnerSlot) {
+  const infoEl = document.getElementById(`info-${winnerSlot}`);
+  if (infoEl) {
+    infoEl.classList.remove('trick-winner-pulse');
+    void infoEl.offsetWidth;
+    infoEl.classList.add('trick-winner-pulse');
+    setTimeout(() => infoEl.classList.remove('trick-winner-pulse'), 760);
+  }
+  if (isReducedMotionPref()) return;
+  const vec = getSlotGatherVector(winnerSlot);
+  ['top', 'bottom', 'left', 'right'].forEach(slot => {
+    const el = document.getElementById(`played-${slot}`);
+    if (!el || !el.children.length) return;
+    el.classList.add('trick-gathering');
+    el.style.transform = (slot === 'left' || slot === 'right')
+      ? `translate(${vec.x * 0.55}px, calc(-50% + ${vec.y * 0.55}px)) scale(0.32)`
+      : `translate(calc(-50% + ${vec.x * 0.55}px), ${vec.y * 0.55}px) scale(0.32)`;
+  });
 }
 
 // ===================== 回合管理 =====================
@@ -1687,6 +1986,23 @@ function handleRoundEnd(msg) {
   if (btn) btn.style.display = 'block';
 
   const teamLabel = winnerIsBankerTeam ? '庄家' : '闲家';
+  const winnerPlayer = gameState.players && gameState.players[winner];
+  const winnerSlot = winner === gameState.myIndex
+    ? 'bottom'
+    : ((winnerPlayer && winnerPlayer.position) ? getRelativeSlot(winnerPlayer.position) : 'top');
+
+  if (trickGatherTimer) {
+    clearTimeout(trickGatherTimer);
+    trickGatherTimer = null;
+  }
+  trickGatherTimer = setTimeout(() => {
+    trickGatherTimer = null;
+    triggerTrickGatherAnimation(winnerSlot);
+    if (roundScore > 0) {
+      playTrickScoreFloat(winnerSlot, roundScore, winnerIsBankerTeam);
+    }
+  }, 550);
+
   if (roundScore > 0) {
     if (winnerIsBankerTeam) {
       addMessage('系统', `${winnerName}（${teamLabel}）赢得本轮，本轮${roundScore}分归庄家。闲家总分：${idleScore}`);
@@ -1721,6 +2037,10 @@ function handleGameEnd(msg) {
   closeExitGameModal();
   setExitGameBtnVisible(false);
   clearPlayTurnCountdown();
+  if (trickGatherTimer) {
+    clearTimeout(trickGatherTimer);
+    trickGatherTimer = null;
+  }
   resetHandDragState();
   gameState.selectedCardIds = new Set();
   gameState.phase = 'end';
@@ -2206,6 +2526,11 @@ document.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Escape') {
+    const sortMenu = document.getElementById('sortModeMenu');
+    if (sortMenu && sortMenu.classList.contains('show')) {
+      closeSortModeMenu();
+      return;
+    }
     const ccOverlay = document.getElementById('cardCounterOverlay');
     if (ccOverlay && ccOverlay.classList.contains('show')) {
       if (typeof toggleCardCounter === 'function') toggleCardCounter(false);

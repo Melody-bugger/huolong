@@ -487,6 +487,10 @@ function initBoardGameUtils({ game, prefix, cap, socketName }) {
               try { ws.close(); } catch (_) {}
               return;
             }
+            if (msg && (msg.type === 'friendInvite' || msg.type === 'friendInviteResult' || msg.type === 'friendNotice')) {
+              if (typeof window.handleFriendWsMessage === 'function') window.handleFriendWsMessage(msg);
+              return;
+            }
             if (this._onMessage) this._onMessage(msg);
           } catch (_) {}
         };
@@ -2464,10 +2468,594 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
 
   window.openBoardRulesModal = openBoardRulesModal;
 
+  // ===================== 好友系统与约战弹窗（NF-1） =====================
+  let _friendsTab = 'list'; // list | pending | add
+  let _friendsData = { friends: [], incoming: [], outgoing: [], pendingCount: 0 };
+  let _inviteBarTimer = null;
+  let _activeInvite = null;
+
+  function ensureFriendsStyles() {
+    if (document.getElementById('siteFriendsStyle')) return;
+    const style = document.createElement('style');
+    style.id = 'siteFriendsStyle';
+    style.textContent = `
+      .friends-entry-btn { position: relative; }
+      .friends-entry-btn.has-red-dot::after {
+        content: '';
+        position: absolute;
+        top: 2px;
+        right: 2px;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #ef4444;
+        box-shadow: 0 0 0 2px var(--panel-bg, #121826);
+      }
+      .site-friends-overlay {
+        position: fixed;
+        inset: 0;
+        background: var(--panel-overlay, rgba(0, 0, 0, 0.58));
+        backdrop-filter: blur(5px);
+        -webkit-backdrop-filter: blur(5px);
+        display: none;
+        align-items: center;
+        justify-content: center;
+        z-index: 14000;
+        padding: 12px;
+      }
+      .site-friends-overlay.show { display: flex; }
+      .site-friends-box {
+        width: min(500px, 95vw);
+        max-height: 88dvh;
+        display: flex;
+        flex-direction: column;
+        background: var(--panel-bg, #161d2e);
+        border: 1px solid var(--panel-border, rgba(207, 169, 78, 0.45));
+        border-radius: 14px;
+        color: var(--panel-text, #f1f5f9);
+        box-shadow: 0 20px 48px var(--panel-shadow, rgba(0, 0, 0, 0.48));
+        overflow: hidden;
+      }
+      .site-friends-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--panel-divider, rgba(128, 128, 128, 0.22));
+      }
+      .site-friends-title {
+        font-size: 16px;
+        font-weight: 700;
+        color: var(--panel-title, var(--gold-light, #f2d06b));
+      }
+      .site-friends-close {
+        border: 1px solid var(--panel-btn-border, rgba(128, 128, 128, 0.35));
+        background: var(--panel-btn-bg, transparent);
+        color: var(--panel-text, inherit);
+        border-radius: 6px;
+        padding: 4px 10px;
+        cursor: pointer;
+        font-size: 12px;
+      }
+      .site-friends-tabs {
+        display: flex;
+        gap: 6px;
+        padding: 10px 14px 6px;
+      }
+      .site-friends-tab {
+        flex: 1;
+        padding: 7px 6px;
+        border-radius: 8px;
+        border: 1px solid var(--panel-field-border, rgba(128, 128, 128, 0.28));
+        background: var(--panel-field-bg, rgba(128, 128, 128, 0.08));
+        color: var(--panel-text, inherit);
+        cursor: pointer;
+        font-size: 12.5px;
+      }
+      .site-friends-tab.active {
+        background: var(--panel-btn-bg, rgba(207, 169, 78, 0.24));
+        border-color: var(--panel-border, rgba(207, 169, 78, 0.65));
+        color: var(--panel-title, var(--gold-light, #f2d06b));
+        font-weight: 700;
+      }
+      .site-friends-body {
+        padding: 8px 14px 14px;
+        overflow-y: auto;
+        flex: 1;
+        min-height: 160px;
+      }
+      .sf-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        margin-bottom: 7px;
+        border-radius: 10px;
+        background: var(--panel-field-bg, rgba(128, 128, 128, 0.08));
+        border: 1px solid var(--panel-field-border, rgba(128, 128, 128, 0.2));
+      }
+      .sf-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        flex-shrink: 0;
+        background: #94a3b8;
+      }
+      .sf-dot.online { background: #22c55e; box-shadow: 0 0 6px rgba(34, 197, 94, 0.6); }
+      .sf-info { flex: 1; min-width: 0; }
+      .sf-name {
+        font-size: 13.5px;
+        font-weight: 600;
+        color: var(--panel-text, inherit);
+        cursor: pointer;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .sf-sub { font-size: 11px; color: var(--panel-dim, #94a3b8); margin-top: 2px; }
+      .sf-actions { display: flex; gap: 5px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
+      .sf-btn {
+        padding: 4px 9px;
+        font-size: 11.5px;
+        border-radius: 6px;
+        cursor: pointer;
+        border: 1px solid var(--panel-btn-border, rgba(128, 128, 128, 0.35));
+        background: var(--panel-btn-bg, rgba(207, 169, 78, 0.16));
+        color: var(--panel-title, var(--panel-text, inherit));
+        white-space: nowrap;
+      }
+      .sf-btn.danger { color: #ef4444; border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.1); }
+      .sf-search-row { display: flex; gap: 8px; margin-bottom: 10px; }
+      .sf-input {
+        flex: 1;
+        min-width: 0;
+        padding: 7px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--panel-field-border, rgba(128, 128, 128, 0.32));
+        background: var(--panel-field-bg, rgba(128, 128, 128, 0.08));
+        color: var(--panel-text, inherit);
+        font-size: 13px;
+      }
+      .sf-empty { text-align: center; padding: 24px 8px; font-size: 12.5px; color: var(--panel-dim, #94a3b8); }
+      .sf-invite-select {
+        padding: 3px 5px;
+        border-radius: 6px;
+        font-size: 11px;
+        border: 1px solid var(--panel-field-border, rgba(128, 128, 128, 0.32));
+        background: var(--panel-field-bg, rgba(128, 128, 128, 0.1));
+        color: var(--panel-text, inherit);
+      }
+      .site-invite-toast {
+        position: fixed;
+        top: 14px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: min(420px, 94vw);
+        background: var(--panel-bg, #161d2e);
+        border: 1.5px solid var(--panel-border, rgba(207, 169, 78, 0.65));
+        color: var(--panel-text, #f1f5f9);
+        border-radius: 12px;
+        padding: 10px 14px;
+        box-shadow: 0 12px 32px var(--panel-shadow, rgba(0, 0, 0, 0.45));
+        z-index: 15000;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        font-size: 13px;
+      }
+      .site-invite-toast-btns { display: flex; gap: 6px; }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function formatLastSeen(ts) {
+    if (!ts) return '离线';
+    const diffSec = Math.max(0, Math.floor((Date.now() - Number(ts)) / 1000));
+    if (diffSec < 60) return '刚刚在线';
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前在线`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前在线`;
+    return `${Math.floor(diffSec / 86400)} 天前在线`;
+  }
+
+  function updateFriendsBadge(count) {
+    const hasPending = Number(count) > 0;
+    document.querySelectorAll('#siteFriendsBtn, .friends-entry-btn').forEach(btn => {
+      btn.classList.toggle('has-red-dot', hasPending);
+    });
+    const tabBtn = document.getElementById('sfTabPending');
+    if (tabBtn) tabBtn.textContent = hasPending ? `待处理 (${count})` : '待处理';
+  }
+
+  function injectFriendsEntryButton() {
+    if (!getSiteToken()) return;
+    if (document.getElementById('siteFriendsBtn')) return;
+    const checkinBtn = document.getElementById('dailyCheckinBtn') || document.querySelector('.checkin-entry-btn');
+    if (!checkinBtn || !checkinBtn.parentNode) return;
+    ensureFriendsStyles();
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'siteFriendsBtn';
+    btn.className = `${checkinBtn.className.replace(/\bcheckin-entry-btn\b/g, '').replace(/\bhas-red-dot\b/g, '').trim()} friends-entry-btn`;
+    btn.textContent = '👥 好友';
+    btn.addEventListener('click', () => openFriendsModal('list'));
+    checkinBtn.after(btn);
+  }
+
+  async function refreshFriendsData() {
+    if (!getSiteToken()) return null;
+    try {
+      const res = await authFetch('/api/friends');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) return null;
+      _friendsData = data;
+      updateFriendsBadge(data.pendingCount || 0);
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function ensureFriendsModal() {
+    let overlay = document.getElementById('siteFriendsOverlay');
+    if (overlay) return overlay;
+    ensureFriendsStyles();
+    overlay = document.createElement('div');
+    overlay.id = 'siteFriendsOverlay';
+    overlay.className = 'site-friends-overlay';
+    overlay.innerHTML = `
+      <div class="site-friends-box" role="dialog" aria-label="好友系统">
+        <div class="site-friends-head">
+          <div class="site-friends-title">👥 好友与约战</div>
+          <button type="button" class="site-friends-close" id="sfCloseBtn">关闭</button>
+        </div>
+        <div class="site-friends-tabs">
+          <button type="button" class="site-friends-tab" data-sf-tab="list" id="sfTabList">好友列表</button>
+          <button type="button" class="site-friends-tab" data-sf-tab="pending" id="sfTabPending">待处理</button>
+          <button type="button" class="site-friends-tab" data-sf-tab="add" id="sfTabAdd">添加好友</button>
+        </div>
+        <div class="site-friends-body" id="sfBody"></div>
+      </div>
+    `;
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) overlay.classList.remove('show');
+    });
+    document.body.appendChild(overlay);
+    overlay.querySelector('#sfCloseBtn').addEventListener('click', () => overlay.classList.remove('show'));
+    overlay.querySelectorAll('[data-sf-tab]').forEach(tab => {
+      tab.addEventListener('click', () => {
+        _friendsTab = tab.dataset.sfTab;
+        renderFriendsModalBody();
+      });
+    });
+    return overlay;
+  }
+
+  function currentLobbyGameKey() {
+    const p = (location.pathname || '').toLowerCase();
+    if (p.includes('/gomoku/')) return 'gomoku';
+    if (p.includes('/xiangqi/')) return 'xiangqi';
+    if (p.includes('/go/')) return 'go';
+    return 'huolong';
+  }
+
+  function renderFriendsModalBody() {
+    const overlay = ensureFriendsModal();
+    overlay.querySelectorAll('[data-sf-tab]').forEach(tab => {
+      tab.classList.toggle('active', tab.dataset.sfTab === _friendsTab);
+    });
+    const body = overlay.querySelector('#sfBody');
+    if (!body) return;
+
+    if (_friendsTab === 'list') {
+      const list = _friendsData.friends || [];
+      if (list.length === 0) {
+        body.innerHTML = '<div class="sf-empty">暂无好友，切到「添加好友」搜索玩家名添加吧！</div>';
+        return;
+      }
+      const defGame = currentLobbyGameKey();
+      body.innerHTML = list.map(f => {
+        const sub = f.online
+          ? (f.roomId ? `在线 · ${escapeHtml(f.gameLabel || '')} ${f.roomId}号房${f.status === 'playing' ? '（对局中）' : ''}` : `在线 · ${escapeHtml(f.gameLabel || '大厅')}`)
+          : escapeHtml(formatLastSeen(f.lastSeenAt));
+        const vipMark = f.vip ? ' 👑' : '';
+        const inviteHtml = f.online
+          ? `<select class="sf-invite-select" data-sf-game="${escapeHtml(f.username)}" aria-label="选择约战游戏">
+               <option value="huolong" ${defGame === 'huolong' ? 'selected' : ''}>攉龙</option>
+               <option value="gomoku" ${defGame === 'gomoku' ? 'selected' : ''}>五子棋</option>
+               <option value="xiangqi" ${defGame === 'xiangqi' ? 'selected' : ''}>象棋</option>
+               <option value="go" ${defGame === 'go' ? 'selected' : ''}>围棋</option>
+             </select>
+             <button type="button" class="sf-btn" data-sf-invite="${escapeHtml(f.username)}">⚔️ 约战</button>`
+          : '';
+        return `
+          <div class="sf-row">
+            <span class="sf-dot ${f.online ? 'online' : ''}"></span>
+            <div class="sf-info">
+              <div class="sf-name" data-sf-summary="${escapeHtml(f.username)}" title="点击查看战绩摘要">${escapeHtml(f.username)}${vipMark} ${renderRankBadge(f.rank || f.score)}</div>
+              <div class="sf-sub">${sub}</div>
+            </div>
+            <div class="sf-actions">
+              ${inviteHtml}
+              <button type="button" class="sf-btn danger" data-sf-remove="${escapeHtml(f.username)}">删除</button>
+            </div>
+          </div>`;
+      }).join('');
+
+      body.querySelectorAll('[data-sf-summary]').forEach(el => {
+        el.addEventListener('click', () => showFriendSummaryToast(el.dataset.sfSummary));
+      });
+      body.querySelectorAll('[data-sf-invite]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const target = btn.dataset.sfInvite;
+          const sel = Array.from(body.querySelectorAll('.sf-invite-select')).find(s => s.dataset.sfGame === target);
+          sendFriendBattleInvite(target, sel ? sel.value : 'huolong');
+        });
+      });
+      body.querySelectorAll('[data-sf-remove]').forEach(btn => {
+        btn.addEventListener('click', () => removeFriendAction(btn.dataset.sfRemove));
+      });
+      return;
+    }
+
+    if (_friendsTab === 'pending') {
+      const incoming = _friendsData.incoming || [];
+      const outgoing = _friendsData.outgoing || [];
+      if (incoming.length === 0 && outgoing.length === 0) {
+        body.innerHTML = '<div class="sf-empty">暂无待处理的好友请求</div>';
+        return;
+      }
+      const inHtml = incoming.map(r => `
+        <div class="sf-row">
+          <div class="sf-info">
+            <div class="sf-name">${escapeHtml(r.username)} ${renderRankBadge(r.rank || r.score)}</div>
+            <div class="sf-sub">请求添加你为好友</div>
+          </div>
+          <div class="sf-actions">
+            <button type="button" class="sf-btn" data-sf-acc="${escapeHtml(r.username)}">同意</button>
+            <button type="button" class="sf-btn danger" data-sf-rej="${escapeHtml(r.username)}">拒绝</button>
+          </div>
+        </div>`).join('');
+      const outHtml = outgoing.map(r => `
+        <div class="sf-row">
+          <div class="sf-info">
+            <div class="sf-name">${escapeHtml(r.username)} ${renderRankBadge(r.rank || r.score)}</div>
+            <div class="sf-sub">等待对方确认…</div>
+          </div>
+        </div>`).join('');
+      body.innerHTML = `${inHtml}${outHtml}`;
+      body.querySelectorAll('[data-sf-acc]').forEach(btn => {
+        btn.addEventListener('click', () => respondFriendAction(btn.dataset.sfAcc, 'accept'));
+      });
+      body.querySelectorAll('[data-sf-rej]').forEach(btn => {
+        btn.addEventListener('click', () => respondFriendAction(btn.dataset.sfRej, 'reject'));
+      });
+      return;
+    }
+
+    body.innerHTML = `
+      <div class="sf-search-row">
+        <input type="text" class="sf-input" id="sfSearchInput" maxlength="20" placeholder="输入玩家用户名搜索">
+        <button type="button" class="sf-btn" id="sfSearchBtn">搜索</button>
+      </div>
+      <div id="sfSearchResults"><div class="sf-empty">输入关键词查找好友</div></div>
+    `;
+    const input = body.querySelector('#sfSearchInput');
+    const runSearch = () => searchFriendCandidates(input.value);
+    body.querySelector('#sfSearchBtn').addEventListener('click', runSearch);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
+  }
+
+  async function searchFriendCandidates(keyword) {
+    const out = document.getElementById('sfSearchResults');
+    if (!out) return;
+    const q = String(keyword || '').trim();
+    if (!q) {
+      out.innerHTML = '<div class="sf-empty">请输入玩家用户名</div>';
+      return;
+    }
+    try {
+      const res = await authFetch(`/api/friends/search?q=${encodeURIComponent(q)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        out.innerHTML = `<div class="sf-empty">${escapeHtml(data.message || '搜索失败')}</div>`;
+        return;
+      }
+      const list = data.results || [];
+      if (list.length === 0) {
+        out.innerHTML = '<div class="sf-empty">未找到匹配的玩家</div>';
+        return;
+      }
+      out.innerHTML = list.map(u => {
+        let act = `<button type="button" class="sf-btn" data-sf-add="${escapeHtml(u.username)}">添加</button>`;
+        if (u.relation === 'friend') act = '<span class="sf-sub">已是好友</span>';
+        else if (u.relation === 'outgoing') act = '<span class="sf-sub">已申请</span>';
+        else if (u.relation === 'incoming') act = `<button type="button" class="sf-btn" data-sf-acc="${escapeHtml(u.username)}">同意</button>`;
+        return `
+          <div class="sf-row">
+            <span class="sf-dot ${u.online ? 'online' : ''}"></span>
+            <div class="sf-info">
+              <div class="sf-name">${escapeHtml(u.username)} ${renderRankBadge(u.rank || u.score)}</div>
+              <div class="sf-sub">积分 ${Number(u.score) || 0}</div>
+            </div>
+            <div class="sf-actions">${act}</div>
+          </div>`;
+      }).join('');
+      out.querySelectorAll('[data-sf-add]').forEach(btn => {
+        btn.addEventListener('click', () => sendFriendReqAction(btn.dataset.sfAdd, q));
+      });
+      out.querySelectorAll('[data-sf-acc]').forEach(btn => {
+        btn.addEventListener('click', () => respondFriendAction(btn.dataset.sfAcc, 'accept'));
+      });
+    } catch (_) {
+      out.innerHTML = '<div class="sf-empty">网络异常，请稍后重试</div>';
+    }
+  }
+
+  async function sendFriendReqAction(target, refreshQuery) {
+    try {
+      const res = await authFetch('/api/friends/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target })
+      });
+      const data = await res.json().catch(() => ({}));
+      notifySafe(data.message || (data.ok ? '已发送请求' : '操作失败'), data.ok ? 'success' : 'error');
+      await refreshFriendsData();
+      if (refreshQuery) searchFriendCandidates(refreshQuery);
+    } catch (_) {}
+  }
+
+  async function respondFriendAction(from, action) {
+    try {
+      const res = await authFetch('/api/friends/respond', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from, action })
+      });
+      const data = await res.json().catch(() => ({}));
+      notifySafe(data.message || (data.ok ? '操作成功' : '操作失败'), data.ok ? 'success' : 'error');
+      await refreshFriendsData();
+      renderFriendsModalBody();
+    } catch (_) {}
+  }
+
+  async function removeFriendAction(target) {
+    try {
+      const res = await authFetch('/api/friends/remove', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target })
+      });
+      const data = await res.json().catch(() => ({}));
+      notifySafe(data.message || '已删除', data.ok ? 'info' : 'error');
+      await refreshFriendsData();
+      renderFriendsModalBody();
+    } catch (_) {}
+  }
+
+  async function showFriendSummaryToast(username) {
+    try {
+      const res = await authFetch(`/api/friends/${encodeURIComponent(username)}/summary`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok || !data.summary) return;
+      const s = data.summary;
+      notifySafe(`${s.username} · ${s.rank ? s.rank.name : ''} · 积分 ${s.score} · ${s.totalMatches} 场 / 胜率 ${s.winRate}%`, 'info', 3600);
+    } catch (_) {}
+  }
+
+  async function sendFriendBattleInvite(target, game) {
+    try {
+      const res = await authFetch('/api/friends/invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, game })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        notifySafe(data.message || '发起约战失败', 'error');
+        return;
+      }
+      notifySafe(`已向 ${target} 发送 ${data.gameLabel} 约战，正在进入房间 ${data.roomId}…`, 'success', 2000);
+      if (data.url) {
+        setTimeout(() => { location.href = data.url; }, 300);
+      }
+    } catch (_) {}
+  }
+
+  function hideInviteToast() {
+    if (_inviteBarTimer) { clearInterval(_inviteBarTimer); _inviteBarTimer = null; }
+    _activeInvite = null;
+    const el = document.getElementById('siteInviteToast');
+    if (el) el.remove();
+  }
+
+  function showInviteToast(msg) {
+    hideInviteToast();
+    ensureFriendsStyles();
+    _activeInvite = msg;
+    const el = document.createElement('div');
+    el.id = 'siteInviteToast';
+    el.className = 'site-invite-toast';
+    const render = () => {
+      if (!_activeInvite) return;
+      const remain = Math.max(0, Math.ceil((_activeInvite.expiresAt - Date.now()) / 1000));
+      if (remain <= 0) { hideInviteToast(); return; }
+      el.innerHTML = `
+        <span>⚔️ <strong>${escapeHtml(_activeInvite.from)}</strong> 邀你来一局 <strong>${escapeHtml(_activeInvite.gameLabel || _activeInvite.game)}</strong>（${remain}s）</span>
+        <span class="site-invite-toast-btns">
+          <button type="button" class="sf-btn" id="siAccept">接受</button>
+          <button type="button" class="sf-btn danger" id="siReject">拒绝</button>
+        </span>`;
+      el.querySelector('#siAccept').addEventListener('click', () => respondBattleInvite(_activeInvite.inviteId, true));
+      el.querySelector('#siReject').addEventListener('click', () => respondBattleInvite(_activeInvite.inviteId, false));
+    };
+    document.body.appendChild(el);
+    render();
+    _inviteBarTimer = setInterval(render, 1000);
+  }
+
+  async function respondBattleInvite(inviteId, accept) {
+    hideInviteToast();
+    try {
+      const res = await authFetch('/api/friends/invite/respond', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ inviteId, accept: !!accept })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        notifySafe(data.message || '邀请已失效', 'error');
+        return;
+      }
+      if (accept && data.url) {
+        location.href = data.url;
+      }
+    } catch (_) {}
+  }
+
+  function notifySafe(text, type, duration) {
+    if (typeof window.showNotification === 'function') {
+      window.showNotification(text, type || 'info', duration || 2500);
+    }
+  }
+
+  async function openFriendsModal(defaultTab) {
+    if (!getSiteToken()) return;
+    if (defaultTab) _friendsTab = defaultTab;
+    const overlay = ensureFriendsModal();
+    overlay.classList.add('show');
+    await refreshFriendsData();
+    renderFriendsModalBody();
+  }
+
+  function handleFriendWsMessage(msg) {
+    if (!msg) return;
+    if (msg.type === 'friendInvite') {
+      showInviteToast(msg);
+      return;
+    }
+    if (msg.type === 'friendInviteResult') {
+      notifySafe(msg.message || (msg.accepted ? '好友已接受约战' : '好友拒绝了约战'), msg.accepted ? 'success' : 'info', 3000);
+      return;
+    }
+    if (msg.type === 'friendNotice') {
+      notifySafe(msg.message || '好友动态提醒', 'info', 3000);
+      refreshFriendsData().then(() => {
+        const ov = document.getElementById('siteFriendsOverlay');
+        if (ov && ov.classList.contains('show')) renderFriendsModalBody();
+      });
+    }
+  }
+
+  window.openFriendsModal = openFriendsModal;
+  window.handleFriendWsMessage = handleFriendWsMessage;
+
   // Esc 键统一关闭全局弹窗
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    ['siteThemeOverlay', 'siteRulesOverlay', 'siteAdminOverlay', 'siteCheckinOverlay', 'siteStatsOverlay'].forEach(id => {
+    ['siteThemeOverlay', 'siteRulesOverlay', 'siteAdminOverlay', 'siteCheckinOverlay', 'siteStatsOverlay', 'siteFriendsOverlay'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.classList.remove('show');
     });
@@ -2482,6 +3070,8 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
     }
     if (getSiteToken()) {
       refreshCheckinBadge();
+      injectFriendsEntryButton();
+      refreshFriendsData();
       authFetch('/api/profile')
         .then(r => r.json())
         .then(data => {
