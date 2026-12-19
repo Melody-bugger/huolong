@@ -79,6 +79,7 @@ function attach(app, server, deps) {
     clearTurnTimer,
     resetDrawState,
     checkReconnect,
+    findOrCreateEmptyRoom,
     createBoardHandlers,
     setupWebSocket
   } = createBoardRoomInfra({
@@ -622,7 +623,7 @@ function attach(app, server, deps) {
     console.log('[xiangqi] Pikafish 未找到，机器人使用内置 JS AI（见 app/engines/pikafish/README.md）');
   }
 
-  return { name: 'xiangqi', wss, rooms, getAllRooms, checkReconnect };
+  return { name: 'xiangqi', wss, rooms, getAllRooms, checkReconnect, createInviteRoom: findOrCreateEmptyRoom };
 }
 
 module.exports = { attach };

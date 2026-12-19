@@ -129,6 +129,7 @@ function attach(app, server, deps) {
     clearTurnTimer,
     resetDrawState,
     checkReconnect,
+    findOrCreateEmptyRoom,
     createBoardHandlers,
     setupWebSocket
   } = createBoardRoomInfra({
@@ -673,7 +674,7 @@ function attach(app, server, deps) {
     console.log('[go] KataGo 未找到，机器人使用内置 JS AI（见 app/engines/katago/README.md）');
   }
 
-  return { name: 'go', wss, rooms, getAllRooms, checkReconnect };
+  return { name: 'go', wss, rooms, getAllRooms, checkReconnect, createInviteRoom: findOrCreateEmptyRoom };
 }
 
 module.exports = { attach };

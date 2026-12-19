@@ -2929,7 +2929,14 @@ function checkReconnect(username) {
     return { canReconnect: false };
   }
 
-  return { name: 'huolong', wss, rooms, getAllRooms, checkReconnect };
+  function createInviteRoom(creator) {
+    const id = allocatePrivateRoomId();
+    if (!id) return null;
+    rooms[id] = createRoomRecord(id, { isPrivate: true, password: '', creator: creator || null });
+    return id;
+  }
+
+  return { name: 'huolong', wss, rooms, getAllRooms, checkReconnect, createInviteRoom };
 }
 
 module.exports = { attach };

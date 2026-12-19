@@ -809,6 +809,10 @@ class GameSocket {
             try { ws.close(); } catch (_) {}
             return;
           }
+          if (msg && (msg.type === 'friendInvite' || msg.type === 'friendInviteResult' || msg.type === 'friendNotice')) {
+            if (typeof window.handleFriendWsMessage === 'function') window.handleFriendWsMessage(msg);
+            return;
+          }
           if (this._onMessage) this._onMessage(msg);
         } catch (err) {
           console.warn('[WS] 解析消息失败', err);

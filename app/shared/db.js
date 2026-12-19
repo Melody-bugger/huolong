@@ -106,6 +106,17 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
       updated_at TEXT NOT NULL DEFAULT '',
       updated_by TEXT NOT NULL DEFAULT ''
     );
+
+    CREATE TABLE IF NOT EXISTS friends (
+      user_id TEXT NOT NULL,
+      friend_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, friend_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_friends_friend ON friends(friend_id, status);
+    CREATE INDEX IF NOT EXISTS idx_friends_user_created ON friends(user_id, created_at);
   `);
 
   // 自动迁移并清理已废弃列（allowed_games / bot_access / card_counter 直接移除；ai_help 合并入 vip 后移除）
@@ -304,6 +315,51 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
     VALUES (?, ?, ?, ?, ?, ?)
   `);
   const stmtRecentFeedbacks = db.prepare('SELECT * FROM feedbacks ORDER BY id DESC LIMIT ?');
+
+  const stmtFriendGet = db.prepare('SELECT user_id, friend_id, status, created_at, updated_at FROM friends WHERE user_id = ? AND friend_id = ?');
+  const stmtFriendInsert = db.prepare(`
+    INSERT INTO friends (user_id, friend_id, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(user_id, friend_id) DO UPDATE SET
+      status = excluded.status,
+      updated_at = excluded.updated_at
+  `);
+  const stmtFriendDelete = db.prepare('DELETE FROM friends WHERE user_id = ? AND friend_id = ?');
+  const stmtFriendCountDaily = db.prepare('SELECT COUNT(*) AS cnt FROM friends WHERE user_id = ? AND created_at LIKE ?');
+  const stmtFriendsAccepted = db.prepare(`
+    SELECT f.friend_id AS username, f.updated_at, u.score, u.vip, u.banned,
+           (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.username = f.friend_id) AS last_seen_at
+    FROM friends f
+    INNER JOIN users u ON u.username = f.friend_id
+    WHERE f.user_id = ? AND f.status = 'accepted' AND u.banned = 0
+    ORDER BY u.score DESC, f.friend_id ASC
+  `);
+  const stmtFriendsIncoming = db.prepare(`
+    SELECT f.user_id AS username, f.created_at, u.score, u.vip
+    FROM friends f
+    INNER JOIN users u ON u.username = f.user_id
+    WHERE f.friend_id = ? AND f.status = 'pending' AND u.banned = 0
+    ORDER BY f.created_at DESC
+  `);
+  const stmtFriendsOutgoing = db.prepare(`
+    SELECT f.friend_id AS username, f.created_at, u.score, u.vip
+    FROM friends f
+    INNER JOIN users u ON u.username = f.friend_id
+    WHERE f.user_id = ? AND f.status = 'pending' AND u.banned = 0
+    ORDER BY f.created_at DESC
+  `);
+  const stmtSearchFriendCandidates = db.prepare(`
+    SELECT username, score, vip FROM users
+    WHERE banned = 0 AND username != ? AND LOWER(username) LIKE ? ESCAPE '\\'
+    ORDER BY score DESC, username ASC
+    LIMIT ?
+  `);
+  const stmtUserMatchesSummary = db.prepare(`
+    SELECT m.winner, m.score_changes_json
+    FROM match_records m
+    INNER JOIN match_players mp ON mp.match_id = m.id
+    WHERE mp.username = ?
+  `);
 
   // 若存量 match_records 尚未写入 match_players，启动时自动回填一次
   try {
@@ -693,6 +749,172 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
           createdAt: r.created_at
         };
       });
+    },
+    sendFriendRequest(fromUser, toUser, todayDateStr, dailyLimit = 20) {
+      const from = String(fromUser || '').trim();
+      const to = String(toUser || '').trim();
+      if (!from || !to) return { ok: false, code: 'invalid', message: '用户名不能为空' };
+      if (from === to) return { ok: false, code: 'self', message: '不能添加自己为好友' };
+
+      const nowIso = new Date().toISOString();
+      const dayIsoPrefix = `${String(todayDateStr || nowIso.slice(0, 10))}%`;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const targetRow = stmtSelectUser.get(to);
+        if (!targetRow || targetRow.banned === 1) {
+          db.exec('ROLLBACK');
+          return { ok: false, code: 'not_found', message: '目标玩家不存在或不可添加' };
+        }
+        const ab = stmtFriendGet.get(from, to);
+        const ba = stmtFriendGet.get(to, from);
+        if ((ab && ab.status === 'accepted') || (ba && ba.status === 'accepted')) {
+          db.exec('ROLLBACK');
+          return { ok: false, code: 'already_friends', message: '你们已经是好友了' };
+        }
+        if (ba && ba.status === 'pending') {
+          // 对方已向我发送请求，直接双方互加成为好友
+          stmtFriendInsert.run(to, from, 'accepted', ba.created_at || nowIso, nowIso);
+          stmtFriendInsert.run(from, to, 'accepted', nowIso, nowIso);
+          db.exec('COMMIT');
+          return { ok: true, autoAccepted: true, message: `已与 ${to} 互加好友！` };
+        }
+        if (ab && ab.status === 'pending') {
+          db.exec('ROLLBACK');
+          return { ok: false, code: 'already_pending', message: '已发送过好友请求，请等待对方确认' };
+        }
+        const sentToday = stmtFriendCountDaily.get(from, dayIsoPrefix).cnt || 0;
+        if (sentToday >= dailyLimit) {
+          db.exec('ROLLBACK');
+          return { ok: false, code: 'rate_limit', message: `今日发送好友请求已达上限（${dailyLimit} 次）` };
+        }
+        stmtFriendInsert.run(from, to, 'pending', nowIso, nowIso);
+        db.exec('COMMIT');
+        return { ok: true, autoAccepted: false, message: `已向 ${to} 发送好友请求` };
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+        throw e;
+      }
+    },
+    respondFriendRequest(toUser, fromUser, accept) {
+      const to = String(toUser || '').trim();
+      const from = String(fromUser || '').trim();
+      if (!to || !from) return { ok: false, code: 'invalid', message: '参数无效' };
+      const nowIso = new Date().toISOString();
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const reqRow = stmtFriendGet.get(from, to);
+        if (!reqRow || reqRow.status !== 'pending') {
+          db.exec('ROLLBACK');
+          return { ok: false, code: 'not_found', message: '未找到待处理的好友请求' };
+        }
+        if (accept) {
+          stmtFriendInsert.run(from, to, 'accepted', reqRow.created_at || nowIso, nowIso);
+          stmtFriendInsert.run(to, from, 'accepted', nowIso, nowIso);
+          db.exec('COMMIT');
+          return { ok: true, accepted: true, message: `已添加 ${from} 为好友` };
+        }
+        stmtFriendDelete.run(from, to);
+        db.exec('COMMIT');
+        return { ok: true, accepted: false, message: `已拒绝 ${from} 的好友请求` };
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+        throw e;
+      }
+    },
+    removeFriend(userA, userB) {
+      const a = String(userA || '').trim();
+      const b = String(userB || '').trim();
+      if (!a || !b) return { ok: false };
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const c1 = stmtFriendDelete.run(a, b).changes || 0;
+        const c2 = stmtFriendDelete.run(b, a).changes || 0;
+        db.exec('COMMIT');
+        return { ok: true, removed: (c1 + c2) > 0 };
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+        throw e;
+      }
+    },
+    areFriends(userA, userB) {
+      const a = String(userA || '').trim();
+      const b = String(userB || '').trim();
+      if (!a || !b) return false;
+      const row = stmtFriendGet.get(a, b);
+      return !!(row && row.status === 'accepted');
+    },
+    listFriends(username) {
+      const uname = String(username || '').trim();
+      if (!uname) return { friends: [], incoming: [], outgoing: [] };
+      const friends = stmtFriendsAccepted.all(uname).map(r => ({
+        username: r.username,
+        score: Number(r.score) || 0,
+        vip: r.vip === 1,
+        lastSeenAt: r.last_seen_at ? Number(r.last_seen_at) : null,
+        since: r.updated_at || ''
+      }));
+      const incoming = stmtFriendsIncoming.all(uname).map(r => ({
+        username: r.username,
+        score: Number(r.score) || 0,
+        vip: r.vip === 1,
+        createdAt: r.created_at || ''
+      }));
+      const outgoing = stmtFriendsOutgoing.all(uname).map(r => ({
+        username: r.username,
+        score: Number(r.score) || 0,
+        vip: r.vip === 1,
+        createdAt: r.created_at || ''
+      }));
+      return { friends, incoming, outgoing };
+    },
+    searchUsersForFriend(currentUser, keyword, limit = 10) {
+      const me = String(currentUser || '').trim();
+      const kw = String(keyword || '').trim().toLowerCase();
+      if (!me || !kw) return [];
+      const escaped = kw.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+      const lim = Math.max(1, Math.min(20, Number(limit) || 10));
+      const rows = stmtSearchFriendCandidates.all(me, `%${escaped}%`, lim);
+      return rows.map(r => {
+        const ab = stmtFriendGet.get(me, r.username);
+        const ba = stmtFriendGet.get(r.username, me);
+        let relation = 'none';
+        if ((ab && ab.status === 'accepted') || (ba && ba.status === 'accepted')) relation = 'friend';
+        else if (ab && ab.status === 'pending') relation = 'outgoing';
+        else if (ba && ba.status === 'pending') relation = 'incoming';
+        return {
+          username: r.username,
+          score: Number(r.score) || 0,
+          vip: r.vip === 1,
+          relation
+        };
+      });
+    },
+    getFriendSummary(username) {
+      const uname = String(username || '').trim();
+      if (!uname) return null;
+      const u = stmtSelectUser.get(uname);
+      if (!u || u.banned === 1) return null;
+      const rows = stmtUserMatchesSummary.all(uname);
+      let totalMatches = 0;
+      let wins = 0;
+      for (const r of rows) {
+        totalMatches++;
+        let sc = {};
+        try { sc = JSON.parse(r.score_changes_json || '{}'); } catch (_) {}
+        const delta = Number(sc && sc[uname]);
+        if (r.winner === uname || (Number.isFinite(delta) && delta > 0)) {
+          wins++;
+        }
+      }
+      const winRate = totalMatches > 0 ? Math.round((wins / totalMatches) * 100) : 0;
+      return {
+        username: u.username,
+        score: Number(u.score) || 0,
+        vip: u.vip === 1,
+        totalMatches,
+        wins,
+        winRate
+      };
     },
     close() {
       try { db.close(); } catch (_) {}

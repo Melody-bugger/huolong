@@ -1029,6 +1029,20 @@ function createBoardRoomInfra({
     };
   }
 
+  function findOrCreateEmptyRoom() {
+    ensureDynamicRoomCapacity();
+    const list = Object.values(rooms).sort((a, b) => a.id - b.id);
+    const empty = list.find(r => r && r.status === 'waiting' && r.players.length === 0);
+    if (empty) return empty.id;
+    for (let id = baseRooms + 1; id <= maxDynamicRooms; id++) {
+      if (!rooms[id]) {
+        rooms[id] = { id, players: [], status: 'waiting', gameState: null };
+        return id;
+      }
+    }
+    return null;
+  }
+
   return {
     rooms,
     playerRegistry,
@@ -1038,6 +1052,7 @@ function createBoardRoomInfra({
     createBotWs,
     getRoomInfo,
     getAllRooms,
+    findOrCreateEmptyRoom,
     broadcastRoomList,
     broadcastToRoom,
     clearAllBotsIfRoomHasNoHumans,
