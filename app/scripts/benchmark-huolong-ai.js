@@ -58,6 +58,7 @@ function generateDeals(count, seedOffset = 0) {
     const buriedIds = new Set(getAutoBuryCards({ hand: buryPool }, { trumpSuit, currentLevel }));
     const buriedCards = buryPool.filter(c => buriedIds.has(c.id));
     const bankerHand = buryPool.filter(c => !buriedIds.has(c.id));
+    const bottomBigJokers = buriedCards.filter(c => c.jokerType === 'big').length;
 
     deals.push({
       id: i + 1,
@@ -69,7 +70,8 @@ function generateDeals(count, seedOffset = 0) {
         bottom: baseHands.bottom,
         right: baseHands.right
       },
-      bottomCards: buriedCards
+      bottomCards: buriedCards,
+      bottomBigJokers  // 暴露底牌大王数供 benchmark 统计
     });
   }
   return deals;
@@ -87,7 +89,17 @@ function playSingleDeal(deal, bankerAlgo, idleAlgo, hintOpts = {}) {
   const playedHistory = [];
   let leaderIdx = 0; // 庄家首攻
   let lastWinnerPos = 'top';
-  const bottomBigJokers = deal.bottomCards.filter(c => c.jokerType === 'big').length;
+  const bottomBigJokers = deal.bottomBigJokers ?? deal.bottomCards.filter(c => c.jokerType === 'big').length;
+
+  // V5-B 象限可达性统计：逐决策累计（非众数）
+  const quadrantDecisionCounts = { blowout: 0, specialGiveUp: 0, q1: 0, q2: 0, q3: 0 };
+  // V5-B blowout 阵营×墩数段拆分
+  const blowoutStats = {
+    banker: { early: 0, mid: 0, late: 0 },
+    idle: { early: 0, mid: 0, late: 0 }
+  };
+  // V5-B 末盘5墩象限统计
+  const last5DuelQuadrants = [];
 
   for (let trick = 0; trick < 39; trick++) {
     if (hands[SEAT_TURN_ORDER[leaderIdx]].length === 0) break;
@@ -128,6 +140,27 @@ function playSingleDeal(deal, bankerAlgo, idleAlgo, hintOpts = {}) {
         maxThinkMs: hintOpts.maxThinkMs ?? 500,
         weights: algo === 'v5-custom' ? (hintOpts.weights || null) : null
       });
+      // V5-B: 逐决策累计象限频次
+      if (res.analysis && res.analysis.quadrantLabel) {
+        const qlabel = res.analysis.quadrantLabel;
+        if (quadrantDecisionCounts[qlabel] !== undefined) {
+          quadrantDecisionCounts[qlabel]++;
+        }
+        // blowout 阵营×墩数段拆分
+        if (qlabel === 'blowout') {
+          const tricksLeft = hands[pos].length;
+          const segment = tricksLeft >= 26 ? 'early' : (tricksLeft >= 13 ? 'mid' : 'late');
+          if (isBankerTeam) {
+            blowoutStats.banker[segment]++;
+          } else {
+            blowoutStats.idle[segment]++;
+          }
+        }
+        // 末盘最后5墩记录
+        if (hands[pos].length <= 5) {
+          last5DuelQuadrants.push(qlabel);
+        }
+      }
       const idSet = new Set(res.cardIds);
       const played = hands[pos].filter(c => idSet.has(c.id));
       if (played.length === 0 && hands[pos].length > 0) {
@@ -171,7 +204,11 @@ function playSingleDeal(deal, bankerAlgo, idleAlgo, hintOpts = {}) {
     finalIdleScore,
     kouDi,
     bankerPayoff: evaluateTerminalPayoff(finalIdleScore, kouDi, bottomBigJokers, true),
-    idlePayoff: evaluateTerminalPayoff(finalIdleScore, kouDi, bottomBigJokers, false)
+    idlePayoff: evaluateTerminalPayoff(finalIdleScore, kouDi, bottomBigJokers, false),
+    // V5-B 象限可达性统计
+    quadrantDecisionCounts,
+    blowoutStats,
+    last5DuelQuadrants
   };
 }
 
@@ -180,6 +217,22 @@ function runDuplicateMatchup(deals, algoA, algoB, hintOpts = {}) {
   let totalDiff = 0;
   let winDeals = 0;
   let tieDeals = 0;
+  const diffs = [];
+  // 子人群统计
+  let bankerKeepBottom = 0, bankerTotal = 0;
+  let idleKouDi = 0, idleTotal = 0;
+  let break120 = 0, break120Total = 0;
+  let bigJokerDiffSum = 0, bigJokerCount = 0;
+  // V5-B 多标签非平局归因 + 末盘5墩分桶
+  const multiLabelStats = {};
+  const last5Stats = {};
+  // V5-B 象限可达性频次表（全局聚合）
+  const globalQuadrantFreq = { blowout: 0, specialGiveUp: 0, q1: 0, q2: 0, q3: 0 };
+  const globalBlowoutStats = {
+    banker: { early: 0, mid: 0, late: 0 },
+    idle: { early: 0, mid: 0, late: 0 }
+  };
+  let dealsWithQuadrant = { blowout: 0, specialGiveUp: 0, q1: 0, q2: 0, q3: 0 };
 
   for (const deal of deals) {
     // 局 1：A 坐庄，B 坐闲
@@ -191,27 +244,239 @@ function runDuplicateMatchup(deals, algoA, algoB, hintOpts = {}) {
     const bNet = (m1.idlePayoff + m2.bankerPayoff) / 2;
     const diff = aNet - bNet;
     totalDiff += diff;
+    diffs.push(diff);
     if (diff > 0.001) winDeals++;
     else if (Math.abs(diff) <= 0.001) tieDeals++;
+
+    // 子人群统计（基于局1庄家视角）
+    bankerTotal++;
+    if (!m1.kouDi) bankerKeepBottom++;
+    idleTotal++;
+    if (m1.kouDi) idleKouDi++;
+    break120Total++;
+    if (m1.finalIdleScore >= 120) break120++;
+    if (deal.bottomBigJokers > 0) {
+      bigJokerDiffSum += diff;
+      bigJokerCount++;
+    }
+
+    // V5-B 全局象限可达性频次表累加
+    for (const [qlabel, count] of Object.entries(m1.quadrantDecisionCounts)) {
+      if (count > 0 && globalQuadrantFreq[qlabel] !== undefined) {
+        globalQuadrantFreq[qlabel] += count;
+        dealsWithQuadrant[qlabel]++;
+      }
+    }
+    // blowout 阵营×墩数段累加
+    for (const side of ['banker', 'idle']) {
+      for (const seg of ['early', 'mid', 'late']) {
+        globalBlowoutStats[side][seg] += m1.blowoutStats[side][seg];
+      }
+    }
+
+    // V5-B 多标签非平局归因：对每个象限X统计「含≥1次象限X的非平局副」
+    if (Math.abs(diff) > 0.001) { // 非平局
+      for (const [qlabel, count] of Object.entries(m1.quadrantDecisionCounts)) {
+        if (count > 0) {
+          if (!multiLabelStats[qlabel]) {
+            multiLabelStats[qlabel] = { diffs: [], winDeals: 0, lossDeals: 0 };
+          }
+          multiLabelStats[qlabel].diffs.push(diff);
+          if (diff > 0) multiLabelStats[qlabel].winDeals++;
+          else multiLabelStats[qlabel].lossDeals++;
+        }
+      }
+      // 末盘5墩象限分桶
+      if (m1.last5DuelQuadrants && m1.last5DuelQuadrants.length > 0) {
+        const last5Quadrants = [...new Set(m1.last5DuelQuadrants)]; // 去重
+        for (const qlabel of last5Quadrants) {
+          if (!last5Stats[qlabel]) {
+            last5Stats[qlabel] = { diffs: [], winDeals: 0, lossDeals: 0 };
+          }
+          last5Stats[qlabel].diffs.push(diff);
+          if (diff > 0) last5Stats[qlabel].winDeals++;
+          else last5Stats[qlabel].lossDeals++;
+        }
+      }
+    }
+  }
+
+  const n = deals.length;
+  const avgDiff = totalDiff / n;
+  // SE / t-stat
+  const mean = avgDiff;
+  const variance = diffs.reduce((s, d) => s + (d - mean) ** 2, 0) / Math.max(1, n - 1);
+  const std = Math.sqrt(variance);
+  const se = std / Math.sqrt(n);
+  const tStat = se > 0 ? avgDiff / se : 0;
+
+  // 符号检验 p 值（正态近似，排除 tie）
+  const nNonTie = winDeals + (n - winDeals - tieDeals);
+  const signPValue = nNonTie > 0 ? (() => {
+    const k = winDeals;
+    const mu = nNonTie / 2;
+    const sigma = Math.sqrt(nNonTie) / 2;
+    const z = sigma > 0 ? (k - mu) / sigma : 0;
+    // 双侧 p 值近似
+    return 2 * (1 - normalCDF(Math.abs(z)));
+  })() : 1.0;
+
+  // V5-B 稳健统计辅助函数
+  function computeRobustStats(diffsArr) {
+    if (diffsArr.length === 0) return null;
+    const sorted = [...diffsArr].sort((a, b) => a - b);
+    const n = sorted.length;
+    const median = n % 2 === 1 ? sorted[Math.floor(n / 2)] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+    // 截尾均值（去最极端1-2副）
+    const trimCount = Math.min(2, Math.floor(n * 0.05));
+    const trimmed = sorted.slice(trimCount, n - trimCount);
+    const trimmedMean = trimmed.length > 0 ? trimmed.reduce((s, d) => s + d, 0) / trimmed.length : median;
+    const maxContribution = Math.max(Math.abs(sorted[0]), Math.abs(sorted[n - 1]));
+    return { median, trimmedMean, maxContribution };
+  }
+
+  // V5-B 多标签非平局归因统计
+  const multiLabelBuckets = {};
+  for (const [qlabel, stats] of Object.entries(multiLabelStats)) {
+    const qn = stats.diffs.length;
+    if (qn === 0) continue;
+    const qAvgDiff = stats.diffs.reduce((s, d) => s + d, 0) / qn;
+    const qVariance = stats.diffs.reduce((s, d) => s + (d - qAvgDiff) ** 2, 0) / Math.max(1, qn - 1);
+    const qStd = Math.sqrt(qVariance);
+    const qSe = qStd / Math.sqrt(qn);
+    const qTStat = qSe > 0 ? qAvgDiff / qSe : 0;
+    const robust = computeRobustStats(stats.diffs);
+    multiLabelBuckets[qlabel] = {
+      avgDiff: qAvgDiff,
+      deals: qn,
+      winDeals: stats.winDeals,
+      lossDeals: stats.lossDeals,
+      se: qSe,
+      tStat: qTStat,
+      median: robust.median,
+      trimmedMean: robust.trimmedMean,
+      maxContribution: robust.maxContribution
+    };
+  }
+
+  // V5-B 末盘5墩象限分桶统计
+  const last5Buckets = {};
+  for (const [qlabel, stats] of Object.entries(last5Stats)) {
+    const qn = stats.diffs.length;
+    if (qn === 0) continue;
+    const qAvgDiff = stats.diffs.reduce((s, d) => s + d, 0) / qn;
+    const qVariance = stats.diffs.reduce((s, d) => s + (d - qAvgDiff) ** 2, 0) / Math.max(1, qn - 1);
+    const qStd = Math.sqrt(qVariance);
+    const qSe = qStd / Math.sqrt(qn);
+    const qTStat = qSe > 0 ? qAvgDiff / qSe : 0;
+    const robust = computeRobustStats(stats.diffs);
+    last5Buckets[qlabel] = {
+      avgDiff: qAvgDiff,
+      deals: qn,
+      winDeals: stats.winDeals,
+      lossDeals: stats.lossDeals,
+      se: qSe,
+      tStat: qTStat,
+      median: robust.median,
+      trimmedMean: robust.trimmedMean,
+      maxContribution: robust.maxContribution
+    };
   }
 
   return {
     algoA,
     algoB,
-    deals: deals.length,
-    avgDiff: totalDiff / deals.length,
+    deals: n,
+    avgDiff,
     winDeals,
     tieDeals,
-    lossDeals: deals.length - winDeals - tieDeals,
-    elapsedMs: Date.now() - start
+    lossDeals: n - winDeals - tieDeals,
+    elapsedMs: Date.now() - start,
+    // 新增统计指标
+    std,
+    se,
+    tStat,
+    signPValue,
+    bankerKeepBottomRate: bankerTotal > 0 ? bankerKeepBottom / bankerTotal : 0,
+    idleKouDiRate: idleTotal > 0 ? idleKouDi / idleTotal : 0,
+    break120Rate: break120Total > 0 ? break120 / break120Total : 0,
+    bigJokerAvgDiff: bigJokerCount > 0 ? bigJokerDiffSum / bigJokerCount : null,
+    bigJokerCount,
+    // V5-B 新统计指标
+    median: computeRobustStats(diffs)?.median ?? null,
+    trimmedMean: computeRobustStats(diffs)?.trimmedMean ?? null,
+    maxContribution: computeRobustStats(diffs)?.maxContribution ?? null,
+    multiLabelBuckets,  // 多标签非平局归因
+    last5Buckets,       // 末盘5墩象限分桶
+    globalQuadrantFreq, // 全局象限可达性频次表
+    globalBlowoutStats, // blowout 阵营×墩数段拆分
+    dealsWithQuadrant   // 含≥1次该象限的副数
   };
+}
+
+// 标准正态分布 CDF 近似
+function normalCDF(x) {
+  const a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741, a4 = -1.453152027, a5 = 1.061405429;
+  const p = 0.3275911;
+  const sign = x < 0 ? -1 : 1;
+  x = Math.abs(x) / Math.sqrt(2);
+  const t = 1.0 / (1.0 + p * x);
+  const y = 1.0 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.exp(-x * x);
+  return 0.5 * (1.0 + sign * y);
 }
 
 function printMatchupRow(r) {
   const sign = r.avgDiff >= 0 ? '+' : '';
-  console.log(
-    `  ${r.algoA.padEnd(8)} vs ${r.algoB.padEnd(8)} | 场均净胜分差: ${sign}${r.avgDiff.toFixed(2).padStart(6)} | 胜/平/负副数: ${r.winDeals}/${r.tieDeals}/${r.lossDeals} | 耗时: ${r.elapsedMs}ms`
-  );
+  const statsMode = process.env.BENCH_STATS === '1' || process.env.BENCH_PAIRS;
+  let line = `  ${r.algoA.padEnd(8)} vs ${r.algoB.padEnd(8)} | 场均净胜分差: ${sign}${r.avgDiff.toFixed(2).padStart(6)} | 胜/平/负副数: ${r.winDeals}/${r.tieDeals}/${r.lossDeals} | 耗时: ${r.elapsedMs}ms`;
+  if (statsMode && r.se !== undefined) {
+    line += `\n    SE=${r.se.toFixed(3)} t=${r.tStat.toFixed(2)} 符号检验p=${r.signPValue.toFixed(3)} 胜率=${((r.winDeals / Math.max(1, r.winDeals + r.lossDeals)) * 100).toFixed(1)}%`;
+    line += `\n    稳健统计: 中位数=${r.median?.toFixed(2) ?? 'N/A'} 截尾均值=${r.trimmedMean?.toFixed(2) ?? 'N/A'} 单副最大贡献=${r.maxContribution?.toFixed(2) ?? 'N/A'}`;
+    line += `\n    庄家保底率=${(r.bankerKeepBottomRate * 100).toFixed(1)}% 闲家抠底率=${(r.idleKouDiRate * 100).toFixed(1)}% 破120率=${(r.break120Rate * 100).toFixed(1)}%`;
+    if (r.bigJokerAvgDiff !== null) {
+      const bjSign = r.bigJokerAvgDiff >= 0 ? '+' : '';
+      line += `\n    含大王底牌局(${r.bigJokerCount}副): ${bjSign}${r.bigJokerAvgDiff.toFixed(2)}`;
+    }
+
+    // V5-B 全局象限可达性频次表
+    if (r.globalQuadrantFreq) {
+      line += '\n    [象限可达性频次]';
+      for (const [qlabel, count] of Object.entries(r.globalQuadrantFreq)) {
+        if (count > 0) {
+          line += `\n      ${qlabel}: ${count}次决策 (${r.dealsWithQuadrant?.[qlabel] ?? 0}副)`;
+        }
+      }
+      // blowout 阵营×墩数段拆分
+      if (r.globalBlowoutStats) {
+        line += '\n    [blowout 阵营×墩数段]';
+        for (const side of ['banker', 'idle']) {
+          for (const seg of ['early', 'mid', 'late']) {
+            const cnt = r.globalBlowoutStats[side][seg];
+            if (cnt > 0) line += `\n      ${side}.${seg}: ${cnt}次`;
+          }
+        }
+      }
+    }
+
+    // V5-B 多标签非平局归因
+    if (r.multiLabelBuckets && Object.keys(r.multiLabelBuckets).length > 0) {
+      line += '\n    [多标签非平局归因]';
+      for (const [qlabel, qstats] of Object.entries(r.multiLabelBuckets)) {
+        const qSign = qstats.avgDiff >= 0 ? '+' : '';
+        line += `\n      ${qlabel}: avgDiff=${qSign}${qstats.avgDiff.toFixed(2)} (${qstats.deals}副) SE=${qstats.se.toFixed(3)} t=${qstats.tStat.toFixed(2)} 中位数=${qstats.median?.toFixed(2)} 截尾=${qstats.trimmedMean?.toFixed(2)} 最大=${qstats.maxContribution?.toFixed(2)} ${qstats.winDeals}/${qstats.lossDeals}`;
+      }
+    }
+
+    // V5-B 末盘5墩象限分桶
+    if (r.last5Buckets && Object.keys(r.last5Buckets).length > 0) {
+      line += '\n    [末盘5墩象限分桶]';
+      for (const [qlabel, qstats] of Object.entries(r.last5Buckets)) {
+        const qSign = qstats.avgDiff >= 0 ? '+' : '';
+        line += `\n      ${qlabel}: avgDiff=${qSign}${qstats.avgDiff.toFixed(2)} (${qstats.deals}副) SE=${qstats.se.toFixed(3)} t=${qstats.tStat.toFixed(2)} ${qstats.winDeals}/${qstats.lossDeals}`;
+      }
+    }
+  }
+  console.log(line);
 }
 
 function main() {
