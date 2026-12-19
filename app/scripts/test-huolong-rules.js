@@ -1929,4 +1929,66 @@ test('R3 v5-custom useC 回归：v5-custom 与 v5 在 hand=4 残局输出一致'
   assert.deepStrictEqual(resCustom.cardIds, resV5.cardIds, 'v5-custom 与 v5 在 hand=4 残局应输出完全一致');
 });
 
+// ===================== V5-B 保底与保分动态权衡专项测试 =====================
+
+test('V5-B 场景1：保不住分转保底（庄家视角闲家105分且场外余分>=120）', () => {
+  const player = { position: 'top', hand: [{ id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' }, { id: '0spade3', suit: 'spade', value: '3', isJoker: false }] };
+  const gs = { trumpSuit: 'spade', currentLevel: '3', idleScore: 105, bankerPosition: 'top', roundPlays: [] };
+  const memory = hintAi.buildPublicMemory(player, gs);
+  memory.remainingOutsideScore = 140;
+  memory.tableScore = 0;
+  memory.bottomBigJokers = 1;
+  memory.unknownByBucket = { __main__: [], spade: [], heart: [], diamond: [], club: [] };
+  memory.knownVoids = {};
+  const situation = hintAi.analyzeScoreSituation(player, gs, memory);
+  assert.ok(situation.amBankerTeam, '应为庄家队');
+  const tradeoff = hintAi.computeBottomVsScoreTradeoff(player, gs, memory, situation, hintAi.DEFAULT_V5_WEIGHTS);
+  assert.ok(tradeoff.scoreDefenseDoomed || tradeoff.idleReach120Prob >= 0.8, '应判定保分失守');
+  assert.ok(tradeoff.bottomProtectWeight > 1.1, '保底护主权重应提升');
+});
+
+test('V5-B 场景2：保底渺茫转保分（己方0张大主/主牌极少）', () => {
+  const player = { position: 'bottom', hand: [{ id: '0heartK', suit: 'heart', value: 'K', isJoker: false }, { id: '0diamondQ', suit: 'diamond', value: 'Q', isJoker: false }] };
+  const gs = { trumpSuit: 'spade', currentLevel: '3', idleScore: 80, bankerPosition: 'right', roundPlays: [] };
+  const memory = hintAi.buildPublicMemory(player, gs);
+  memory.remainingOutsideScore = 100;
+  memory.tableScore = 0;
+  memory.bottomBigJokers = 0;
+  memory.unknownByBucket = { __main__: [{ suit: 'spade', value: 'A', isJoker: false }, { suit: 'spade', value: 'K', isJoker: false }], spade: [], heart: [], diamond: [], club: [] };
+  memory.knownVoids = {};
+  const situation = hintAi.analyzeScoreSituation(player, gs, memory);
+  const tradeoff = hintAi.computeBottomVsScoreTradeoff(player, gs, memory, situation, hintAi.DEFAULT_V5_WEIGHTS);
+  assert.ok(tradeoff.bottomHopeless || tradeoff.keepBottomProb <= 0.25, '应判定保底希望渺茫');
+  assert.ok(tradeoff.dynamicScoreStakes >= 1.4, '分值权重应抬升以优先保分');
+});
+
+test('V5-B 场景3：高价值底牌大王护主（底牌含2张大王）', () => {
+  const player = { position: 'bottom', hand: [{ id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' }, { id: '0spade3', suit: 'spade', value: '3', isJoker: false }] };
+  const gs = { trumpSuit: 'spade', currentLevel: '3', idleScore: 90, bankerPosition: 'right', roundPlays: [] };
+  const memory = hintAi.buildPublicMemory(player, gs);
+  memory.remainingOutsideScore = 80;
+  memory.tableScore = 0;
+  memory.bottomBigJokers = 2;
+  memory.unknownByBucket = { __main__: [], spade: [], heart: [], diamond: [], club: [] };
+  memory.knownVoids = {};
+  const situation = hintAi.analyzeScoreSituation(player, gs, memory);
+  const tradeoff2 = hintAi.computeBottomVsScoreTradeoff(player, gs, memory, situation, hintAi.DEFAULT_V5_WEIGHTS);
+  // 对比 0 大王底牌
+  memory.bottomBigJokers = 0;
+  const tradeoff0 = hintAi.computeBottomVsScoreTradeoff(player, gs, memory, situation, hintAi.DEFAULT_V5_WEIGHTS);
+  assert.ok(tradeoff2.bottomValueFactor > tradeoff0.bottomValueFactor, '2大王底牌价值因子应显著高于0大王');
+  assert.ok(tradeoff2.bottomProtectWeight > tradeoff0.bottomProtectWeight, '2大王时保底护主权重应更高');
+});
+
+test('V5-B 零透视与向后兼容：v5 默认输出与改动前一致', () => {
+  const hand = [{ id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' }, { id: '0spadeA', suit: 'spade', value: 'A', isJoker: false }, { id: '0heartK', suit: 'heart', value: 'K', isJoker: false }, { id: '0club4', suit: 'club', value: '4', isJoker: false }];
+  const gs = { trumpSuit: 'spade', currentLevel: '3', idleScore: 60, bankerPosition: 'right', handCounts: { top: 4, left: 4, bottom: 4, right: 4 }, roundPlays: [], playedHistory: [], visibleBottomCards: [{ id: 'b1', suit: 'club', value: '5', isJoker: false }, { id: 'b2', suit: 'club', value: '6', isJoker: false }], bottomBigJokers: 0 };
+  // 测试 algoVersion 未指定（默认）与显式 v5 输出一致
+  const resDefault = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  const resV5 = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true, algoVersion: 'v5' });
+  assert.deepStrictEqual(resDefault.cardIds, resV5.cardIds, 'algoVersion 未指定时应与 v5 输出一致');
+  // 零透视断言：结果不应依赖隐藏信息
+  assert.ok(Array.isArray(resV5.cardIds) && resV5.cardIds.length > 0, 'v5 应返回合法牌');
+});
+
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

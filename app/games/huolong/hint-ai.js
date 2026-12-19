@@ -34,7 +34,21 @@ const DEFAULT_V5_WEIGHTS = Object.freeze({
   establishBonus6: 8,
   establishBonus5: 4,
   endLeadSmallBonus: 6,
-  ruffSavePenalty: 18
+  ruffSavePenalty: 18,
+  // V5-B 保底与保分动态权衡新增参数
+  idleReach120ProbDoomed: 0.84,
+  idleReach120ProbLocked: 0.12,
+  idleReach120ProbHopeless: 0.16,
+  bottomHopelessThreshold: 0.22,
+  bottomContestibleThreshold: 0.30,
+  bottomValueFactor0: 1.0,
+  bottomValueFactor1: 1.65,
+  bottomValueFactor2: 2.20,
+  bottomValueFactor3: 2.60,
+  scoreStakesMin: 0.55,
+  scoreStakesMax: 1.65,
+  bottomProtectWeightMin: 0.35,
+  bottomProtectWeightMax: 2.20
 });
 
 function resolveWeights(options) {
@@ -381,6 +395,159 @@ function analyzeScoreSituation(player, gs, memory) {
 }
 
 /**
+ * V5-B 核心：保底与保分动态权衡量化建模（零透视，仅用己方手牌 + memory 公开信息）
+ * @returns {{idleReach120Prob, keepBottomProb, bottomValueFactor, dynamicScoreStakes, bottomProtectWeight, scoreLineDecided, bottomHopeless, bottomContestible}}
+ */
+function computeBottomVsScoreTradeoff(player, gs, memory, situation, W) {
+  const idleScore = situation.idleScore;
+  const amBankerTeam = situation.amBankerTeam;
+  const canReachBanker = situation.canReachBanker;
+  const needForBanker = situation.needForBanker;
+  const tricksLeft = situation.tricksLeft;
+
+  // 1. 闲家达标 120 分概率 idleReach120Prob
+  let idleReach120Prob;
+  if (idleScore >= 120) {
+    idleReach120Prob = 1.0;
+  } else if (!canReachBanker) {
+    idleReach120Prob = 0.0;
+  } else {
+    const availScore = Math.max(1, memory.remainingOutsideScore + memory.tableScore);
+    const needRatio = needForBanker / availScore;
+    idleReach120Prob = clamp(0, 1, 1 - (needRatio - 0.14) / 0.52);
+    // 残局轮次温和修正
+    if (tricksLeft <= 6 && needForBanker > tricksLeft * 10) {
+      idleReach120Prob *= clamp(0.3, 1.0, tricksLeft / 6);
+    }
+  }
+
+  // 2. 我方保底/抠底概率 keepBottomProb（零透视）
+  const hand = player.hand || [];
+  const trumpSuit = gs.trumpSuit;
+  const currentLevel = gs.currentLevel;
+  const myMainCards = hand.filter(c => isMainCard(c, trumpSuit, currentLevel));
+  const myMainCount = myMainCards.length;
+  const unknownMain = memory.unknownByBucket.__main__ || [];
+  const unknownMainCount = unknownMain.length;
+
+  // 计算绝顶主牌数（在 unknownMain 中无更大牌的己方主牌）
+  let myBossTrumps = 0;
+  for (const c of myMainCards) {
+    const myPow = getCardPower(c, trumpSuit, currentLevel);
+    let isBoss = true;
+    for (const u of unknownMain) {
+      if (getCardPower(u, trumpSuit, currentLevel) > myPow) {
+        isBoss = false;
+        break;
+      }
+    }
+    if (isBoss) myBossTrumps++;
+  }
+
+  const myTopTrumps = myMainCards.filter(c => getCardPower(c, trumpSuit, currentLevel) >= 7000).length;
+  // 主牌对子/三张组数
+  const mainGroups = groupIdenticalCards(myMainCards);
+  const myTrumpPairs = mainGroups.filter(g => g.length >= 2).length;
+
+  // 已知断主的对手人数
+  const knownVoids = memory.knownVoids || {};
+  let oppsWithTrump = 0;
+  for (const pos of SEAT_TURN_ORDER) {
+    if (pos === player.position || pos === getPartnerPos(player.position)) continue;
+    if (!knownVoids[pos] || !knownVoids[pos].has('__main__')) oppsWithTrump++;
+  }
+  const oppsVoidMain = 2 - oppsWithTrump;
+
+  const myMainRatio = myMainCount / Math.max(1, myMainCount + unknownMainCount / 3);
+
+  let keepBottomProb;
+  if (myMainCount === 0) {
+    keepBottomProb = 0.08 + oppsVoidMain * 0.06;
+  } else {
+    keepBottomProb = clamp(0.05, 0.95,
+      0.32
+      + Math.min(3, myBossTrumps) * 0.20
+      + Math.min(3, Math.max(0, myTopTrumps - myBossTrumps)) * 0.07
+      + Math.min(2, myTrumpPairs) * 0.08
+      + oppsVoidMain * 0.13
+      + clamp(-0.16, 0.16, (myMainRatio - 1) * 0.22)
+    );
+  }
+
+  // 3. 底牌价值因子 bottomValueFactor
+  const knownBJ = memory.bottomBigJokers || 0;
+  let bottomDelta, bottomValueFactor;
+  if (knownBJ >= 3) {
+    bottomDelta = 96;
+    bottomValueFactor = W.bottomValueFactor3 || 2.60;
+  } else if (knownBJ === 2) {
+    bottomDelta = 70;
+    bottomValueFactor = W.bottomValueFactor2 || 2.20;
+  } else if (knownBJ === 1) {
+    bottomDelta = 34;
+    bottomValueFactor = W.bottomValueFactor1 || 1.65;
+  } else {
+    bottomDelta = 10;
+    bottomValueFactor = W.bottomValueFactor0 || 1.0;
+  }
+
+  // 4. 三种核心情形的统一动态权衡
+  const scoreDefenseDoomed = idleReach120Prob >= (W.idleReach120ProbDoomed || 0.84);
+  const scoreLocked = amBankerTeam
+    ? (idleReach120Prob <= (W.idleReach120ProbLocked || 0.12))
+    : (idleScore >= 120);
+  const scoreChaseHopeless = idleReach120Prob <= (W.idleReach120ProbHopeless || 0.16);
+  const scoreLineDecided = amBankerTeam
+    ? (scoreDefenseDoomed || scoreLocked)
+    : (scoreChaseHopeless || scoreLocked);
+
+  const bottomHopelessThreshold = W.bottomHopelessThreshold || 0.22;
+  const bottomContestibleThreshold = W.bottomContestibleThreshold || 0.30;
+  const bottomHopeless = keepBottomProb <= bottomHopelessThreshold;
+  const bottomContestible = keepBottomProb >= bottomContestibleThreshold;
+
+  let dynamicScoreStakes, bottomProtectWeight;
+
+  if (scoreLineDecided && bottomContestible) {
+    // 情形 A：保分已失守/已定局 + 保底有戏 → 转入死保底
+    if (situation.mode === 'banker_blowout_hunt') {
+      dynamicScoreStakes = 1.45;
+    } else {
+      dynamicScoreStakes = clamp(W.scoreStakesMin || 0.55, 0.72, 0.55 + keepBottomProb * 0.3);
+    }
+    bottomProtectWeight = (1.15 + keepBottomProb * 0.55) * bottomValueFactor;
+  } else if (bottomHopeless) {
+    // 情形 B：保底希望渺茫 → 果断放弃保底，优先保分/压分
+    dynamicScoreStakes = clamp(1.45, W.scoreStakesMax || 1.65, 1.45 + idleReach120Prob * 0.2);
+    bottomProtectWeight = W.bottomProtectWeightMin || 0.35;
+  } else {
+    // 情形 C：双方焦灼 → 按期望收益动态平衡（平滑拱形过渡，避免断崖跳变）
+    // 使用平滑拱形：在 0.5 附近最高，两端平缓下降
+    const smoothCurve = 1 - Math.abs(idleReach120Prob - 0.5) * 0.6;
+    dynamicScoreStakes = clamp(1.25, 1.55, 1.25 + smoothCurve * 0.3);
+    bottomProtectWeight = (0.65 + keepBottomProb * 0.45) * bottomValueFactor;
+  }
+
+  // Clamp bottomProtectWeight to [min, max] before return
+  bottomProtectWeight = clamp(W.bottomProtectWeightMin || 0.35, W.bottomProtectWeightMax || 2.20, bottomProtectWeight);
+
+  return {
+    idleReach120Prob,
+    keepBottomProb,
+    bottomValueFactor,
+    bottomDelta,
+    dynamicScoreStakes,
+    bottomProtectWeight,
+    scoreLineDecided,
+    bottomHopeless,
+    bottomContestible,
+    scoreDefenseDoomed,
+    scoreLocked,
+    scoreChaseHopeless
+  };
+}
+
+/**
  * 镜像 settlement.js 的终局积分价值函数（正值代表我方有利）
  */
 function evaluateTerminalPayoff(finalIdleScore, kouDi, bottomBigJokers, amBankerTeam) {
@@ -547,6 +714,7 @@ function resolveAlgoVersion(options) {
     v === 'stage58' || v === 'v1' || v === 'v2' || v === 'v3' ||
     v === 'v4-p0' || v === 'v4-p1' || v === 'v4-p2' || v === 'v4' ||
     v === 'v5' || v === 'v5-c' || v === 'v5-custom' ||
+    v === 'v5-b1' || v === 'v5-b2' || v === 'v5-b3' || v === 'v5-b' ||
     v === 'v6-a25' || v === 'v6-a45' || v === 'v6-a65' || v === 'v6-pure' || v === 'v6'
   ) {
     return v;
@@ -565,6 +733,13 @@ function getAlgoFlags(algoVersion) {
   else if (v === 'v6-a45' || v === 'v6') valueNetAlpha = 0.45;
   else if (v === 'v6-a65') valueNetAlpha = 0.65;
   else if (v === 'v6-pure') valueNetAlpha = 1.0;
+
+  // V5-B 消融开关
+  const isV5B = v.startsWith('v5-b');
+  const useBottomVsScore = isV5B && (v === 'v5-b1' || v === 'v5-b2' || v === 'v5-b3' || v === 'v5-b');
+  const useTrumpProtect = isV5B && (v === 'v5-b2' || v === 'v5-b3' || v === 'v5-b');
+  const usePimcDynamic = isV5B && (v === 'v5-b3' || v === 'v5-b');
+
   return {
     useV1: v !== 'stage58',
     useV2: v === 'v2' || v === 'v3' || isV4Any,
@@ -574,7 +749,11 @@ function getAlgoFlags(algoVersion) {
     useP2: v === 'v4-p2' || v === 'v4' || isV5Any || isV6Any,
     useC: isV5Any || isV6Any,
     useValueNet,
-    valueNetAlpha
+    valueNetAlpha,
+    // V5-B flags
+    useBottomVsScore,
+    useTrumpProtect,
+    usePimcDynamic
   };
 }
 
@@ -1067,9 +1246,9 @@ function generateCandidates(player, gs, memory, algoVersion = 'v5') {
 /**
  * 解析战术评估：结合记牌、断门、被压概率、牌型保护与 120 分/保底/抠底局势计算候选手牌效用
  */
-function evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion = 'v5', weights = null) {
+function evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion = 'v5', weights = null, tradeoff = null) {
   const W = weights || DEFAULT_V5_WEIGHTS;
-  const { useV1, useV2, useV3, useP1, useP2 } = getAlgoFlags(algoVersion);
+  const { useV1, useV2, useV3, useP1, useP2, useBottomVsScore, useTrumpProtect } = getAlgoFlags(algoVersion);
   const { trumpSuit, currentLevel } = gs;
   const hand = player.hand || [];
   const roundPlays = Array.isArray(gs.roundPlays) ? gs.roundPlays : [];
@@ -1167,29 +1346,53 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
 
   const totalTrickScore = memory.tableScore + cardScore;
   const isEndgame = hand.length <= 6;
+
+  // V5-B: 动态权衡保底与保分（复用第1247行已解构的 flags）
+  let dynamicTradeoff = tradeoff;
+  if (useBottomVsScore && !dynamicTradeoff) {
+    dynamicTradeoff = computeBottomVsScoreTradeoff(player, gs, memory, situation, W);
+  }
+
   const needKouDiProtect = situation.mode === 'idle_locked_seek_koudi' ||
     situation.mode === 'idle_desperate_koudi' ||
     situation.mode === 'banker_protect_bottom' ||
     situation.mode === 'banker_locked';
 
-  // 分值战略权重：庄家/闲家在 120 分临界线或抢分阶段更看重分牌，已锁定后降权分牌、提高留主保底权重
-  const scoreStakes = situation.mode === 'idle_chase_120' || situation.mode === 'banker_defend_120'
-    ? W.scoreStakesChase
-    : (situation.mode === 'banker_blowout_hunt' ? 1.45 : (needKouDiProtect ? W.scoreStakesKouDi : 1.0));
+  // 分值战略权重：V5-B 使用动态权衡，否则沿用硬阶跃
+  let scoreStakes;
+  if (useBottomVsScore && dynamicTradeoff) {
+    scoreStakes = dynamicTradeoff.dynamicScoreStakes;
+  } else {
+    scoreStakes = situation.mode === 'idle_chase_120' || situation.mode === 'banker_defend_120'
+      ? W.scoreStakesChase
+      : (situation.mode === 'banker_blowout_hunt' ? 1.45 : (needKouDiProtect ? W.scoreStakesKouDi : 1.0));
+  }
 
-  // 主牌/大牌消耗成本（主牌对子/三张稀缺组合额外加权）
+  // 主牌/大牌消耗成本（V5-B 动态调节）
+  let bottomProtectWeight = needKouDiProtect ? 1.0 : 0;
+  if (useBottomVsScore && dynamicTradeoff) {
+    bottomProtectWeight = clamp(W.bottomProtectWeightMin || 0.35, W.bottomProtectWeightMax || 2.20, dynamicTradeoff.bottomProtectWeight);
+  }
   const baseSpendCost = cards.reduce((cost, c) => {
     const p = getCardPower(c, trumpSuit, currentLevel);
-    if (p >= 10000) return cost + (needKouDiProtect ? 42 : 28); // 大王
-    if (p >= 9000) return cost + (needKouDiProtect ? 32 : 22);  // 小王
-    if (p >= 8000) return cost + (needKouDiProtect ? 24 : 16);  // 主级牌
-    if (p >= 7000) return cost + (needKouDiProtect ? 17 : 12);  // 副级牌
-    if (p >= 5500) return cost + (needKouDiProtect ? 12 : 8);   // 常主 2
-    if (p >= 5000) return cost + (needKouDiProtect ? 7 : 4.5);  // 主花色
-    if (c.value === 'A') return cost + 7.5;
-    if (c.value === 'K') return cost + 4.5;
-    if (c.value === 'Q') return cost + 2.5;
-    return cost + 0.4;
+    let highCost, lowCost;
+    if (p >= 10000) { highCost = 42; lowCost = 28; }
+    else if (p >= 9000) { highCost = 32; lowCost = 22; }
+    else if (p >= 8000) { highCost = 24; lowCost = 16; }
+    else if (p >= 7000) { highCost = 17; lowCost = 12; }
+    else if (p >= 5500) { highCost = 12; lowCost = 8; }
+    else if (p >= 5000) { highCost = 7; lowCost = 4.5; }
+    else if (c.value === 'A') return cost + 7.5;
+    else if (c.value === 'K') return cost + 4.5;
+    else if (c.value === 'Q') return cost + 2.5;
+    else return cost + 0.4;
+
+    // V5-B: 情形B动态调节，确保护主权重越高大王成本越高
+    if (useBottomVsScore && dynamicTradeoff) {
+      const t = clamp(W.bottomProtectWeightMin || 0.35, W.bottomProtectWeightMax || 2.20, bottomProtectWeight) / 1.15;
+      return cost + Math.round(lowCost + (highCost - lowCost) * t);
+    }
+    return cost + (needKouDiProtect ? highCost : lowCost);
   }, 0);
   const cardSpendCost = (cards.length >= 2 && effIsMain) ? baseSpendCost * 1.65 : baseSpendCost;
 
@@ -1360,7 +1563,22 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
       if (useV3 && cand.kind === 'beat_top' && effIsMain && memory.tableScore < 10 && effPower >= 9000 && hand.length > 6) {
         utility -= 12;
       }
-      // V3：记牌确认无更大牌且不压队友时，末 2 墩不乱丢绝顶大主
+
+      // V5-B useTrumpProtect: 跟牌压过分支护唯一绝顶保底主
+      if (useTrumpProtect && dynamicTradeoff && dynamicTradeoff.bottomProtectWeight >= 1.1 && hand.length <= 10) {
+        const isSoleBoss = isSoleBossTrumpPlay(cards, player.hand, memory, trumpSuit, currentLevel, 10);
+        if (isSoleBoss) {
+          const swingValue = swingBase * scoreStakes;
+          const bottomProtectPenalty = dynamicTradeoff.bottomProtectWeight * 16;
+          if (swingValue < bottomProtectPenalty) {
+            utility -= bottomProtectPenalty;
+          }
+        }
+      }
+      // 情形B释放残局留主惩罚：关闭不必要的残局留主惩罚，释放主牌用于抢分/毙分
+      if (useBottomVsScore && dynamicTradeoff && dynamicTradeoff.bottomHopeless && isEndgame && needKouDiProtect) {
+        // 在情形B下，不施加额外的残局留主惩罚，让AI更积极地用主牌抢分
+      }
 
       // 防跑分 + 第二家为对家架桥出大 + 上次同门对家未出分则不大
       const remainingOppsHere = remainingActors.filter(pos => !isPartnerPos(player.position, pos));
@@ -1906,8 +2124,13 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
   }
 
   const algoVersion = resolveAlgoVersion(options);
-  const { useV1, useV3, useP0, useP1, useValueNet, valueNetAlpha } = getAlgoFlags(algoVersion);
+  const { useV1, useV3, useP0, useP1, useValueNet, valueNetAlpha, useBottomVsScore, usePimcDynamic } = getAlgoFlags(algoVersion);
   const valueModel = useValueNet ? loadValueModel() : null;
+  // V5-B: 计算动态权衡（只算一次，供内层循环复用）
+  let dynamicTradeoff = null;
+  if (usePimcDynamic) {
+    dynamicTradeoff = computeBottomVsScoreTradeoff(player, gs, memory, situation, DEFAULT_V5_WEIGHTS);
+  }
   const baseWorlds = Number.isFinite(Number(options.worldCount)) ? Math.max(1, Number(options.worldCount)) : WORLD_COUNT;
   const maxThinkMs = Number.isFinite(Number(options.maxThinkMs)) ? Math.max(1, Number(options.maxThinkMs)) : MAX_THINK_MS;
   const { trumpSuit, currentLevel } = gs;
@@ -2041,7 +2264,16 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
           if (p >= 5000) return s + 1.5;
           return s;
         }, 0);
-        const heurVal = myTeamScoreGain * 1.15 + remainMasterBonus + (firstTrickWon ? 4 : -2);
+
+        // V5-B: 动态 PIMC 叶节点估值（复用外层已计算的 flags/tradeoff，避免重复计算）
+        let heurVal;
+        if (usePimcDynamic && dynamicTradeoff) {
+          const scoreCoeff = 0.75 + 0.45 * clamp(0.4, 1.6, dynamicTradeoff.dynamicScoreStakes);
+          const masterCoeff = clamp(0.5, 2.2, dynamicTradeoff.bottomProtectWeight);
+          heurVal = myTeamScoreGain * scoreCoeff + remainMasterBonus * masterCoeff + (firstTrickWon ? 4 : -2);
+        } else {
+          heurVal = myTeamScoreGain * 1.15 + remainMasterBonus + (firstTrickWon ? 4 : -2);
+        }
 
         if (valueModel) {
           const myPos = player.position;
@@ -2216,6 +2448,7 @@ module.exports = {
   listSameTypeCandidates,
   buildPublicMemory,
   analyzeScoreSituation,
+  computeBottomVsScoreTradeoff,
   evaluateTerminalPayoff,
   estimateBeatProbability,
   countGuaranteedTricks,
