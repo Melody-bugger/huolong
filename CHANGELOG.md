@@ -1025,3 +1025,15 @@
   - `DESIGN.md`：同步 §5 布局原则（禁用 `space-between` / `flex: 1 1 auto`）与四主题 `glass-shadow-soft` token。
 - **改动文件**：`app/public/css/style.css`、`app/public/css/board-common.css`、`DESIGN.md`、`CHANGELOG.md`。
 - **验证结果**：`npm run lint` **0 报错**、`npm run test:mobile` **72/72 通过**；真实 Chrome 实测攉龙大厅 `1440×900` 左右间隙 `338px / 338px`（偏移 `+1px`）、`1280×800` `255px / 255px`（偏移 `0px`），棋类三厅对称居中，4 套主题与 `375×812` 全通过。
+
+---
+
+## [阶段 75] 攉龙 AI V5-B 保底与保分动态权衡优化
+- **背景**：owner 指出当前 V5 AI 在「保分 vs 保底」博弈上缺乏动态权衡能力——死贪分或无望死保底均不可取，需根据局势（闲家是否快破 120、保底概率、底牌大王价值）灵活切换优先级。
+- **技术经理方案**：`docs/plan.md` 精确定位 4 处结构性短板（硬阶跃二元切换、保底概率零建模、底牌大王价值未传导中盘、PIMC 截断权重固定），设计零透视 `computeBottomVsScoreTradeoff` 量化建模。
+- **改动文件**：
+  - `app/games/huolong/hint-ai.js`：新增 `computeBottomVsScoreTradeoff()` 纯函数（`idleReach120Prob` / `keepBottomProb` / `bottomValueFactor` 三维量化）；`DEFAULT_V5_WEIGHTS` 新增 14 个 V5-B 参数；`resolveAlgoVersion` 新增 `v5-b1/b2/b3/b` 消融版本；`getAlgoFlags` 新增 `useBottomVsScore` / `useTrumpProtect` / `usePimcDynamic` 开关；`evaluateCandidateAnalytically` 接入动态 `scoreStakes` 与 `bottomProtectWeight`；`runPimcRollout` 接入 `usePimcDynamic` 缩放 `remainMasterBonus`；跟牌压过分支新增 `useTrumpProtect` 保护唯一绝顶保底主。
+  - `app/scripts/test-huolong-rules.js`：新增 4 项 V5-B 专项单测（保不住分转保底 / 保底渺茫转保分 / 高价值底牌护主 / v5 向后兼容零透视）。
+- **消融隔离**：`v5` 默认行为零侵入，`v5-b1/b2/b3/b` 独立分支，须经四重门禁全正后才晋级默认。
+- **验证结果**：`npm run lint` **0 报错**、`npm run test:rules` **100/100 通过**（含 4 项 V5-B 新增）、`npm run test:mobile` **72/72 通过**、`npm run verify` **233/233 通过**。
+- **注意**：大规模四重门禁消融测试（Dev 128 / Holdout 128 / 线上机器人 8ms×10 / VIP 18ms×18）待下轮执行，默认版本维持 `v5`，`v5-b1/b2/b3/b` 仅作消融框架入库。
