@@ -1015,3 +1015,13 @@
   - 删除已完结临时方案文件 `docs/plan.md`；同步更新 `README.md`。
 - **改动文件**：`DESIGN.md`（新增）、`docs/team-skills/*/SKILL.md`（新增 10 份）、`AGENTS.md`、`README.md`、`CHANGELOG.md`、`app/public/css/style.css`、`app/public/css/board-common.css`、`app/public/login.html`、`app/public/{huolong,gomoku,xiangqi,go}/index.html`、`app/public/js/site-utils.js`、`app/scripts/test-mobile-ui.js`、删除 `docs/plan.md`。
 - **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **96/96 通过**、`npm run test:mobile` **72/72 通过**（含新增 40 项 `#roomsGrid` 硬断言，四厅各渲染 10 张卡片）、`npm run verify` **233/233 全部通过**、`npm audit --omit=dev` **0 漏洞**。
+
+---
+
+## [阶段 74] 四大厅桌面端顶栏居中磨砂胶囊工具栏优化
+- **背景**：负责人反馈桌面宽屏下昵称积分与 `⋯ 更多` 被顶到屏幕最左/最右边缘。根因为 `.lobby-header-row` 使用 `justify-content: space-between` 且无宽限，`.lobby-actions` 使用 `flex: 1 1 auto`。
+- **改动**：
+  - `app/public/css/style.css` & `app/public/css/board-common.css`：将 `.lobby-header-row` 改为 `width: fit-content` 居中磨砂玻璃胶囊工具栏（含 `@supports not` 降级、4 套主题独立 `--glass-shadow-soft`、`::before` 细竖分隔线，保留 `::after` 给 `.has-aggregated-dot` 红点）；`.lobby-actions` 改为 `flex: 0 1 auto`；`.lobby-personal` 紧凑胶囊化；`<=480px` 手机端自动撤销外层胶囊与分隔线保持 `375px` 零溢出。
+  - `DESIGN.md`：同步 §5 布局原则（禁用 `space-between` / `flex: 1 1 auto`）与四主题 `glass-shadow-soft` token。
+- **改动文件**：`app/public/css/style.css`、`app/public/css/board-common.css`、`DESIGN.md`、`CHANGELOG.md`。
+- **验证结果**：`npm run lint` **0 报错**、`npm run test:mobile` **72/72 通过**；真实 Chrome 实测攉龙大厅 `1440×900` 左右间隙 `338px / 338px`（偏移 `+1px`）、`1280×800` `255px / 255px`（偏移 `0px`），棋类三厅对称居中，4 套主题与 `375×812` 全通过。

@@ -61,18 +61,22 @@ glass:
     glass-border: "rgba(207,169,78,0.55)"
     glass-edge-top: "rgba(255,240,192,0.22)"
     glass-edge-bottom: "rgba(207,169,78,0.14)"
+    glass-shadow-soft: "0 6px 20px rgba(0,0,0,0.24)"
   light:
     glass-bg: "rgba(255,253,247,0.78)"
     glass-border: "rgba(154,122,48,0.34)"
     glass-shadow: "0 18px 44px rgba(90,70,30,0.14), 0 0 24px rgba(154,122,48,0.06)"
+    glass-shadow-soft: "0 4px 14px rgba(90,70,30,0.10)"
   eye:
     glass-bg: "rgba(246,253,245,0.78)"
     glass-border: "rgba(45,108,58,0.32)"
     glass-shadow: "0 18px 44px rgba(30,70,40,0.13), 0 0 24px rgba(45,108,58,0.06)"
+    glass-shadow-soft: "0 4px 14px rgba(30,70,40,0.10)"
   yellow:
     glass-bg: "rgba(255,251,236,0.78)"
     glass-border: "rgba(146,112,32,0.36)"
     glass-shadow: "0 18px 44px rgba(110,84,30,0.14), 0 0 24px rgba(146,112,32,0.06)"
+    glass-shadow-soft: "0 4px 14px rgba(110,84,30,0.10)"
 
 # SVG 雕花角标（mask 上色，颜色随主题变量切换）
 corner:
@@ -295,9 +299,14 @@ responsive:
 ## 5. 布局原则
 
 - 房间网格桌面 5 列、`max-width: 920px` 居中，间距 18px；375px 降为 2 列、间距 10px。
-- 大厅 header 三段式：左个人信息 / 中核心操作 / 右 `⋯ 更多`，`flex-wrap: wrap` 兜底。
+- **桌面端大厅顶栏为居中磨砂胶囊工具栏**（阶段 74 定版，四大厅统一）：`.lobby-header-row` 取 `width: fit-content; max-width: min(100%, 1040px); margin: 8px auto 0; justify-content: center; gap: 14px;`，套用 `--glass-bg` / `--glass-border` / `backdrop-filter` 胶囊底座。**严禁再用 `justify-content: space-between` 或让 `.lobby-actions` 取 `flex: 1 1 auto`** —— 那样会把昵称/积分与 `⋯ 更多` 顶到屏幕左右边缘，宽屏下中间大面积空旷。
+- 胶囊内三区（个人信息 / 核心操作 / `⋯ 更多`）之间用 1×18px 细竖线分隔，走 `::before` 绝对定位在 `left: -8px`（落在 14px gap 正中，不额外占宽），颜色取 `--panel-divider`（棋类取 `--board-border`），并 `pointer-events: none`。
+- `.lobby-personal` 收成 `padding: 3px 12px; border-radius: 999px; background: var(--surface-subtle)` 的紧凑胶囊，避免昵称积分裸文字飘着。
+- 375px 下必须**撤销外层胶囊**（`width: auto; padding: 0; background: none; border: none; border-radius: 0; backdrop-filter: none`）并隐藏分隔线，改回 `flex-direction: column; align-items: stretch`，否则内边距会吃掉可用宽度导致溢出。
 - 弹窗桌面居中（`max-width: 560px`、`max-height: 85vh`）；移动端改底部滑入（`border-radius: 16px 16px 0 0`）。
 - 呼吸感优先于信息密度：分组标题与条目间距不得为省高度而压缩。
+
+> **已知且保留的高度差**：棋类大厅 `.lobby-actions` 实测高 37px、`⋯ 更多` 33px，差值来自「全部房间 / 仅看可加入」分段控件自带的 3px 内衬。这是既有结构，靠 `align-items: center` 居中对齐后视觉正常；**不要为追求数值等高而压缩分段控件**，那会让筛选按钮难以点按。攉龙大厅实测两区同为 33px。
 
 ## 6. 深度与高度
 

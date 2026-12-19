@@ -28,13 +28,29 @@ main { padding-bottom: 36px; }
   margin-bottom: 4px;
 }
 
+/* 桌面端：与攉龙大厅一致，顶栏收拢为居中磨砂胶囊工具栏 */
 .lobby-header-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  justify-content: center;
+  gap: 14px;
   flex-wrap: wrap;
-  margin-top: 10px;
+  margin: 10px auto 0;
+  width: fit-content;
+  max-width: min(100%, 1040px);
+  padding: 6px 14px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  box-shadow: var(--glass-shadow-soft), inset 0 1px 0 var(--glass-edge-top);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .lobby-header-row {
+    background: var(--board-card-bg);
+  }
 }
 
 .lobby-personal {
@@ -42,6 +58,9 @@ main { padding-bottom: 36px; }
   align-items: center;
   gap: 8px;
   flex: 0 0 auto;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: var(--board-hover-bg);
 }
 
 .lobby-personal .current-name {
@@ -62,15 +81,31 @@ main { padding-bottom: 36px; }
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   justify-content: center;
   flex-wrap: wrap;
+  position: relative;
+}
+
+/* 三区之间的细竖分隔线，跟随各棋类自己的边框色 */
+.lobby-actions::before,
+.lobby-more-trigger::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: 50%;
+  width: 1px;
+  height: 18px;
+  background: var(--board-border);
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 
 .lobby-more-trigger {
   flex: 0 0 auto;
   padding: 5px 12px;
   font-size: 13px;
+  min-height: 28px;
   position: relative;
 }
 
@@ -284,14 +319,32 @@ main { padding-bottom: 36px; }
     letter-spacing: 4px;
   }
 
+  /* 手机端撤销外层胶囊，保证 375px 可用宽度不被内边距吃掉 */
   .lobby-header-row {
+    width: auto;
+    max-width: 100%;
+    margin: 10px 0 0;
+    padding: 0;
+    gap: 6px;
+    background: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     flex-direction: column;
     align-items: stretch;
-    gap: 6px;
+  }
+
+  .lobby-actions::before,
+  .lobby-more-trigger::before {
+    display: none;
   }
 
   .lobby-personal {
     justify-content: center;
+    padding: 0;
+    background: none;
   }
 
   .lobby-actions {
