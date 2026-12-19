@@ -900,3 +900,16 @@
 - **版本链**：V5 > V4 > V4-p1 > V4-p0 > V3 > V2 > V1 > Stage58 > Basic。
 - **改动文件**：`app/games/huolong/hint-ai.js`（`resolveAlgoVersion` 默认 `'v5'`、白名单追加 `v5`/`v5-c`、`getAlgoFlags` 追加 `useC`、`solveEndgame` 守卫放宽、`computeVipHint` 触发条件扩展；**审查修复**：将 `generateCandidates` 与 `evaluateCandidateAnalytically` 默认参数同步由 `'v4'` 切为 `'v5'`）、`app/scripts/benchmark-huolong-ai.js`（默认对比组更新为 v5 链条、线上两档切 v5）、`app/scripts/test-huolong-rules.js`（默认版本断言 v4→v5，并补齐 V5 `hand=4/unknown≤12` 残局求解专项单测）。
 - **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **80/80 通过**（攉龙 49 + 棋类 14 + SQLite 10 + 安全 7）、`npm run test:ai-bench` **全链条断言通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **227/227 全部通过**、`npm audit --omit=dev` **0 漏洞**。
+
+---
+
+## [阶段 68] 攉龙 RL 纯环境抽取（R1：`app/games/huolong/env.js` 与 500 局面暴力对拍）
+- **改动文件**：`app/games/huolong/env.js`（新增）、`app/scripts/test-huolong-rules.js`、`CHANGELOG.md`（清理已完成临时方案文件 `docs/plan.md`）。
+- **核心能力（零侵入线上模块）**：
+  - 新增纯函数式不可变环境 `app/games/huolong/env.js`，复用 `rules.js`、`hint-ai.js`、`bot.js` 同源规则，提供 `reset`、`getView`、`getLegalActions`（含等价类计数去重）、`validatePlay`、`step`、`isTerminal`、`getTerminalPayoff`；
+  - `getView` 严格按座位裁剪观测，无大王底牌时非庄家视角隐藏底牌，绝不暴露他人手牌。
+- **审查修复与对拍单测**：
+  - 清理 `env.js` 未使用导入 `getCardPower` 与 `test-huolong-rules.js` 未使用变量 `trickSteps`/`deal`；
+  - 加固 `getLegalActions` 终局态守卫与 `step` 空动作守卫；
+  - 补全 `hand.length < 首家张数` 时 `getLegalActions` 空集断言，以及 `getView` 零透视与非法 `step` 拒绝专项单测（攉龙规则单测增至 **53 项**，含 500 随机局面 × 4 座位暴力枚举 100% 一致对拍）。
+- **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **84/84 通过**（攉龙 53 + 棋类 14 + SQLite 10 + 安全 7）、`npm run test:mobile` **32/32 通过**、`npm run verify` **227/227 全部通过**、`npm audit --omit=dev` **0 漏洞**。
