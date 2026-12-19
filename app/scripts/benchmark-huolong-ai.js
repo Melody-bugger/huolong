@@ -240,9 +240,10 @@ function main() {
     ['v4-p0', 'v3'],
     ['v4-p1', 'v4-p0'],
     ['v4', 'v4-p1'],
-    ['v4', 'v3'],
-    ['v4', 'stage58'],
-    ['v4', 'basic']
+    ['v5', 'v4'],
+    ['v5', 'v3'],
+    ['v5', 'stage58'],
+    ['v5', 'basic']
   ];
 
   console.log(`\n=== 攉龙 AI 复式发牌对比基准测试（${deals.length} 副牌 × 2 局交换庄闲，确定性档位 ${detOpts.worldCount} 世界） ===`);
@@ -255,10 +256,10 @@ function main() {
 
   const onlineDeals = deals.slice(0, Math.min(32, deals.length));
   console.log(`\n--- 线上算力对照档位（${onlineDeals.length} 副牌） ---`);
-  const botOnlineRes = runDuplicateMatchup(onlineDeals, 'v4', 'stage58', { worldCount: 10, maxThinkMs: 8 });
+  const botOnlineRes = runDuplicateMatchup(onlineDeals, 'v5', 'stage58', { worldCount: 10, maxThinkMs: 8 });
   console.log('  [机器人 8ms/10世界]');
   printMatchupRow(botOnlineRes);
-  const vipOnlineRes = runDuplicateMatchup(onlineDeals, 'v4', 'stage58', { worldCount: 18, maxThinkMs: 18 });
+  const vipOnlineRes = runDuplicateMatchup(onlineDeals, 'v5', 'stage58', { worldCount: 18, maxThinkMs: 18 });
   console.log('  [VIP提示 18ms/18世界]');
   printMatchupRow(vipOnlineRes);
 
@@ -268,9 +269,9 @@ function main() {
       `预期 ${r.algoA} 复式场均净胜分高于 ${r.algoB}，实际为 ${r.avgDiff.toFixed(2)}`
     );
   }
-  assert(botOnlineRes.avgDiff > 0, `预期线上机器人档位(8ms/10) v4 高于 stage58，实际为 ${botOnlineRes.avgDiff.toFixed(2)}`);
-  assert(vipOnlineRes.avgDiff > 0, `预期线上VIP档位(18ms/18) v4 高于 stage58，实际为 ${vipOnlineRes.avgDiff.toFixed(2)}`);
-  console.log('✅ 全部版本及线上算力档位复式发牌对比检验通过：V4 > V4-p1 > V4-p0 > V3 > V2 > V1 > Stage58 > Basic！\n');
+  assert(botOnlineRes.avgDiff > 0, `预期线上机器人档位(8ms/10) v5 高于 stage58，实际为 ${botOnlineRes.avgDiff.toFixed(2)}`);
+  assert(vipOnlineRes.avgDiff > 0, `预期线上VIP档位(18ms/18) v5 高于 stage58，实际为 ${vipOnlineRes.avgDiff.toFixed(2)}`);
+  console.log('✅ 全部版本及线上算力档位复式发牌对比检验通过：V5 > V4 > V4-p1 > V4-p0 > V3 > V2 > V1 > Stage58 > Basic！\n');
 }
 
 if (require.main === module) {
