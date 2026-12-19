@@ -31,7 +31,7 @@
 3. **根目录保持整洁**
    - 项目根目录仅保留所有说明文档、启动/更新脚本、npm/git 必要文件及核心子目录：
      - 说明文档（全部置于根目录方便查看）：`README.md`、`DATABASE.md`、`DEPLOY.md`、`CHANGELOG.md`、`AGENTS.md`
-     - 启动/更新/协同脚本：`start.bat`、`update-engines.bat`、`run.bat`
+     - 启动/更新/协同脚本：`start.bat`、`update-engines.bat`、`run.bat`、`save-plan.bat`
      - npm / git 必要文件：`package.json`、`package-lock.json`、`.gitignore`
      - 核心子目录：`app/`（含后端、前端、脚本、`app/pokers/` 牌面素材、`app/eslint.config.js`）、`deploy/`（仅保留运维配置模板 `.env.example` / `ecosystem.config.js` / `nginx.conf.example`），以及本地运行期忽略目录 `data/`、`logs/`、`node_modules/`。
    - **AI 生成的报告、分析或计划类文档统一放到项目根目录**（不要藏在工具临时目录中），由项目负责人根据需要自行保留或删除。
@@ -211,8 +211,9 @@
 > 本项目采用双模型协同开发模式（代号 Orca），按强项分工，避免同题重复消耗额度。
 
 ### 1. 按强项分工
+- **全员守规铁律**：无论由哪一模型或执行者（Antigravity、Qwen 等）出方案、写代码或审查，开工前均须先阅读并严格遵守本文件（`AGENTS.md`）全部规范及第七节对应岗位准则，不得跳过。
 - **Antigravity（Gemini）**：负责「出方案」（输出 `docs/plan.md`）、「审查并提交代码」（结合 `git diff` 与 `docs/plan.md` 审查逻辑/UI/安全、修复问题、全量验证、同步文档并执行 `git commit`）及跨模块架构梳理与整体排查。
-- **Qwen**：负责「执行」（读取 `docs/plan.md` 编写核心代码、测试并跑通校验）。不再使用 Kimi。
+- **Qwen**：负责「执行」（先阅读 `AGENTS.md` 规范，再按 `docs/plan.md` 编写核心代码、测试并跑通校验）。不再使用 Kimi。
 
 ### 2. 用 Markdown 做"接力棒"
 - 不跨终端复制长对话；上一模型需将「方案 / 改动清单 / 待办事项」写入临时 `.md` 文件（如 `docs/plan.md`），下一模型直接读取该文件接力执行。
@@ -228,3 +229,4 @@
 - 收到 **「执行」**：读取 `docs/plan.md` 并完成代码修改，完成后自动运行 `npm run verify` 校验。（Qwen 主导）
 - 收到 **「审查」**：结合 `git diff` 与 `docs/plan.md` 审查逻辑、UI 细节与安全边界，修复问题、跑通全套校验并同步相关文档，**审查通过后自动执行 `git commit`、`git push`、合并至 `main` 主分支并推送 `origin main`（完成后切回原开发分支）**。（Antigravity 主导）
 - 一键自动化流水线：运行根目录 `run.bat`（支持 `run.bat "需求描述"`），自动判断 `docs/plan.md` 是否存在，无则先由 Antigravity 生成方案，再由 Qwen 执行开发，最后由 Antigravity 审查并提交代码。
+- 聊天窗口方案快速导入：从 Gemini 网页/聊天窗口复制方案后，直接双击或运行根目录 `save-plan.bat`（也支持拖拽 `.md` 文件或传路径参数），即可一键以 UTF-8 写入 `docs/plan.md` 并可选直接触发 `run.bat`。

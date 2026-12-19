@@ -20,7 +20,8 @@
     "test:mobile": "node app/scripts/test-mobile-ui.js",
     "verify": "node app/scripts/verify-all.js",
     "ai:collect": "node app/scripts/collect-huolong-data.js",
-    "ai:tune": "node app/scripts/tune-huolong-weights.js"
+    "ai:tune": "node app/scripts/tune-huolong-weights.js",
+    "ai:train": "node app/scripts/train-huolong-value.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

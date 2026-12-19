@@ -1669,8 +1669,113 @@ test('R2 collect 特征提取不含他人手牌且全为有限数值', () => {
     assert.ok(!(fk in feats), `特征不应包含 ${fk}（泄露他人手牌）`);
   }
   for (const [key, val] of Object.entries(feats)) {
-    assert.ok(Number.isFinite(val), `特征 ${key} 应为有限数值，实际为 ${val}`);
+    if (key === 'features') {
+      assert.ok(Array.isArray(val) && val.length === 16, 'features 应为长度 16 的数组');
+      for (let i = 0; i < val.length; i++) {
+        assert.ok(Number.isFinite(val[i]), `features[${i}] 应为有限数值`);
+      }
+    } else {
+      assert.ok(Number.isFinite(val), `特征 ${key} 应为有限数值，实际为 ${val}`);
+    }
   }
+});
+
+// ===================== R3 价值网络与 useC 回归专项测试 =====================
+
+const valueNet = require('../games/huolong/value-net');
+
+test('R3 value-net 16 维特征提取：长度 16、全部有限且在合理范围', () => {
+  const feats = valueNet.extractStateFeatures({
+    hand: [
+      { suit: 'spade', value: 'A', isJoker: false },
+      { suit: 'heart', value: 'K', isJoker: false },
+      { suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' }
+    ],
+    trumpSuit: 'spade', currentLevel: '3',
+    isBankerTeam: 1, idleScore: 40,
+    remainingOutsideScore: 120, bottomBigJokers: 1,
+    knownVoidOppCount: 2, isNextLeaderMyTeam: 1
+  });
+  assert.strictEqual(feats.length, valueNet.FEATURE_COUNT);
+  for (let i = 0; i < feats.length; i++) {
+    assert.ok(Number.isFinite(feats[i]), `特征[${i}](${valueNet.FEATURE_NAMES[i]}) 必须有限`);
+    assert.ok(feats[i] >= -0.1 && feats[i] <= 1.6, `特征[${i}](${valueNet.FEATURE_NAMES[i]}) 超出合理范围: ${feats[i]}`);
+  }
+  assert.strictEqual(feats[0], 1, 'isBankerTeam 应为 1');
+  assert.strictEqual(feats[12], 1, 'canReach120: 40+120>=120 应为 1');
+  assert.strictEqual(feats[15], 1, 'isNextLeaderMyTeam 应为 1');
+});
+
+test('R3 value-net 前向推理：输出有限且在 [-110, 110]，1000 次推理性能 < 0.05ms/次', () => {
+  const model = valueNet.loadValueModel();
+  if (!model) {
+    console.log('    [SKIP] value-model.json 不存在，跳过推理测试');
+    return;
+  }
+  const feats = valueNet.extractStateFeatures({
+    hand: [{ suit: 'spade', value: 'A', isJoker: false }],
+    trumpSuit: 'spade', currentLevel: '3',
+    isBankerTeam: 0, idleScore: 80,
+    remainingOutsideScore: 60, bottomBigJokers: 0,
+    knownVoidOppCount: 1, isNextLeaderMyTeam: 0
+  });
+  const val = valueNet.predictValue(feats, model);
+  assert.ok(Number.isFinite(val), 'predictValue 输出必须有限');
+  assert.ok(val >= -110 && val <= 110, `输出应在 [-110, 110]，实际为 ${val}`);
+
+  const t0 = process.hrtime.bigint();
+  const iters = 1000;
+  for (let i = 0; i < iters; i++) {
+    valueNet.predictValue(feats, model);
+  }
+  const elapsed = Number(process.hrtime.bigint() - t0) / 1e6;
+  const perIter = elapsed / iters;
+  assert.ok(perIter < 0.05, `单次推理应 < 0.05ms，实际 ${perIter.toFixed(4)}ms`);
+});
+
+test('R3 模型缺失安全降级：loadValueModel 返回 null，v6 下 computeVipHint 不抛异常', () => {
+  valueNet.clearValueModelCache();
+  const model = valueNet.loadValueModel('/nonexistent/path/model.json');
+  assert.strictEqual(model, null, '不存在的模型文件应返回 null');
+
+  const hand = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0spadeA', suit: 'spade', value: 'A', isJoker: false },
+    { id: '0heartK', suit: 'heart', value: 'K', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade', currentLevel: '3', idleScore: 60,
+    bankerPosition: 'right',
+    handCounts: { top: 4, left: 4, bottom: 4, right: 4 },
+    roundPlays: [], playedHistory: []
+  };
+  const res = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true, algoVersion: 'v6' });
+  assert.ok(Array.isArray(res.cardIds) && res.cardIds.length > 0, 'v6 降级后仍应返回合法牌');
+  valueNet.clearValueModelCache();
+});
+
+test('R3 v5-custom useC 回归：v5-custom 与 v5 在 hand=4 残局输出一致', () => {
+  const hand = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0spadeA', suit: 'spade', value: 'A', isJoker: false },
+    { id: '0heartK', suit: 'heart', value: 'K', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade', currentLevel: '3', idleScore: 60,
+    bankerPosition: 'right',
+    handCounts: { top: 4, left: 4, bottom: 4, right: 4 },
+    roundPlays: [], playedHistory: [],
+    visibleBottomCards: [
+      { id: 'b1', suit: 'club', value: '5', isJoker: false },
+      { id: 'b2', suit: 'club', value: '6', isJoker: false }
+    ],
+    bottomBigJokers: 0
+  };
+  const resV5 = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true, algoVersion: 'v5' });
+  const resCustom = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true, algoVersion: 'v5-custom' });
+  assert.deepStrictEqual(resCustom.cardIds, resV5.cardIds, 'v5-custom 与 v5 在 hand=4 残局应输出完全一致');
 });
 
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

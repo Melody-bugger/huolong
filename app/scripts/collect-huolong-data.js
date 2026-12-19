@@ -13,16 +13,25 @@ const env = require('../games/huolong/env');
 const { getHintCards } = require('../games/huolong/bot');
 const { isMainCard } = require('../games/huolong/rules');
 const { buildPublicMemory } = require('../games/huolong/hint-ai');
+const { extractStateFeatures, FEATURE_COUNT } = require('../games/huolong/value-net');
 
 function parseArgs() {
   const args = process.argv.slice(2);
-  const opts = { deals: 200, explore: 0, start: 0 };
+  const opts = { deals: 400, explore: 0.08, start: 20000 };
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--deals' && args[i + 1]) opts.deals = Math.max(1, parseInt(args[i + 1], 10));
     if (args[i] === '--explore' && args[i + 1]) opts.explore = Math.max(0, Math.min(1, parseFloat(args[i + 1])));
     if (args[i] === '--start' && args[i + 1]) opts.start = parseInt(args[i + 1], 10);
+    if (args[i] === '--out' && args[i + 1]) opts.out = args[i + 1];
   }
   return opts;
+}
+
+function getPartnerPos(pos) {
+  if (pos === 'top') return 'bottom';
+  if (pos === 'bottom') return 'top';
+  if (pos === 'left') return 'right';
+  return 'left';
 }
 
 function extractFeatures(view, state, pos) {
@@ -30,37 +39,39 @@ function extractFeatures(view, state, pos) {
   const trumpSuit = view.trumpSuit;
   const currentLevel = view.currentLevel;
 
-  let trumpCount = 0;
-  let topTrumpCount = 0;
-  for (const c of hand) {
-    if (isMainCard(c, trumpSuit, currentLevel)) {
-      trumpCount++;
-      if (c.jokerType || c.value === currentLevel) topTrumpCount++;
-    }
-  }
-
   const memory = buildPublicMemory({ hand, position: pos }, view);
   const remainingOutsideScore = memory.remainingOutsideScore || 0;
 
+  const partnerPos = getPartnerPos(pos);
   let knownVoidOppCount = 0;
-  const partnerPos = pos === 'top' ? 'bottom' : pos === 'bottom' ? 'top' : pos === 'left' ? 'right' : 'left';
   for (const oppPos of ['top', 'left', 'bottom', 'right']) {
     if (oppPos === pos || oppPos === partnerPos) continue;
     if (memory.knownVoids[oppPos]) knownVoidOppCount += memory.knownVoids[oppPos].size;
   }
 
-  const idleScore = view.idleScore || 0;
-  const needFor120 = Math.max(0, 120 - idleScore);
+  const isBankerTeam = (pos === 'top' || pos === 'bottom') ? 1 : 0;
+  const curLeader = state.currentTurnPos;
+  const isNextLeaderMyTeam = (curLeader === pos || curLeader === partnerPos) ? 1 : 0;
+
+  const feats = extractStateFeatures({
+    hand,
+    trumpSuit,
+    currentLevel,
+    isBankerTeam,
+    idleScore: view.idleScore || 0,
+    remainingOutsideScore,
+    bottomBigJokers: view.bottomBigJokers || 0,
+    knownVoidOppCount,
+    isNextLeaderMyTeam
+  });
 
   return {
     handCount: hand.length,
-    trumpCount,
-    topTrumpCount,
-    idleScore,
-    needFor120,
+    idleScore: view.idleScore || 0,
     remainingOutsideScore,
     bottomBigJokers: view.bottomBigJokers || 0,
-    knownVoidOppCount
+    knownVoidOppCount,
+    features: Array.from(feats)
   };
 }
 
@@ -99,7 +110,7 @@ function main() {
   const opts = parseArgs();
   const logDir = path.join(__dirname, '..', '..', 'logs');
   if (!fs.existsSync(logDir)) fs.mkdirSync(logDir, { recursive: true });
-  const outPath = path.join(logDir, 'huolong-selfplay.jsonl');
+  const outPath = opts.out || path.join(logDir, 'huolong-selfplay.jsonl');
   const stream = fs.createWriteStream(outPath, { flags: 'w' });
 
   const startMs = Date.now();
@@ -119,16 +130,22 @@ function main() {
     while (state.phase === 'playing') {
       const pos = state.currentTurnPos;
       const view = env.getView(state, pos);
-      const feats = extractFeatures(view, state, pos);
-      const isBankerTeam = pos === 'top' || pos === 'bottom' ? 1 : 0;
+      const handCount = (view.hand || []).length;
 
-      samples.push({
-        seed,
-        trickIndex: state.trickIndex,
-        position: pos,
-        isBankerTeam,
-        ...feats
-      });
+      if (handCount >= 2 && handCount <= 36) {
+        const feats = extractFeatures(view, state, pos);
+        const isBankerTeam = (pos === 'top' || pos === 'bottom') ? 1 : 0;
+
+        samples.push({
+          seed,
+          trickIndex: state.trickIndex,
+          position: pos,
+          isBankerTeam,
+          handCount: feats.handCount,
+          features: feats.features,
+          target: 0
+        });
+      }
 
       const action = chooseAction(view, state, pos, opts.explore, rng);
       state = env.step(state, pos, action);
@@ -137,8 +154,7 @@ function main() {
     if (state.phase === 'terminal') {
       const payoff = env.getTerminalPayoff(state);
       for (const s of samples) {
-        const target = s.isBankerTeam ? payoff.bankerPayoff : payoff.idlePayoff;
-        s.target = target;
+        s.target = s.isBankerTeam ? payoff.bankerPayoff : payoff.idlePayoff;
         stream.write(JSON.stringify(s) + '\n');
         totalSamples++;
       }
@@ -154,7 +170,8 @@ function main() {
 
   console.log(`\n=== 攉龙自我对弈数据采集完成 ===`);
   console.log(`  对局数: ${opts.deals}（终局 ${terminalCount}）`);
-  console.log(`  总样本数: ${totalSamples}`);
+  console.log(`  总样本数: ${totalSamples}（仅采样 handCount 2~36）`);
+  console.log(`  特征维度: ${FEATURE_COUNT}`);
   console.log(`  耗时: ${elapsed}ms`);
   console.log(`  庄家胜率: ${(bankerWins / Math.max(1, terminalCount) * 100).toFixed(1)}%`);
   console.log(`  闲家胜率: ${(idleWins / Math.max(1, terminalCount) * 100).toFixed(1)}%`);
@@ -166,4 +183,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { extractFeatures };
+module.exports = { extractFeatures, FEATURE_COUNT };
