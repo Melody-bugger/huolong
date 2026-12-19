@@ -5,6 +5,7 @@
 const assert = require('assert');
 const rules = require('../games/huolong/rules');
 const bot = require('../games/huolong/bot');
+const env = require('../games/huolong/env');
 const { createSettlementHandlers } = require('../games/huolong/settlement');
 
 let passed = 0;
@@ -1468,6 +1469,161 @@ test('V5 C 策略：hand=4 且 unknown<=12 时 v5 触发残局求解器且 <15ms
   const solV5 = hintAi.solveEndgame(cands, { hand, position: 'bottom' }, gs, mem, sit, ['left', 'top', 'right'], { algoVersion: 'v5', maxThinkMs: 18 });
   assert.ok(solV5 && solV5.best && solV5.worldsUsed > 0, 'v5 在 hand=4 且 unknown=12 时应触发 solveEndgame');
   assert.ok(solV5.elapsedMs < 15, `v5 hand=4 残局求解耗时应在预算内 (${solV5.elapsedMs}ms)`);
+});
+
+// ===== R1 env 对拍测试 =====
+
+// 独立预言机：重写服务端规则，不调用 env.validatePlay
+function serverFaithfulLegal(hand, cardIds, gs) {
+  if (!Array.isArray(cardIds) || cardIds.length === 0) return false;
+  if (new Set(cardIds).size !== cardIds.length) return false;
+  const cards = cardIds.map(id => hand.find(c => c.id === id)).filter(Boolean);
+  if (cards.length !== cardIds.length) return false;
+  const rp = gs.roundPlays || [];
+  if (rp.length === 0) {
+    if (cards.length > 3) return false;
+    if (cards.length > 1) {
+      const f = cards[0];
+      if (!cards.every(c => c.suit === f.suit && c.value === f.value)) return false;
+    }
+    return true;
+  }
+  if (cards.length !== rp[0].cards.length) return false;
+  const lead = rp[0].cards[0];
+  const leadMain = rules.isMainCard(lead, gs.trumpSuit, gs.currentLevel);
+  const matchPred = c => {
+    const m = rules.isMainCard(c, gs.trumpSuit, gs.currentLevel);
+    return leadMain ? m : (!m && c.suit === lead.suit);
+  };
+  const handMatch = hand.filter(matchPred);
+  if (handMatch.length > 0) {
+    const playMatch = cards.filter(matchPred);
+    if (playMatch.length < Math.min(handMatch.length, cards.length)) return false;
+  }
+  return true;
+}
+
+// 独立暴力枚举器（含等价类去重，与 env.getLegalActions 同口径）
+function bruteForceLegal(hand, gs) {
+  const rp = gs.roundPlays || [];
+  const lens = rp.length === 0 ? [1, 2, 3] : [rp[0].cards.length];
+  const valid = new Set();
+  const n = hand.length;
+  for (let mask = 1; mask < (1 << n); mask++) {
+    const cards = [];
+    for (let b = 0; b < n; b++) if (mask & (1 << b)) cards.push(hand[b]);
+    if (!lens.includes(cards.length)) continue;
+    const ids = cards.map(c => c.id);
+    if (!serverFaithfulLegal(hand, ids, gs)) continue;
+    // 等价类去重：同 (suit,value) 计数向量视为同一动作
+    const counts = {};
+    for (const c of cards) {
+      const key = `${c.suit}|${c.value}`;
+      counts[key] = (counts[key] || 0) + 1;
+    }
+    const sig = Object.keys(counts).sort().map(k => `${k}:${counts[k]}`).join(',');
+    valid.add(sig);
+  }
+  return valid;
+}
+
+test('R1 env 对拍：随机 500 局面 × 4 座位，合法动作集与服务端校验 100% 一致', () => {
+  let checked = 0;
+  for (let i = 0; i < 500; i++) {
+    const st = env.reset(i);
+    let cur = st;
+    // 推进到残局（手牌 <= 10）：每墩 4 步，39 墩共 156 步；至少推进 29 墩（116 步）使手牌 <= 10
+    const targetTricks = 29 + (i % 10); // 29~38 墩
+    const maxSteps = targetTricks * 4;
+    for (let s = 0; s < maxSteps && cur.phase === 'playing'; s++) {
+      const pos = cur.currentTurnPos;
+      const acts = env.getLegalActions(cur, pos);
+      if (acts.length === 0) break;
+      cur = env.step(cur, pos, acts[(i * 7 + s) % acts.length]);
+    }
+    if (cur.phase !== 'playing') continue;
+    for (const pos of ['top', 'left', 'bottom', 'right']) {
+      const hand = cur.hands[pos];
+      if (hand.length === 0 || hand.length > 10) continue;
+      if (pos !== cur.currentTurnPos) continue;
+      const gs = { trumpSuit: cur.trumpSuit, currentLevel: cur.currentLevel, roundPlays: cur.roundPlays };
+      // env 侧也按等价类签名去重
+      const envSet = new Set(env.getLegalActions(cur, pos).map(a => {
+        const counts = {};
+        for (const c of a.cards) {
+          const key = `${c.suit}|${c.value}`;
+          counts[key] = (counts[key] || 0) + 1;
+        }
+        return Object.keys(counts).sort().map(k => `${k}:${counts[k]}`).join(',');
+      }));
+      const bruteSet = bruteForceLegal(hand, gs);
+      assert.deepStrictEqual(
+        [...envSet].sort(), [...bruteSet].sort(),
+        `副牌${i} 座位${pos} 合法动作集不一致：env=${envSet.size} brute=${bruteSet.size}`
+      );
+      checked++;
+    }
+  }
+  assert.ok(checked >= 150, `对拍样本量不足（${checked}），需覆盖足够多小手牌局面`);
+});
+
+test('R1 env 边界：hand.length < 首家张数时 getLegalActions 返回空集', () => {
+  const hand = [
+    { id: '0heart4', suit: 'heart', value: '4', isJoker: false },
+    { id: '0heart5', suit: 'heart', value: '5', isJoker: false }
+  ];
+  const gs = {
+    trumpSuit: 'spade', currentLevel: '3',
+    roundPlays: [{ position: 'top', cards: [
+      { id: '0club7', suit: 'club', value: '7', isJoker: false },
+      { id: '1club7', suit: 'club', value: '7', isJoker: false },
+      { id: '2club7', suit: 'club', value: '7', isJoker: false }
+    ] }]
+  };
+  assert.strictEqual(env.validatePlay(hand, ['0heart4', '0heart5'], gs), false, '跟牌张数不足首家张数必须拒绝');
+  const mockState = {
+    phase: 'playing',
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    hands: { top: [], left: hand, bottom: [], right: [] },
+    roundPlays: gs.roundPlays
+  };
+  assert.deepStrictEqual(env.getLegalActions(mockState, 'left'), [], 'hand.length < 首家张数时 getLegalActions 必须返回空集');
+});
+
+test('R1 env 视角与容错：getView 严禁泄露他人手牌与隐藏底牌，非法 step 必须抛错', () => {
+  // 找一副无大王底牌的局面，验证非庄家看不到底牌、庄家可见
+  let st = null;
+  for (let s = 0; s < 50; s++) {
+    const cand = env.reset(s);
+    if (cand.bottomBigJokers === 0) { st = cand; break; }
+  }
+  assert.ok(st, '前 50 副牌内应存在无大王底牌局面');
+  const bankerView = env.getView(st, 'top');
+  const idleView = env.getView(st, 'left');
+  assert.ok(Array.isArray(bankerView.visibleBottomCards) && bankerView.visibleBottomCards.length === 6, '庄家视角应可见底牌');
+  assert.strictEqual(idleView.visibleBottomCards, null, '无大王底牌时非庄家视角严禁泄露底牌');
+  assert.strictEqual(idleView.bottomBigJokers, 0);
+  assert.strictEqual(idleView.hands, undefined, 'getView 严禁暴露全桌 hands');
+  assert.throws(() => env.step(st, 'left', [st.hands.left[0].id]), /非当前回合/, '非当前回合 step 必须抛错');
+  assert.throws(() => env.step(st, 'top', null), /非法出牌/, '空动作 step 必须抛错');
+});
+
+test('R1 env 终局：完整一局 step 到底，payoff 与 benchmark 同口径', () => {
+  let st = env.reset(0);
+  assert.strictEqual(st.bottomCards.length, 6);
+  assert.strictEqual(st.hands.top.length + st.hands.left.length + st.hands.bottom.length + st.hands.right.length, 156);
+  let guard = 0;
+  while (st.phase === 'playing' && guard++ < 200) {
+    const pos = st.currentTurnPos;
+    const acts = env.getLegalActions(st, pos);
+    assert.ok(acts.length > 0, `座位${pos} 应有合法动作`);
+    st = env.step(st, pos, acts[0]);
+  }
+  assert.strictEqual(st.phase, 'terminal', '完整一局应走到终局');
+  const payoff = env.getTerminalPayoff(st);
+  assert.ok(Number.isFinite(payoff.bankerPayoff) && Number.isFinite(payoff.idlePayoff));
+  assert.strictEqual(payoff.bankerPayoff, -payoff.idlePayoff, '庄闲 payoff 应互为相反数（零和）');
 });
 
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);
