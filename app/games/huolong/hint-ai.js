@@ -516,29 +516,35 @@ function computeBottomVsScoreTradeoff(player, gs, memory, situation, W) {
   const bottomHopeless = keepBottomProb <= bottomHopelessThreshold;
 
   let dynamicScoreStakes, bottomProtectWeight;
+  let quadrantLabel = 'q1'; // 只读诊断字段，不参与任何决策计算
 
   // 特殊例外：庄家120已失守+底牌也基本保不住，不再死护底牌
   const specialGiveUp = amBankerTeam && idleScore >= 120 && bottomHopeless;
 
   if (blowoutPossible) {
     // 象限 4：零封/300 打通冲刺局
+    quadrantLabel = 'blowout';
     dynamicScoreStakes = 1.55;
     bottomProtectWeight = clamp(1.35, 2.20, bottomValueFactor * (1 + keepBottomProb * 0.5));
   } else if (specialGiveUp) {
     // 特殊例外：庄家120已失守+保底无望，及时止损
+    quadrantLabel = 'specialGiveUp';
     dynamicScoreStakes = 0.45;
     bottomProtectWeight = 0.45;
   } else if (scoreLineDecided && !blowoutPossible) {
     // 象限 2：120 分已定局 · 冲抠底/死守底
+    quadrantLabel = 'q2';
     dynamicScoreStakes = clamp(0.40, 0.65, 0.45 + 0.20 * keepBottomProb);
     bottomProtectWeight = clamp(1.00, 2.00, (1.10 + 0.55 * keepBottomProb) * bottomValueFactor);
   } else if (!scoreLineDecided && bottomHopeless) {
     // 象限 3：保底无望但 120 分未定 · 保交叉止损局
+    quadrantLabel = 'q3';
     const scoreTension = 1 - Math.abs(idleReach120Prob - 0.5);
     dynamicScoreStakes = clamp(1.40, 1.70, 1.40 + 0.30 * scoreTension);
     bottomProtectWeight = 0.35;  // 释放主牌保 120 分
   } else {
     // 象限 1：双未定 · 焦灼局（按期望收益动态平衡）
+    quadrantLabel = 'q1';
     const scoreTension = 4 * idleReach120Prob * (1 - idleReach120Prob);
     const bottomTension = 4 * keepBottomProb * (1 - keepBottomProb);
     const scoreValue = 28;  // 边际分数价值
@@ -562,7 +568,8 @@ function computeBottomVsScoreTradeoff(player, gs, memory, situation, W) {
     scoreDefenseDoomed,
     scoreLocked,
     scoreChaseHopeless,
-    blowoutPossible
+    blowoutPossible,
+    quadrantLabel  // 只读诊断字段，不参与任何决策
   };
 }
 
@@ -2349,10 +2356,12 @@ function computeVipHint(player, gs, options = {}) {
   }
 
   const algoVersion = resolveAlgoVersion(options);
-  const { useP1, useC } = getAlgoFlags(algoVersion);
+  const { useP1, useC, useBottomVsScore } = getAlgoFlags(algoVersion);
   const W = resolveWeights(options);
   const memory = buildPublicMemory(player, gs);
   const situation = analyzeScoreSituation(player, gs, memory);
+  // V5-B: 计算动态权衡（供 analysis.quadrantLabel 只读诊断使用）
+  const dynamicTradeoff = useBottomVsScore ? computeBottomVsScoreTradeoff(player, gs, memory, situation, W) : null;
   const { remainingActors } = getRemainingActors(player.position, gs.roundPlays);
   const candidates = generateCandidates(player, gs, memory, algoVersion);
 
@@ -2451,7 +2460,9 @@ function computeVipHint(player, gs, options = {}) {
     isMasterCard: best.beatInfo.isMasterCard,
     partnerNoScoreSignal: !!best.partnerNoScoreSignal,
     lastOppHasScoreProb: Math.round(clamp(0, 100, (best.lastOppHasScoreProb || 0) * 100)),
-    partnerHasScoreProb: Math.round(clamp(0, 100, (best.partnerHasScoreProb || 0) * 100))
+    partnerHasScoreProb: Math.round(clamp(0, 100, (best.partnerHasScoreProb || 0) * 100)),
+    // V5-B 只读诊断字段：象限标签（不参与任何决策）
+    quadrantLabel: dynamicTradeoff ? dynamicTradeoff.quadrantLabel : null
   };
 
   return {
