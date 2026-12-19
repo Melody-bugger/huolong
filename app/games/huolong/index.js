@@ -280,12 +280,45 @@ function createBotWs() {
   };
 }
 
+const MAX_HUOLONG_SPECTATORS = 20;
+const SPECTATOR_PUBLIC_TYPES = new Set([
+  'cardsPlayed',
+  'nextTurn',
+  'turnTimer',
+  'roundEnd',
+  'newRound',
+  'gameEnd',
+  'jokerDeclared',
+  'declareFinal',
+  'autoTrumpSet',
+  'waitingBurying',
+  'buryingDone',
+  'quickChat',
+  'gameAborted',
+  'spectatorCount',
+  'playerDisconnected',
+  'playerReconnected'
+]);
+
+function broadcastToSpectators(roomId, msg, excludeWs = null) {
+  const room = rooms[roomId];
+  if (!room || !Array.isArray(room.spectators) || room.spectators.length === 0) return;
+  if (!msg || !SPECTATOR_PUBLIC_TYPES.has(msg.type)) return;
+  const text = JSON.stringify(msg);
+  room.spectators.forEach(s => {
+    if (s && s.ws && s.ws !== excludeWs && s.ws.readyState === WebSocket.OPEN) {
+      try { s.ws.send(text); } catch (_) {}
+    }
+  });
+}
+
 function broadcastToRoom(roomId, msg, excludeWs = null) {
   const room = rooms[roomId];
   if (!room) return;
   room.players.forEach(p => {
     if (p.ws !== excludeWs) sendTo(p.ws, msg);
   });
+  broadcastToSpectators(roomId, msg, excludeWs);
 }
 
 function getRoomInfo(roomId) {
@@ -294,6 +327,9 @@ function getRoomInfo(roomId) {
     id: r.id,
     status: r.status,
     playerCount: r.players.length,
+    isPrivate: !!r.isPrivate,
+    allowSpectate: !r.isPrivate && r.allowSpectate !== false,
+    spectatorCount: Array.isArray(r.spectators) ? r.spectators.length : 0,
     players: r.players.map((p, i) => ({
       name: p.name,
       position: p.position,
@@ -397,6 +433,9 @@ wss.on('close', () => clearInterval(heartbeat));
 
 // ===================== 消息处理 =====================
 function handleMessage(ws, msg) {
+  if (ws.isSpectator && msg && !['identify', 'setPage', 'getRooms', 'clientPing', 'leaveSpectate', 'quickChat', 'spectateRoom'].includes(msg.type)) {
+    return sendTo(ws, { type: 'error', message: '观战模式下不可执行对局操作' });
+  }
   switch (msg.type) {
     case 'identify':     return handleIdentify(ws, msg);
     case 'setPage':      ws.currentPage = msg.page; break;
@@ -405,6 +444,8 @@ function handleMessage(ws, msg) {
       if (typeof auth.touchWsSession === 'function') auth.touchWsSession(ws);
       return sendTo(ws, { type: 'clientPong' });
     case 'joinRoom':     return handleJoinRoom(ws, msg);
+    case 'spectateRoom': return handleSpectateRoom(ws, msg);
+    case 'leaveSpectate': return handleLeaveSpectate(ws);
     case 'leaveRoom':    return handleLeaveRoom(ws);
     case 'ready':        return handleReady(ws);
     case 'cancelReady':  return handleCancelReady(ws);
@@ -1003,7 +1044,103 @@ function handleLeaveRoom(ws) {
 const disconnectTimers = new Map();
 const DISCONNECT_GRACE_MS = 60000; // 60秒断线重连宽限
 
+function buildSpectatorGameState(room) {
+  const gs = room && room.gameState;
+  if (!gs) return null;
+  const bottomArr = Array.isArray(gs.bottomCards) ? gs.bottomCards : [];
+  const bottomBigJokers = bottomArr.filter(c => c && c.jokerType === 'big').length;
+  // 隐私红线：观战者仅在底牌全桌公开（含大王）或完局时可见底牌；严禁包含任何玩家手牌
+  const bottomVisible = bottomBigJokers > 0 || gs.phase === 'end';
+  return {
+    isSpectator: true,
+    phase: gs.phase,
+    bankerIndex: gs.bankerIndex,
+    currentTurn: gs.currentTurn,
+    trumpSuit: gs.trumpSuit,
+    trumpSuitName: SUIT_NAMES[gs.trumpSuit] || '',
+    currentLevel: gs.currentLevel,
+    idleScore: gs.idleScore || 0,
+    players: mapPlayersForClient(room),
+    hand: [],
+    hasBigJoker: false,
+    handCounts: room.players.map(p => (p && Array.isArray(p.hand) ? p.hand.length : 0)),
+    roundPlays: (gs.roundPlays || []).map(rp => ({
+      playerIndex: rp.playerIndex,
+      playerName: rp.playerName,
+      position: rp.position,
+      cards: rp.cards
+    })),
+    playerRoundScores: gs.playerRoundScores || [0, 0, 0, 0],
+    playerScoreCards: gs.playerScoreCards || [[], [], [], []],
+    teamLevels: room.persistent.teamLevels,
+    scores: room.persistent.scores,
+    isFirstGame: room.persistent.isFirstGame,
+    bottomBigJokers,
+    bottomVisible,
+    bottomCards: bottomVisible ? bottomArr : undefined,
+    spectatorCount: Array.isArray(room.spectators) ? room.spectators.length : 0
+  };
+}
+
+function handleSpectateRoom(ws, msg) {
+  const sess = auth.requireWsSession(ws);
+  if (!sess) return sendTo(ws, { type: 'error', message: '未登录，请重新登录' });
+  const roomId = parseInt(msg && msg.roomId, 10);
+  const room = rooms[roomId];
+  if (!room) return sendTo(ws, { type: 'error', message: '房间不存在' });
+  if (room.isPrivate || room.allowSpectate === false) {
+    return sendTo(ws, { type: 'error', message: '该房间已禁止观战' });
+  }
+  if (room.status !== 'playing' || !room.gameState) {
+    return sendTo(ws, { type: 'error', message: '当前房间未在对局中，无法观战' });
+  }
+  if (!Array.isArray(room.spectators)) room.spectators = [];
+  const existing = room.spectators.find(s => s && (s.ws === ws || s.name === sess.username));
+  if (!existing && room.spectators.length >= MAX_HUOLONG_SPECTATORS) {
+    return sendTo(ws, { type: 'error', message: `观战席已满（${MAX_HUOLONG_SPECTATORS}人）` });
+  }
+  if (existing) {
+    existing.ws = ws;
+  } else {
+    room.spectators.push({ ws, name: sess.username, lastQuickChatAt: 0 });
+  }
+  ws.isSpectator = true;
+  ws.spectateRoomId = roomId;
+  ws.roomId = roomId;
+  ws.playerName = sess.username;
+  ws.currentPage = 'game';
+  sendTo(ws, {
+    type: 'spectating',
+    roomId,
+    roomInfo: getRoomInfo(roomId),
+    gameState: buildSpectatorGameState(room)
+  });
+  broadcastToRoom(roomId, { type: 'spectatorCount', count: room.spectators.length });
+  broadcastRoomList();
+}
+
+function handleLeaveSpectate(ws) {
+  const rid = ws && ws.spectateRoomId;
+  if (!rid || !rooms[rid]) return;
+  const room = rooms[rid];
+  if (Array.isArray(room.spectators)) {
+    const before = room.spectators.length;
+    room.spectators = room.spectators.filter(s => s && s.ws !== ws);
+    if (room.spectators.length !== before) {
+      broadcastToRoom(rid, { type: 'spectatorCount', count: room.spectators.length });
+      broadcastRoomList();
+    }
+  }
+  ws.isSpectator = false;
+  ws.spectateRoomId = null;
+  ws.roomId = null;
+}
+
 function handleDisconnect(ws) {
+  if (ws && ws.isSpectator) {
+    handleLeaveSpectate(ws);
+    return;
+  }
   const playerId = ws.playerId;
   const roomId = ws.roomId;
   if (!playerId || !roomId) {
@@ -2564,13 +2701,29 @@ function handleChat(ws, msg) {
 function handleQuickChat(ws, data) {
   const room = rooms[ws.roomId];
   if (!room) return;
+  const phraseId = String((data && data.phraseId) || '').trim();
+  if (!Object.prototype.hasOwnProperty.call(QUICK_CHAT_PHRASES, phraseId)) return;
+  const now = Date.now();
+
+  if (ws.isSpectator) {
+    const spec = Array.isArray(room.spectators) ? room.spectators.find(s => s && s.ws === ws) : null;
+    if (!spec) return;
+    if (spec.lastQuickChatAt && (now - spec.lastQuickChatAt) < 3000) return;
+    spec.lastQuickChatAt = now;
+    broadcastToRoom(ws.roomId, {
+      type: 'quickChat',
+      position: 'top',
+      playerName: `[观战] ${spec.name}`,
+      isSpectator: true,
+      phraseId,
+      text: QUICK_CHAT_PHRASES[phraseId]
+    });
+    return;
+  }
+
   const player = room.players.find(p => p.ws === ws || p.playerId === ws.playerId);
   if (!player) return;
 
-  const phraseId = String((data && data.phraseId) || '').trim();
-  if (!Object.prototype.hasOwnProperty.call(QUICK_CHAT_PHRASES, phraseId)) return;
-
-  const now = Date.now();
   if (player._lastQuickChatAt && (now - player._lastQuickChatAt) < 3000) return;
   player._lastQuickChatAt = now;
 

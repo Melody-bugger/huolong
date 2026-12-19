@@ -141,12 +141,24 @@ function createBoardRoomInfra({
     };
   }
 
+  const MAX_BOARD_SPECTATORS = 50;
+  const PRIVATE_BOARD_TYPES = new Set([
+    'drawOfferSent',
+    'drawOffered',
+    'aiHint',
+    'error',
+    'moveRejected',
+    'roomPresence'
+  ]);
+
   function getRoomInfo(roomId) {
     const r = rooms[roomId];
     return {
       id: r.id,
       status: r.status,
       playerCount: r.players.length,
+      allowSpectate: true,
+      spectatorCount: Array.isArray(r.spectators) ? r.spectators.length : 0,
       players: r.players.map(p => ({
         name: p.name,
         position: p.position,
@@ -198,6 +210,14 @@ function createBoardRoomInfra({
     room.players.forEach(p => {
       if (p.ws !== excludeWs) sendTo(p.ws, msg);
     });
+    if (msg && !PRIVATE_BOARD_TYPES.has(msg.type) && Array.isArray(room.spectators) && room.spectators.length > 0) {
+      const text = JSON.stringify(msg);
+      room.spectators.forEach(s => {
+        if (s && s.ws && s.ws !== excludeWs && s.ws.readyState === WebSocket.OPEN) {
+          try { s.ws.send(text); } catch (_) {}
+        }
+      });
+    }
   }
 
   function clearRoomDisconnectTimers(room) {
@@ -310,8 +330,72 @@ function createBoardRoomInfra({
     reclaimEmptyDynamicRooms();
   }
 
+  function leaveBoardSpectate(ws) {
+    const rid = ws && ws.spectateRoomId;
+    if (!rid || !rooms[rid]) return;
+    const room = rooms[rid];
+    if (Array.isArray(room.spectators)) {
+      const before = room.spectators.length;
+      room.spectators = room.spectators.filter(s => s && s.ws !== ws);
+      if (room.spectators.length !== before) {
+        broadcastToRoom(rid, { type: 'spectatorCount', count: room.spectators.length });
+        broadcastRoomList();
+      }
+    }
+    ws.isSpectator = false;
+    ws.spectateRoomId = null;
+    ws.roomId = null;
+  }
+
+  function handleBoardSpectate(ws, msg) {
+    const roomId = parseInt(msg && msg.roomId, 10);
+    const room = rooms[roomId];
+    if (!room) return sendTo(ws, { type: 'error', message: '房间不存在' });
+    if (room.status !== 'playing' || !room.gameState) {
+      return sendTo(ws, { type: 'error', message: '当前房间未在对局中，无法观战' });
+    }
+    if (!Array.isArray(room.spectators)) room.spectators = [];
+    const existing = room.spectators.find(s => s && s.ws === ws);
+    if (!existing && room.spectators.length >= MAX_BOARD_SPECTATORS) {
+      return sendTo(ws, { type: 'error', message: `观战席已满（${MAX_BOARD_SPECTATORS}人）` });
+    }
+    if (!existing) {
+      room.spectators.push({ ws, name: ws.playerName || '观众' });
+    }
+    ws.isSpectator = true;
+    ws.spectateRoomId = roomId;
+    ws.roomId = roomId;
+    ws.currentPage = 'game';
+    const gs = room.gameState;
+    const publicState = {
+      isSpectator: true,
+      board: gs.board,
+      currentColor: gs.currentColor,
+      currentTurn: gs.currentTurn,
+      moveCount: Array.isArray(gs.moveHistory) ? gs.moveHistory.length : (gs.moveCount || 0),
+      lastMove: gs.lastMove || null,
+      captures: gs.captures || null,
+      players: room.players.map(p => ({ name: p.name, position: p.position, isBot: !!p.isBot })),
+      turnTimeoutSec: gs.turnTimeoutSec || 0,
+      turnDeadlineAt: gs.turnDeadlineAt || null,
+      spectatorCount: room.spectators.length
+    };
+    sendTo(ws, {
+      type: 'spectating',
+      roomId,
+      roomInfo: getRoomInfo(roomId),
+      gameState: publicState
+    });
+    broadcastToRoom(roomId, { type: 'spectatorCount', count: room.spectators.length });
+    broadcastRoomList();
+  }
+
   function setupWebSocket({ handleMessage, handleLeaveRoom }) {
     function handleDisconnect(ws) {
+      if (ws && ws.isSpectator) {
+        leaveBoardSpectate(ws);
+        return;
+      }
       const playerId = ws.playerId;
       const roomId = ws.roomId;
       if (!playerId || !roomId) {
@@ -436,6 +520,18 @@ function createBoardRoomInfra({
         try {
           const parsed = JSON.parse(raw);
           if (parsed && parsed.type === 'clientPing' && ws._authTouch) ws._authTouch(ws);
+          if (parsed && parsed.type === 'spectateRoom') {
+            if (!ws.playerName) {
+              return sendTo(ws, { type: 'error', message: '请先登录并完成身份认证后再观战' });
+            }
+            return handleBoardSpectate(ws, parsed);
+          }
+          if (parsed && parsed.type === 'leaveSpectate') {
+            return leaveBoardSpectate(ws);
+          }
+          if (ws.isSpectator && parsed && !['identify', 'setPage', 'getRooms', 'clientPing'].includes(parsed.type)) {
+            return sendTo(ws, { type: 'error', message: '观战模式下不可执行对局操作' });
+          }
           handleMessage(ws, parsed);
         }
         catch (e) { console.error(`[${game}] WS 错误`, { error: e.message }); }

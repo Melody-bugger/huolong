@@ -732,6 +732,34 @@ app.post('/api/friends/invite/respond', (req, res) => {
   res.json({ ok: true, accepted: true, game: inv.game, roomId: inv.roomId, token, url });
 });
 
+// ===================== 精彩对局观战列表（NF-2） =====================
+app.get('/api/spectate/featured', (req, res) => {
+  const sess = auth.getSession(req);
+  if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+  const matches = [];
+  for (const { name, instance } of allGames) {
+    const roomsObj = instance && instance.rooms;
+    if (!roomsObj) continue;
+    for (const r of Object.values(roomsObj)) {
+      if (!r || r.status !== 'playing' || r.isPrivate || r.allowSpectate === false) continue;
+      const specCnt = Array.isArray(r.spectators) ? r.spectators.length : 0;
+      const players = (r.players || []).map(p => ({ name: p.name, isBot: !!p.isBot }));
+      const humanCount = players.filter(p => !p.isBot).length;
+      matches.push({
+        game: name,
+        gameLabel: GAME_LABEL_MAP[name] || name,
+        roomId: r.id,
+        spectatorCount: specCnt,
+        playerCount: players.length,
+        humanCount,
+        players
+      });
+    }
+  }
+  matches.sort((a, b) => b.spectatorCount - a.spectatorCount || b.humanCount - a.humanCount || a.roomId - b.roomId);
+  res.json({ ok: true, matches: matches.slice(0, 5) });
+});
+
 app.get('/health', (req, res) => {
   const st = collectRuntimeStats();
   res.json({
