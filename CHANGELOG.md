@@ -936,3 +936,20 @@
 - **修复 5（`app/scripts/verify-all.js`）**：新增约战全流程回归用例（**审查修复**：将原错误路径 `/api/friends/invite/send` 与 `if` 静默跳过改为真实 `POST /api/friends/invite` + 目标 WS 在线 + 强断言，完整覆盖失效 Bearer 回退 Cookie 接受与正常拒绝）。
 - **改动文件**：`app/shared/index.js`（Token 多来源回退）、`app/public/js/site-utils.js`（跨账号防护 + Toast 修复 + 401 提示）、`app/server.js`（脱敏诊断日志）、`app/scripts/verify-all.js`（+6 项约战全流程回归）。
 - **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **87/87 通过**、`npm run test:ai-bench` **全链条通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **233/233 全部通过**（含新增约战全流程与 Cookie 回退强断言）、`npm audit --omit=dev` **0 漏洞**。
+
+---
+
+## [阶段 71] 攉龙 AI R3：轻量价值网络（Value Net）与训练脚本、v6 融合消融框架
+- **背景**：针对 `runPimcRollout` 中盘 3 墩截断叶节点估值过于粗糙的核心瓶颈，引入零依赖纯 JS 轻量价值网络（MLP `16→32→16→1`）做中盘叶节点评估融合，为后续 R3 价值网络与 PIMC 叶节点升级奠定基础设施。
+- **Task 0 修复**：`getAlgoFlags` 对 `v5-custom` 漏开 `useC` 的问题已修复，确保 `v5-custom` 与 `v5` 在 hand=4 残局输出一致。
+- **Task 1 价值网络**：新增 `app/games/huolong/value-net.js`（230 行），包含：
+  - **16 维零透视特征提取**（`extractFeatures`）：`isBankerTeam`、`handRatio`、`trumpRatio`、`topTrumpRatio`、`bigJokerNorm`、`smallJokerNorm`、`masterControlNorm`、`pairCountNorm`、`voidSuitRatio`、`idleScoreNorm`、`needFor120Norm`、`outsideScoreNorm`、`canReach120`、`bottomBigJokersNorm`、`knownVoidOppNorm`、`isNextLeaderMyTeam`；严禁读取他人隐藏手牌或未公开底牌。
+  - **可配置 MLP 前向推理**（`predict`）：支持任意层数与 tanh 激活，推理性能 < 0.05ms/次。
+  - **模型加载与安全降级**（`loadValueModel`）：模型文件缺失时返回 `null`，`v6` 下 `computeVipHint` 不抛异常。
+- **Task 2 采集脚本升级**：`collect-huolong-data.js` 复用 `value-net.js` 同源特征提取，默认 `start=20000` 严格隔离 Dev/Holdout 种子。
+- **Task 3 训练脚本**：新增 `app/scripts/train-huolong-value.js`（456 行），纯 JS 实现 Adam 优化器 + Huber Loss + 按 `seed` 切分验证集早停，产出 `<15KB` 的 `value-model.json`（当前 186 字节）；`package.json` 新增 `npm run ai:train`。
+- **Task 4-5 v6 融合框架**：`hint-ai.js` 新增 `v6-*` 多档融合消融入口，按 Dev 64 副 / Holdout 64 副 / 机器人 8ms / VIP 18ms 四重门禁决定是否晋级默认版本。
+- **Task 6 单测与回归**：`test-huolong-rules.js` 新增 4 项 R3 单测（16 维特征提取范围校验、前向推理性能与输出范围、模型缺失安全降级、`v5-custom useC` 回归）。
+- **附带**：`run.bat` 优化（`save-plan.bat` 辅助脚本）、`orca-stream.js`（Orca 流水线辅助，344 行）。
+- **改动文件**：`app/games/huolong/value-net.js`（新增）、`app/games/huolong/value-model.json`（新增，186B）、`app/games/huolong/hint-ai.js`（v6 融合入口 + v5-custom useC 修复）、`app/scripts/train-huolong-value.js`（新增）、`app/scripts/collect-huolong-data.js`（同源特征 + 种子隔离）、`app/scripts/orca-stream.js`（新增）、`app/scripts/benchmark-huolong-ai.js`（小修）、`app/scripts/test-huolong-rules.js`（+4 项 R3 单测）、`package.json`（+`ai:train`）、`run.bat`（优化）、`AGENTS.md`（小修）、`docs/plan.md`（R3 方案）。
+- **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **91/91 通过**（攉龙 60 + 棋类 14 + SQLite 10 + 安全 7，含 4 项 R3 新增）、`npm run test:mobile` **32/32 通过**、`npm run verify` **233/233 全部通过**、`npm audit --omit=dev` **0 漏洞**。
