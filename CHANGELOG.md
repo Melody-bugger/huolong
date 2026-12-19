@@ -995,3 +995,23 @@
   - 消除 `[SKIP]`：原推理性能单测改为内存模型，不再依赖文件存在。
 - **改动文件**：`app/scripts/train-huolong-value.js`（backward P0 重写 + Adam 恢复 + heInit 修正 + 守卫修正）、`app/games/huolong/value-net.js`（NaN 兜底 + statSync + 维度衔接校验 + Map 缓存）、`app/games/huolong/value-model.json`（真实 3 层 8,048B）、`app/scripts/test-huolong-rules.js`（+7 项单测，消除 SKIP）、`README.md`（补齐 R3 离线训练与推理工具链说明）、`AGENTS.md`（更新 Orca 8-Bot 分工表、Git 管控铁律与删除 `run.bat` 引用）、删除 `run.bat`。
 - **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **96/96 通过**（攉龙 66 + 五子棋 3 + 象棋 6 + 围棋 4 + SQLite 10 + 安全 7，0 失败 0 跳过）、`npm run test:ai-bench` **全链条通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **233/233 全部通过**、`npm audit --omit=dev` **0 漏洞**。
+
+---
+
+## [阶段 73] 四大厅 P0 分组折叠重构 + 美术视觉升级（`DESIGN.md`）+ 团队规范与 Skill 全量入仓
+- **大厅重构 P0（`项目前端`）**：
+  - 将 `huolong`/`gomoku`/`xiangqi`/`go` 四个大厅 header 重构为三段式（个人信息 / 核心操作 / `⋯ 更多` 折叠面板），预留显式分组锚点 `#lobbySlotSocial`（好友/精彩对局）与 `#lobbySlotPersonal`（成就/头像）；
+  - `site-utils.js` 优先向显式锚点注入，并增加折叠态 `MutationObserver` 红点聚合（签到/好友任一有红点即在 `#lobbyMoreTrigger` 显示 `.has-aggregated-dot`）；
+  - 375px 手机竖屏紧凑排版与底部滑出弹层（`100dvh` 适配、零水平溢出、支持遮罩/`Esc` 关闭）。
+- **视觉升级与 `DESIGN.md`（`美术`）**：
+  - 根目录新增 `DESIGN.md`（参考 `google-labs-code/design.md`：YAML front-matter tokens + 组件准则/Do & Don't，写明禁止 `url(var(...))` 与三套浅色主题独立遮罩/角标对比度红线）；
+  - `style.css` / `board-common.css` / `login.html`（仅改 `<style>`）：新增 `blur(14px) saturate(1.25)` 半透明磨砂框体（含 `@supports not` 降级）、4 套主题独立 CSS 变量与 SVG 雕花角标（单角 ≈0.38KB，`pointer-events: none`）、双层细线徽章样式、房间卡片织纹绒布质感及 8 枚 `.hl-ico` mask 图标基类（零大图、零外链、零版权素材）。
+- **P0 回归拦截与测试加固（`美术` 发现 → `项目前端` 修复 → `项目测试` 加固）**：
+  - 修复重构中 `app/public/go/index.html` 与 `app/public/xiangqi/index.html` 误删 `<main>` 与 `#roomsGrid` 容器的 P0 回归；
+  - `app/scripts/test-mobile-ui.js` 新增 **40 项 `#roomsGrid` 硬断言**（确认四厅 `#roomsGrid` 唯一存在且实际渲染房间卡片 `> 0`，杜绝空真通过）。
+- **团队规范与文档清理**：
+  - `docs/team-skills/` 全量入仓 10 套岗位 `SKILL.md`（换机 `git pull` 免重复）；
+  - `AGENTS.md` 固化：技术经理全量文件审查铁律、网络安全负责外挂检测与数据库防护、开发低收益/卡壳主动升级规则、双项目经理共享下属约定、Git 管控铁律与 `.md` 文档分发映射；
+  - 删除已完结临时方案文件 `docs/plan.md`；同步更新 `README.md`。
+- **改动文件**：`DESIGN.md`（新增）、`docs/team-skills/*/SKILL.md`（新增 10 份）、`AGENTS.md`、`README.md`、`CHANGELOG.md`、`app/public/css/style.css`、`app/public/css/board-common.css`、`app/public/login.html`、`app/public/{huolong,gomoku,xiangqi,go}/index.html`、`app/public/js/site-utils.js`、`app/scripts/test-mobile-ui.js`、删除 `docs/plan.md`。
+- **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **96/96 通过**、`npm run test:mobile` **72/72 通过**（含新增 40 项 `#roomsGrid` 硬断言，四厅各渲染 10 张卡片）、`npm run verify` **233/233 全部通过**、`npm audit --omit=dev` **0 漏洞**。

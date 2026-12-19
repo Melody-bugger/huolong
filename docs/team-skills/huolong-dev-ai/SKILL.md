@@ -1,0 +1,31 @@
+---
+name: huolong-dev-ai
+description: huolong 后端与攉龙 AI 开发规范。包含服务端并发/SQLite/重连稳定性、前后端契约同步、poker-ai 四大核心原则与训练/推理一致性守则。
+---
+
+# huolong 后端与 AI 开发规范
+
+> 详细参考：`F:/huolong/huolong/docs/skills/poker-ai.md`、`docs/skills/dev-workflow.md`。
+
+## 0. 负责范围（承接原 `backend-dev`）
+- `app/server.js`、`app/shared/`（`db.js` / `index.js` / `logger.js`）、`app/games/`（攉龙与围棋/中国象棋/五子棋规则及 AI）、`app/engines/`、`app/scripts/`。
+- 新增页面/静态目录时须在服务端注册路由并设置合理缓存头；先读后改，不越界改动前端或 CSS 文件。
+
+## 1. 后端工程准则
+- 重点保障多人并发写入、抢房竞争、4 人局单人/多人反复掉线重连、准备阶段断线不丢座、`reconnectState` 竞态、高频刷包限流与防 OOM。
+- SQLite（`node:sqlite`，`data/huolong.db`）：保持 WAL 模式，并发写入使用 `BEGIN IMMEDIATE` 事务并妥善处理 `busy`。
+- 严格执行三级角色权限（`superadmin > admin > user`）与 VIP 边界；日志严禁打印明文密码/Token。
+- 改后端接口/WS 协议/字段/表结构时，必须在汇报中列出**「接口/字段变更清单」**以便前端与文档同步。
+
+## 2. 攉龙 AI 开发红线（`hint-ai.js` / `bot.js` / `value-net.js` / `env.js`）
+- **疑难与低收益及时升级**：技术方面若发现**提升很小、指标异常或反复卡壳不好推进**，严禁瞎试硬凑或静默放宽门槛；第一时间向 **技术经理** 请教诊断（`orca orchestration send --to bot:技术经理 --type question` 或上报攉龙大王升级）。
+1. **零透视红线**：特征提取、PIMC 推演与数据采集（`env.getView`）严禁读取他人隐藏手牌或未公开底牌。
+2. **零依赖红线**：AI 推理与训练脚本一律纯 JS 零新增第三方 npm 包。
+3. **训练/推理严格同源**：
+   - 离线采集与线上 PIMC 截断叶节点必须调用同一特征提取函数（`extractStateFeatures`）。
+   - 若训练时做特征标准化（如 z-score），**只能用训练集 `train` 统计 `mean`/`std`**（防验证集泄漏），且必须把 `featMeans`/`featStds` 写入模型文件并在 `predictValue` 中严格复用。
+   - 严禁偷偷退化网络结构或放宽保存守卫；达不到阈值时如实汇报指标与原因。
+4. **缓存与降级安全**：模型加载缺失/畸形 JSON 时返回 `null` 安全降级，且自定义路径测试不得污染默认模型缓存。
+5. **算力预算**：机器人 `8ms / 10世界`、VIP 提示 `18ms / 18世界`，单次价值网络推理 `< 0.05ms`（目标 `< 0.01ms`）。
+6. **全入口核查**：改动策略后逐一确认 `executeAutoPlay`、`handleRequestHint`、`getHintCards` 均走统一入口，无死入口。
+7. **四重门禁晋级**：Dev 64 副 + Holdout 64 副 + 机器人 `8ms/10` + VIP `18ms/18` **全部 `avgDiff > 0`** 才允许切换默认版本；否则保留原默认版本并如实记录实验数据。

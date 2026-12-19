@@ -21,6 +21,80 @@ main { padding-bottom: 36px; }
   text-shadow: 0 2px 16px rgba(0, 0, 0, 0.45);
 }
 
+/* ===================== 棋类大厅：三段式 lobby header ===================== */
+.lobby-header .home-header h1,
+.lobby-header h1 {
+  font-size: 28px;
+  margin-bottom: 4px;
+}
+
+.lobby-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.lobby-personal {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.lobby-personal .current-name {
+  font-size: 13px;
+  color: var(--board-accent);
+}
+
+.lobby-personal .current-score {
+  font-size: 12px;
+  color: var(--board-muted);
+}
+
+.rank-badge-placeholder {
+  margin-left: 6px;
+}
+
+.lobby-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.lobby-more-trigger {
+  flex: 0 0 auto;
+  padding: 5px 12px;
+  font-size: 13px;
+  position: relative;
+}
+
+.lobby-more-trigger.has-aggregated-dot::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--score-neg, #e53935);
+  box-shadow: 0 0 0 2px var(--bg-deep);
+}
+
+/* ⋯ 更多面板（复用 style.css 中的通用样式，这里只补充棋类特定按钮样式） */
+.lobby-item-btn.btn-link {
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px;
+  font-size: 13px;
+  margin: 0;
+}
+
 .rooms-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
@@ -197,6 +271,44 @@ main { padding-bottom: 36px; }
   align-items: center;
   justify-content: center;
   color: #fff;
+}
+
+/* ===================== 棋类大厅：375px 手机竖屏适配 ===================== */
+@media (max-width: 480px) {
+  .lobby-header {
+    padding: 10px 12px 8px;
+  }
+
+  .lobby-header h1 {
+    font-size: 20px;
+    letter-spacing: 4px;
+  }
+
+  .lobby-header-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .lobby-personal {
+    justify-content: center;
+  }
+
+  .lobby-actions {
+    justify-content: center;
+  }
+
+  .lobby-more-trigger {
+    align-self: center;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+
+  .rooms-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+    padding: 10px;
+  }
 }
 
 @media (max-width: 768px) {
@@ -394,4 +506,88 @@ html[data-theme="yellow"] #reconnectOverlay {
   .seat-box { padding: 12px 8px; min-height: 108px; }
   .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
   .actions button { margin: 0; padding: 8px 18px; font-size: 13px; }
+}
+
+/* =====================================================================
+   棋类大厅 P0 视觉升级（美术）
+   角标 / 玻璃 / 徽章色全部跟随各游戏自身的 --board-accent，
+   围棋墨绿、象棋红木、五子棋青蓝各自成套，不共用金色
+   ===================================================================== */
+:root {
+  --corner-color: var(--board-accent);
+  --corner-opacity: 0.72;
+  --glass-bg: rgba(10, 25, 40, 0.66);
+  --glass-border: var(--board-border-strong);
+  --glass-edge-top: rgba(255, 255, 255, 0.1);
+  --glass-edge-bottom: rgba(0, 0, 0, 0.14);
+  --badge-ring: var(--board-border);
+  --badge-ring-strong: var(--board-accent);
+  --badge-fill: var(--board-hover-bg);
+  --badge-shadow: rgba(0, 0, 0, 0.22);
+  --badge-glow: rgba(0, 0, 0, 0.3);
+}
+
+/* 浅底三主题：玻璃转白、角标降透明度，靠 --board-accent 自带深色保对比 */
+html[data-theme="light"] {
+  --corner-opacity: 0.55;
+  --glass-bg: rgba(255, 255, 255, 0.72);
+  --glass-edge-top: rgba(255, 255, 255, 0.85);
+  --glass-edge-bottom: rgba(0, 0, 0, 0.05);
+  --badge-shadow: rgba(0, 0, 0, 0.06);
+  --badge-glow: rgba(0, 0, 0, 0.1);
+}
+
+html[data-theme="eye"] {
+  --corner-opacity: 0.55;
+  --glass-bg: rgba(243, 252, 242, 0.72);
+  --glass-edge-top: rgba(255, 255, 255, 0.85);
+  --glass-edge-bottom: rgba(0, 0, 0, 0.05);
+  --badge-shadow: rgba(0, 0, 0, 0.06);
+  --badge-glow: rgba(0, 0, 0, 0.1);
+}
+
+html[data-theme="yellow"] {
+  --corner-opacity: 0.58;
+  --glass-bg: rgba(255, 252, 240, 0.72);
+  --glass-edge-top: rgba(255, 255, 255, 0.85);
+  --glass-edge-bottom: rgba(0, 0, 0, 0.05);
+  --badge-shadow: rgba(0, 0, 0, 0.06);
+  --badge-glow: rgba(0, 0, 0, 0.1);
+}
+
+/* 磨砂玻璃面板（引擎配置面板 / 席位卡） */
+.engine-config,
+.seat-box {
+  position: relative;
+  background: var(--glass-bg);
+  border-color: var(--glass-border);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .engine-config,
+  .seat-box {
+    background: var(--board-card-bg);
+  }
+}
+
+/* 棋类房间卡片补回绒布质感（上方 background 简写会清掉 style.css 的纹理层） */
+.room-card {
+  background-image:
+    repeating-linear-gradient(45deg, var(--felt-1) 0, var(--felt-1) 1px, transparent 1px, transparent 5px),
+    repeating-linear-gradient(-45deg, var(--felt-2) 0, var(--felt-2) 1px, transparent 1px, transparent 5px);
+}
+
+/* 席位选择卡：统一细线徽章内环 */
+.seat-pick {
+  box-shadow: inset 0 0 0 1px var(--badge-hairline);
+}
+
+/* 375px：引擎面板角标收紧，避让行内标签与输入框 */
+@media (max-width: 480px) {
+  .engine-config::before {
+    --corner-size: 24px;
+    --corner-inset: 4px;
+  }
 }

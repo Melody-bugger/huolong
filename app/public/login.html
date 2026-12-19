@@ -19,17 +19,23 @@
       position: relative;
       width: 380px;
       max-width: 100%;
-      background: linear-gradient(165deg, rgba(14, 38, 54, 0.94) 0%, rgba(8, 22, 33, 0.97) 100%);
+      background: var(--glass-bg);
       border-radius: 18px;
-      border: 1px solid rgba(207, 169, 78, 0.45);
+      border: 1px solid var(--glass-border);
       padding: 28px 28px 24px;
       box-shadow:
-        0 24px 64px rgba(0, 0, 0, 0.62),
-        0 0 40px rgba(207, 169, 78, 0.1),
-        inset 0 1px 0 rgba(255, 240, 192, 0.18);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
+        var(--glass-shadow),
+        inset 0 1px 0 var(--glass-edge-top),
+        inset 0 -1px 0 var(--glass-edge-bottom);
+      backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
       overflow: hidden;
+    }
+    /* 不支持 backdrop-filter 时退回纯半透底色，保证文字对比度 */
+    @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+      .auth-box,
+      .picker-box,
+      .modal-box { background: var(--glass-bg-fallback); }
     }
     .auth-box::before,
     .picker-box::before,
@@ -173,8 +179,8 @@
     .game-picker.show { display: flex; }
     .picker-box {
       position: relative;
-      background: linear-gradient(165deg, rgba(14, 38, 54, 0.96) 0%, rgba(7, 20, 31, 0.98) 100%);
-      border: 1px solid rgba(207, 169, 78, 0.48);
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
       border-radius: 18px;
       padding: 28px 24px 24px;
       max-width: 460px;
@@ -183,7 +189,12 @@
       overflow-y: auto;
       -webkit-overflow-scrolling: touch;
       text-align: center;
-      box-shadow: 0 26px 70px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 240, 192, 0.16);
+      box-shadow:
+        var(--glass-shadow),
+        inset 0 1px 0 var(--glass-edge-top),
+        inset 0 -1px 0 var(--glass-edge-bottom);
+      backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
       overflow-x: hidden;
     }
     .picker-box h2 {
@@ -263,19 +274,21 @@
     .picker-card.xiangqi h3 { color: #f2b4a8; }
     .picker-logout {
       margin-top: 18px;
-      background: rgba(207, 169, 78, 0.1);
-      border: 1px solid rgba(207, 169, 78, 0.36);
+      background: var(--badge-fill);
+      border: 1px solid var(--badge-ring);
       color: var(--text-dim);
       padding: 7px 18px;
       border-radius: 999px;
       cursor: pointer;
       font-size: 12px;
+      box-shadow: inset 0 0 0 1px var(--badge-hairline), 0 2px 8px var(--badge-shadow);
       transition: all 0.2s ease;
     }
     .picker-logout:hover {
       background: rgba(207, 169, 78, 0.22);
-      border-color: var(--gold-light);
+      border-color: var(--badge-ring-strong);
       color: var(--gold-light);
+      box-shadow: inset 0 0 0 1px var(--badge-hairline), 0 4px 14px var(--badge-glow);
     }
     .modal-overlay {
       display: none;
@@ -294,11 +307,16 @@
       position: relative;
       width: 370px;
       max-width: 100%;
-      background: linear-gradient(165deg, rgba(14, 38, 54, 0.96), rgba(8, 22, 33, 0.98));
-      border: 1px solid rgba(207, 169, 78, 0.45);
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
       border-radius: 16px;
       padding: 22px 24px;
-      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 240, 192, 0.16);
+      box-shadow:
+        var(--glass-shadow),
+        inset 0 1px 0 var(--glass-edge-top),
+        inset 0 -1px 0 var(--glass-edge-bottom);
+      backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
       overflow: hidden;
     }
     .modal-box h3 { color: var(--gold-light); text-align: center; margin-bottom: 12px; letter-spacing: 4px; font-size: 17px; }
@@ -329,9 +347,12 @@
     html[data-theme="light"] .modal-box,
     html[data-theme="eye"] .modal-box,
     html[data-theme="yellow"] .modal-box {
-      background: var(--panel-bg);
-      border-color: var(--panel-border);
-      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+      background: var(--glass-bg);
+      border-color: var(--glass-border);
+      box-shadow:
+        var(--glass-shadow),
+        inset 0 1px 0 var(--glass-edge-top),
+        inset 0 -1px 0 var(--glass-edge-bottom);
     }
     html[data-theme="light"] .auth-box::before,
     html[data-theme="eye"] .auth-box::before,

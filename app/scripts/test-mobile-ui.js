@@ -367,10 +367,39 @@ async function main() {
       });
       assert(raHome.status === 200 && raHome.json?.token, `签发 ${item.game} home 令牌`);
       await gotoPage(`/${item.game}/index.html?t=${encodeURIComponent(raHome.json.token)}`);
+
+      // P0 硬断言 1: #roomsGrid 存在且唯一
+      const roomsGridCount = await evalJs('document.querySelectorAll("#roomsGrid").length');
+      check(`${item.label}大厅 #roomsGrid 存在且唯一`, roomsGridCount === 1, `count=${roomsGridCount}`);
+
       const homeLayout = await measureLayout('.rooms-grid');
       check(`${item.label}大厅 /${item.game}/index.html 在 375×812 无水平溢出`,
         !homeLayout.overflowX,
         `scrollWidth=${homeLayout.scrollWidth}/${homeLayout.innerWidth}`);
+
+      // P0 硬断言 2: 等待接口返回后确认房间卡片数量 > 0
+      await new Promise(r => setTimeout(r, 600));
+      const cardCount = await evalJs('document.querySelectorAll("#roomsGrid .room-card, #roomsGrid .card").length');
+      check(`${item.label}大厅 #roomsGrid 渲染出房间卡片`, cardCount > 0, `cards=${cardCount}`);
+
+      // P0 硬断言 3: 4 套主题下 #lobbyMoreTrigger / .lobby-more-panel 折叠展开正常
+      for (const themeMode of ['dark', 'light', 'eye', 'yellow']) {
+        await evalJs(`document.documentElement.setAttribute('data-theme', ${JSON.stringify(themeMode)})`);
+        await new Promise(r => setTimeout(r, 150));
+        const triggerExists = await evalJs('!!document.getElementById("lobbyMoreTrigger")');
+        check(`${item.label}大厅 ${themeMode} 主题下 #lobbyMoreTrigger 存在`, triggerExists);
+        // 展开更多面板
+        await evalJs('toggleLobbyMorePanel()');
+        await new Promise(r => setTimeout(r, 200));
+        const panelVisible = await evalJs('!!document.querySelector("#lobbyMoreOverlay.show .lobby-more-panel")');
+        const moreScroll = await measureLayout();
+        check(`${item.label}大厅 ${themeMode} 主题下 .lobby-more-panel 展开且无溢出`,
+          panelVisible && !moreScroll.overflowX && moreScroll.scrollWidth <= 376,
+          `visible=${panelVisible}, scrollWidth=${moreScroll.scrollWidth}`);
+        // 收起面板
+        await evalJs('toggleLobbyMorePanel()');
+        await new Promise(r => setTimeout(r, 150));
+      }
 
       if (item.hasRulesModal) {
         await evalJs(`openBoardRulesModal(${JSON.stringify(item.game)})`);

@@ -130,12 +130,34 @@
 - **2026-12-19**：Skill 与工具使用规范：① 遇到高频或复杂任务时，优先复用项目内已有的脚本与规范（如 `app/scripts/`、`docs/ai-standards/`）；② 若发现确实能显著提效的外部 Skill / 插件 / 脚本，允许主动检索并提出使用建议（说明用途、来源与收益），但**禁止未经负责人确认自动安装或执行未知来源的外部脚本**。
 - **2026-12-19**：每次收到「审查」并完成审查修复、全部测试通过后，必须自动执行完整闭环：**`git add -A` → `git commit` → `git push` 推送当前分支 → 切换 `main` 合并当前分支并 `git push origin main` → 切回原开发分支**。
 - **2026-12-19**：**Orca 团队 Git 管控铁律**：除 **攉龙大王** 外，其他所有 bot 均严禁使用 git 写操作（`add`/`commit`/`push`/`merge`/`checkout`/`reset`/`stash` 等）；所有改动确认无误并经 **技术经理** 验收通过后，由 **攉龙大王** 统一同步 git、合并 `main` 并向负责人汇报。
+- **2026-12-19**：**跨设备免重复持久化铁律**：负责人提出的所有长期规矩、团队分工、岗位 Skill、文档分发映射与外部设计规范参考，一律同步固化在仓库内的 `AGENTS.md` 与 `docs/team-skills/` 中；换电脑 `git pull` 后直接按本文件恢复全队规则与 Skill，无需负责人重复口述。
+- **2026-12-19**：**技术经理全量文件把关铁律**：技术经理必须负责审查每一轮涉及的**所有文件**（代码、前端、样式、SVG/资源、测试、配置、`AGENTS.md`/`README.md`/`CHANGELOG.md`/`DATABASE.md`/`DEPLOY.md`、`docs/` 与 Skill），严禁以“只是文档/样式/小改动”为由跳过检验。
+- **2026-12-19**：**双项目经理共享下属约定**：`huolong` 由 **攉龙大王** 负责；另有一位 **金庸大王** 负责金庸项目，两位项目经理共享 7 位下属 Bot（技术经理/项目开发/项目测试/项目前端/美术/项目业务/网络安全）。各任务派单须明确标注项目名称与仓库绝对路径，严格隔离两项目规矩、分支与文档；派单前核查目标 Bot 是否忙碌防撞车。
+- **2026-12-19**：**开发疑难与低收益升级规则**：开发人员在技术方案提升很小、指标异常或反复卡壳不好推进时，严禁瞎调或静默放宽门槛，须主动请教 **技术经理**（Gemini Neon）诊断决策。
+- **2026-12-19**：**网络安全专项强化**：除常规安全审查外，明确负责全站 **外挂检测**（透视/改包伪造牌型/越回合/刷 AI 算力/风险计分自动强踢）与 **数据库防护**（SQL 参数化防注入、WAL + `BEGIN IMMEDIATE` 原子并发、防暴露 `.db`/备份安全、上线前移出 Git 跟踪）。
+- **2026-12-19**：**设计规范与图表参考**：美术参考 GitHub `google-labs-code/design.md` 与 `VoltAgent/awesome-design-md` 沉淀项目 `DESIGN.md`（仅借鉴规范格式，禁装外部脚本与搬运版权素材）；技术经理与项目业务配备 `huolong-diagrams`（源自 `cathrynlavery/diagram-design`，纯单文件 HTML + 内联 SVG 排版）。
+- **2026-12-19**：**唯一对接人与近期路线定版**：负责人后续只对接 **攉龙大王** 要结果；R3 收尾后优先推进 **大厅重构 P0（分组折叠 + 锚点/红点聚合 + 375px 适配）+ 美术视觉升级（磨砂框体 + SVG 雕花角标 + 统一 SVG 图标，零大图）**。
 
 ---
 
 ## 七、Orca 团队成员与职责配置（由攉龙大王统筹）
 
 > 原旧版 7 个子角色（`backend-dev` / `frontend-dev` / `ui-artist` / `qa-tester` / `game-planner` / `ux-reviewer` / `security-engineer`）已全部整合迁入当前 Orca 正式 Bot 团队，并同步沉淀至各自 `skills/` 目录。你可以直接修改下方负责目录或工作准则。
+
+### 各角色 Skill 与 `.md` 文档分发映射（换机 `git pull` 后直接按此恢复）
+
+> 全员 Skill 源文件已完整随仓库版本化保存在 `docs/team-skills/<skill>/SKILL.md`（新电脑只需拷入对应 Orca bot 的 `skills/` 目录或直接读取）。
+
+| Bot 名称 | 对应 `docs/team-skills/` | 必读 `.md`（单一权威源） | 按需参考 `.md` |
+| --- | --- | --- | --- |
+| **攉龙大王** | `huolong-rules`、`huolong-pm`、`huolong-diagrams` | `AGENTS.md`、`README.md`、`CHANGELOG.md` | 全部 `.md` |
+| **技术经理** | `huolong-rules`、`huolong-tech-review`、`huolong-diagrams` | `AGENTS.md`、`README.md`、`DATABASE.md`、`DEPLOY.md`、`CHANGELOG.md`、`docs/skills/dev-workflow.md`、`docs/skills/poker-ai.md`、`docs/plan.md`（如有） | 四款游戏 `rules.md` |
+| **项目开发** | `huolong-rules`、`huolong-dev-ai` | `AGENTS.md`、`README.md`、`DATABASE.md`、`docs/skills/dev-workflow.md`、`docs/skills/poker-ai.md`、`docs/plan.md`（如有）、`app/games/huolong/rules.md` | `CHANGELOG.md`、`DEPLOY.md`、三款棋类 `rules.md` |
+| **项目前端** | `huolong-rules`、`huolong-frontend-ui` | `AGENTS.md`、`README.md`、`docs/skills/dev-workflow.md` | 四款游戏 `rules.md`、`CHANGELOG.md`、`DATABASE.md` |
+| **美术** | `huolong-rules`、`huolong-art-assets` | `AGENTS.md`、`README.md` | `docs/skills/dev-workflow.md`、`app/games/huolong/rules.md`、`CHANGELOG.md` |
+| **项目测试** | `huolong-rules`、`huolong-qa` | `AGENTS.md`、`README.md`、`docs/skills/dev-workflow.md`、`docs/skills/poker-ai.md`、`docs/plan.md`（如有）、四款游戏 `rules.md` | `DATABASE.md`、`DEPLOY.md`、`CHANGELOG.md` |
+| **项目业务** | `huolong-rules`、`huolong-product-ux`、`huolong-diagrams` | `AGENTS.md`、`README.md`、`CHANGELOG.md`、`DATABASE.md` | 四款游戏 `rules.md`、`docs/plan.md`、`DEPLOY.md` |
+| **网络安全** | `huolong-rules`、`huolong-security` | `AGENTS.md`、`DATABASE.md`、`DEPLOY.md`、`docs/skills/dev-workflow.md` | `README.md`、`docs/skills/poker-ai.md`、`app/games/huolong/rules.md`、`CHANGELOG.md` |
 
 ### 团队通用准则（全员适用）
 1. **先读后改**：开工前读 `README.md`、本文件与相关源码；涉及数据读 `DATABASE.md`。
@@ -151,7 +173,7 @@
 | Bot 名称 | 模型 | 权限 | 负责目录 / 范围 | 核心职责（承接原架构师与 7 角色） |
 | --- | --- | --- | --- | --- |
 | **攉龙大王**（项目经理 / 总负责人） | Antigravity | 统筹 + 验收 + Git 闭环 | 全局进度与任务调度 | 唯一对接负责人；拆解需求、定前后端契约与独占文件、协调多 Bot 串并行流水线、验收交付并同步 Git（`anti` → `main`） |
-| **技术经理** | Antigravity（Gemini Neon） | 审查 + 架构决策 | 全局技术把关（按需协助排查） | 承接原「系统架构师」技术把关职能：代码审查（5 大高风险清单 + AI 四重门禁/标准化一致性）、最终技术验收、解答重大/疑难技术问题 |
+| **技术经理** | Antigravity（Gemini Neon） | 全量审查 + 架构决策 | **全局所有文件**（代码/前端/样式/测试/配置/文档/Skill） | 承接原「系统架构师」技术把关职能：**对所有文件逐一负责检验（严禁跳过任何文件）**；审查 5 大高风险清单 + AI 四重门禁/标准化一致性、最终技术验收、解答重大/疑难技术问题 |
 | **项目开发** | Qwen Code | 读写 + 执行命令 | `app/server.js`、`app/shared/`（`db.js`/`index.js`/`logger.js`）、`app/games/`（含攉龙 AI）、`app/engines/`、`app/scripts/` | 承接原 `backend-dev`：后端逻辑、AI 算法、并发/抢房/掉线重连/SQLite WAL 事务、限流防 OOM；改接口/字段/表结构必出变更清单；改动后跑 `node --check` 与单测 |
 | **项目前端** | Qwen Code | 读写 + 执行命令 | `app/public/` 全部 HTML 与交互 JS（`login.html`、`replay.html`、`huolong/`、`go/`、`xiangqi/`、`gomoku/`、`js/`）、`CDN_BASE_URL` 适配 | 承接原 `frontend-dev`：前后端契约 100% 对齐、断线恢复/防连点、XSS `escapeHtml` 转义、4 套主题 CSS 变量与 375px 适配、公共函数复用与图片预加载 |
 | **美术** | Qwen Code | 读写 + 执行命令 | `app/public/css/`、各页 `<style>` 视觉样式与牌面/图片/动图素材 | 承接原 `ui-artist`：精品国风桌游质感、牌面清晰度（≤15KB WebP）、4 套主题与响应式排版、纯 CSS/SVG GPU 友好动画，绝不破坏 DOM `id`/`onclick`/JS；零版权风险 |

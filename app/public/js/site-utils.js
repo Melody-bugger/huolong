@@ -2688,16 +2688,40 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
   function injectFriendsEntryButton() {
     if (!getSiteToken()) return;
     if (document.getElementById('siteFriendsBtn')) return;
-    const checkinBtn = document.getElementById('dailyCheckinBtn') || document.querySelector('.checkin-entry-btn');
+    
+    // 优先尝试注入到 lobby 社交组容器
+    var socialSlot = document.getElementById('lobbySlotSocial');
+    if (socialSlot) {
+      ensureFriendsStyles();
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'siteFriendsBtn';
+      btn.className = 'btn-rules lobby-item-btn friends-entry-btn';
+      btn.textContent = '👥 好友';
+      btn.addEventListener('click', function() { openFriendsModal('list'); closeLobbyMorePanelIfDefined(); });
+      socialSlot.appendChild(btn);
+      return;
+    }
+    
+    // 回退：原有逻辑（注入到 dailyCheckinBtn 之后）
+    var checkinBtn = document.getElementById('dailyCheckinBtn') || document.querySelector('.checkin-entry-btn');
     if (!checkinBtn || !checkinBtn.parentNode) return;
     ensureFriendsStyles();
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.id = 'siteFriendsBtn';
-    btn.className = `${checkinBtn.className.replace(/\bcheckin-entry-btn\b/g, '').replace(/\bhas-red-dot\b/g, '').trim()} friends-entry-btn`;
-    btn.textContent = '👥 好友';
-    btn.addEventListener('click', () => openFriendsModal('list'));
-    checkinBtn.after(btn);
+    var btn2 = document.createElement('button');
+    btn2.type = 'button';
+    btn2.id = 'siteFriendsBtn';
+    btn2.className = checkinBtn.className.replace(/\bcheckin-entry-btn\b/g, '').replace(/\bhas-red-dot\b/g, '').trim() + ' friends-entry-btn';
+    btn2.textContent = '👥 好友';
+    btn2.addEventListener('click', function() { openFriendsModal('list'); });
+    checkinBtn.after(btn2);
+  }
+  
+  function closeLobbyMorePanelIfDefined() {
+    try {
+      if (typeof closeLobbyMorePanel === 'function') {
+        closeLobbyMorePanel();
+      }
+    } catch (_) {}
   }
 
   async function refreshFriendsData() {
@@ -3098,16 +3122,32 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
   function injectFeaturedSpectateButton() {
     if (!getSiteToken()) return;
     if (document.getElementById('siteFeaturedBtn')) return;
-    const anchor = document.getElementById('siteFriendsBtn') || document.getElementById('dailyCheckinBtn');
+    
+    // 优先尝试注入到 lobby 社交组容器
+    var socialSlot = document.getElementById('lobbySlotSocial');
+    if (socialSlot) {
+      ensureFriendsStyles();
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'siteFeaturedBtn';
+      btn.className = 'btn-rules lobby-item-btn featured-entry-btn';
+      btn.textContent = '🔥 精彩对局';
+      btn.addEventListener('click', function() { openSpectateFeaturedModal(); closeLobbyMorePanelIfDefined(); });
+      socialSlot.appendChild(btn);
+      return;
+    }
+    
+    // 回退：原有逻辑
+    var anchor = document.getElementById('siteFriendsBtn') || document.getElementById('dailyCheckinBtn');
     if (!anchor || !anchor.parentNode) return;
     ensureFriendsStyles();
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.id = 'siteFeaturedBtn';
-    btn.className = anchor.className.replace(/\bfriends-entry-btn\b/g, '').replace(/\bcheckin-entry-btn\b/g, '').replace(/\bhas-red-dot\b/g, '').trim();
-    btn.textContent = '🔥 精彩对局';
-    btn.addEventListener('click', openSpectateFeaturedModal);
-    anchor.after(btn);
+    var btn2 = document.createElement('button');
+    btn2.type = 'button';
+    btn2.id = 'siteFeaturedBtn';
+    btn2.className = anchor.className.replace(/\bfriends-entry-btn\b/g, '').replace(/\bcheckin-entry-btn\b/g, '').replace(/\bhas-red-dot\b/g, '').trim();
+    btn2.textContent = '🔥 精彩对局';
+    btn2.addEventListener('click', openSpectateFeaturedModal);
+    anchor.after(btn2);
   }
 
   async function openSpectateFeaturedModal() {
@@ -3481,11 +3521,38 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
 
   function injectAvatarAndAchButtons() {
     if (!getSiteToken()) return;
-    const anchor = document.getElementById('siteFeaturedBtn') || document.getElementById('siteFriendsBtn') || document.getElementById('dailyCheckinBtn');
+    
+    // 优先尝试注入到 lobby 个人组容器
+    var personalSlot = document.getElementById('lobbySlotPersonal');
+    if (personalSlot) {
+      ensureFriendsStyles();
+      if (!document.getElementById('siteAchBtn')) {
+        var achBtn = document.createElement('button');
+        achBtn.type = 'button';
+        achBtn.id = 'siteAchBtn';
+        achBtn.className = 'btn-rules lobby-item-btn';
+        achBtn.textContent = '🏅 成就';
+        achBtn.addEventListener('click', function() { openAchievementsModal(); closeLobbyMorePanelIfDefined(); });
+        personalSlot.appendChild(achBtn);
+      }
+      if (!document.getElementById('siteAvatarBtn')) {
+        var avatarBtn = document.createElement('button');
+        avatarBtn.type = 'button';
+        avatarBtn.id = 'siteAvatarBtn';
+        avatarBtn.className = 'btn-rules lobby-item-btn';
+        avatarBtn.textContent = '🎭 头像';
+        avatarBtn.addEventListener('click', function() { openAvatarPickerModal(); closeLobbyMorePanelIfDefined(); });
+        personalSlot.appendChild(avatarBtn);
+      }
+      return;
+    }
+    
+    // 回退：原有逻辑
+    var anchor = document.getElementById('siteFeaturedBtn') || document.getElementById('siteFriendsBtn') || document.getElementById('dailyCheckinBtn');
     if (!anchor || !anchor.parentNode) return;
-    const baseCls = anchor.className.replace(/\bfriends-entry-btn\b/g, '').replace(/\bcheckin-entry-btn\b/g, '').replace(/\bhas-red-dot\b/g, '').trim();
+    var baseCls = anchor.className.replace(/\bfriends-entry-btn\b/g, '').replace(/\bcheckin-entry-btn\b/g, '').replace(/\bhas-red-dot\b/g, '').trim();
     if (!document.getElementById('siteAchBtn')) {
-      const btn = document.createElement('button');
+      var btn = document.createElement('button');
       btn.type = 'button';
       btn.id = 'siteAchBtn';
       btn.className = baseCls;
@@ -3494,14 +3561,14 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
       anchor.after(btn);
     }
     if (!document.getElementById('siteAvatarBtn')) {
-      const achBtn = document.getElementById('siteAchBtn') || anchor;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.id = 'siteAvatarBtn';
-      btn.className = baseCls;
-      btn.textContent = '🎭 头像';
-      btn.addEventListener('click', openAvatarPickerModal);
-      achBtn.after(btn);
+      var achBtn2 = document.getElementById('siteAchBtn') || anchor;
+      var btn2 = document.createElement('button');
+      btn2.type = 'button';
+      btn2.id = 'siteAvatarBtn';
+      btn2.className = baseCls;
+      btn2.textContent = '🎭 头像';
+      btn2.addEventListener('click', openAvatarPickerModal);
+      achBtn2.after(btn2);
     }
   }
 
