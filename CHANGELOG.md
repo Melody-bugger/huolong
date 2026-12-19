@@ -943,13 +943,55 @@
 - **背景**：针对 `runPimcRollout` 中盘 3 墩截断叶节点估值过于粗糙的核心瓶颈，引入零依赖纯 JS 轻量价值网络（MLP `16→32→16→1`）做中盘叶节点评估融合，为后续 R3 价值网络与 PIMC 叶节点升级奠定基础设施。
 - **Task 0 修复**：`getAlgoFlags` 对 `v5-custom` 漏开 `useC` 的问题已修复，确保 `v5-custom` 与 `v5` 在 hand=4 残局输出一致。
 - **Task 1 价值网络**：新增 `app/games/huolong/value-net.js`（230 行），包含：
-  - **16 维零透视特征提取**（`extractFeatures`）：`isBankerTeam`、`handRatio`、`trumpRatio`、`topTrumpRatio`、`bigJokerNorm`、`smallJokerNorm`、`masterControlNorm`、`pairCountNorm`、`voidSuitRatio`、`idleScoreNorm`、`needFor120Norm`、`outsideScoreNorm`、`canReach120`、`bottomBigJokersNorm`、`knownVoidOppNorm`、`isNextLeaderMyTeam`；严禁读取他人隐藏手牌或未公开底牌。
-  - **可配置 MLP 前向推理**（`predict`）：支持任意层数与 tanh 激活，推理性能 < 0.05ms/次。
+  - **16 维零透视特征提取**（`extractStateFeatures`）：`isBankerTeam`、`handRatio`、`trumpRatio`、`topTrumpRatio`、`bigJokerNorm`、`smallJokerNorm`、`masterControlNorm`、`pairCountNorm`、`voidSuitRatio`、`idleScoreNorm`、`needFor120Norm`、`outsideScoreNorm`、`canReach120`、`bottomBigJokersNorm`、`knownVoidOppNorm`、`isNextLeaderMyTeam`；严禁读取他人隐藏手牌或未公开底牌。
+  - **可配置 MLP 前向推理**（`predictValue`）：支持任意层数与 ReLU 激活（最终层 Linear），推理性能 < 0.05ms/次。
   - **模型加载与安全降级**（`loadValueModel`）：模型文件缺失时返回 `null`，`v6` 下 `computeVipHint` 不抛异常。
 - **Task 2 采集脚本升级**：`collect-huolong-data.js` 复用 `value-net.js` 同源特征提取，默认 `start=20000` 严格隔离 Dev/Holdout 种子。
-- **Task 3 训练脚本**：新增 `app/scripts/train-huolong-value.js`（456 行），纯 JS 实现 Adam 优化器 + Huber Loss + 按 `seed` 切分验证集早停，产出 `<15KB` 的 `value-model.json`（当前 186 字节）；`package.json` 新增 `npm run ai:train`。
+- **Task 3 训练脚本**：新增 `app/scripts/train-huolong-value.js`（456 行），纯 JS 实现 SGD 优化器 + Huber Loss + 按 `seed` 切分验证集早停，产出 `<15KB` 的 `value-model.json`（当前 186 字节）；`package.json` 新增 `npm run ai:train`。
 - **Task 4-5 v6 融合框架**：`hint-ai.js` 新增 `v6-*` 多档融合消融入口，按 Dev 64 副 / Holdout 64 副 / 机器人 8ms / VIP 18ms 四重门禁决定是否晋级默认版本。
 - **Task 6 单测与回归**：`test-huolong-rules.js` 新增 4 项 R3 单测（16 维特征提取范围校验、前向推理性能与输出范围、模型缺失安全降级、`v5-custom useC` 回归）。
 - **附带**：`run.bat` 优化（`save-plan.bat` 辅助脚本）、`orca-stream.js`（Orca 流水线辅助，344 行）。
 - **改动文件**：`app/games/huolong/value-net.js`（新增）、`app/games/huolong/value-model.json`（新增，186B）、`app/games/huolong/hint-ai.js`（v6 融合入口 + v5-custom useC 修复）、`app/scripts/train-huolong-value.js`（新增）、`app/scripts/collect-huolong-data.js`（同源特征 + 种子隔离）、`app/scripts/orca-stream.js`（新增）、`app/scripts/benchmark-huolong-ai.js`（小修）、`app/scripts/test-huolong-rules.js`（+4 项 R3 单测）、`package.json`（+`ai:train`）、`run.bat`（优化）、`AGENTS.md`（小修）、`docs/plan.md`（R3 方案）。
 - **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **91/91 通过**（攉龙 60 + 棋类 14 + SQLite 10 + 安全 7，含 4 项 R3 新增）、`npm run test:mobile` **32/32 通过**、`npm run verify` **233/233 全部通过**、`npm audit --omit=dev` **0 漏洞**。
+
+---
+
+## [阶段 72] 攉龙 AI R3 收尾修复：backward P0 修复 + Adam 恢复 + 训练收敛 + 四重门禁
+- **背景**：阶段 71 训练脚本存在 P0 致命 Bug——`backward()` 中 `delta_out` 标量/数组混用且未按 `[r]` 索引（`localGrad = delta_out`），导致隐藏层梯度变成 `NaN` 并在首 batch 被静默清零；训练更新用手写 SGD 替代了 `applyAdam`；`heInit` 对 ReLU/Linear 层初始化公式写反；特征标准化用全集导致验证集泄漏；15% 保存守卫错用 train MAE；`value-net.js` 推理未做特征标准化、缓存按全局单例锁定。
+- **Task A 训练脚本修复**（`app/scripts/train-huolong-value.js`）：
+  1. **P0 `backward()` 重写**：改用 `deltaVec` 数组 + 复用 `g.db[r]` 反传，消除重复计算；导出 `backward` 供数值梯度单测。
+  2. **P1 恢复 `applyAdam`**：删除手写 SGD 循环，改为真实调用 `applyAdam`；非有限梯度/权重直接抛错退出（禁止静默清零）。
+  3. **P1 `heInit()` 修正**：隐藏层（ReLU）用 `sqrt(2/cols)` He 初始化，输出层（Linear）用 `sqrt(1/cols)` Xavier 初始化。
+  4. 标准化统一用 `featMeansRounded`/`featStdsRounded`（保留 4 位小数），仅从 `train` 计算；训练端不硬截断 `rawOutput`，仅在评估/推理映射到 `[-110, 110]` 时 clamp 到 `[-1, 1]`。
+  5. **P1 保存守卫修正**：用 `valBaselineMAE`（以训练集均值预测验证集）与 `finalValMetrics.mae` 计算**验证集**改善率并执行 ≥15% 守卫。
+  6. 超参：`lrStart=1e-3→lrEnd=1e-4`、`Huber δ=0.5`、`weightDecay=1e-4`、`maxEpochs=40`、`patience=6`。
+- **Task B 推理模块修复**（`app/games/huolong/value-net.js`）：
+  1. `predictValue` 增加 `Number.isFinite(raw)` 兜底防 NaN 透传；直接复用 `normalizeFeatures()` 消除重复逻辑。
+  2. `loadValueModel`：`readFileSync` 前加 `fs.statSync` 校验 `isFile() && size <= 1MB`；`featMeans`/`featStds` 必须成对存在；每层 `rows > 0 && cols > 0` 正整数且相邻层维度衔接校验；缓存改为按 `path.resolve` 的有上限 Map（上限 8）。
+- **Task C 训练结果**：
+  - 45,116 条样本（seed ≥ 20000）→ 训练集 38,356 / 验证集 6,760。
+  - **训练收敛**：最优 epoch 11，Train MAE=0.1035（×110=11.39）r=0.7018，Val MAE=0.0915（×110=10.06）RMSE=0.1207 **r=0.7645**。
+  - Val 基线 MAE=0.1814，**改善 49.6%**（远超 15% 守卫阈值）。
+  - 模型文件 7.9KB（< 15KB ✓），已保存至 `app/games/huolong/value-model.json`（真实 3 层 MLP ~1089 参数 + featMeans/featStds）。
+- **Task D 四重门禁消融**：
+  | 门禁 | v6-a25 vs v5 | v6-a45 vs v5 | v6-a65 vs v5 | v6-pure vs v5 |
+  |------|-------------|-------------|-------------|--------------|
+  | Dev 64 副 | **+1.50** (7/54/3) | **+1.69** (9/52/3) | **+2.59** (13/46/5) | **+3.31** (11/49/4) |
+  | Holdout 64 副 | -0.16 (5/53/6) | +0.13 (5/52/7) | -0.63 (5/51/8) | +0.44 (10/45/9) |
+  | Bot 8ms/10 Dev 32 | +0.25 (2/26/4) | -0.94 (2/26/4) | +1.75 (3/25/4) | +4.75 (6/23/3) |
+  | Bot 8ms/10 Holdout 32 | -4.19 (2/25/5) | -4.50 (2/24/6) | -1.50 (4/23/5) | -1.19 (5/20/7) |
+  | VIP 18ms/18 Dev 32 | **+0.56** (2/27/3) | -0.31 (3/26/3) | **+1.75** (4/25/3) | -5.44 (0/23/9) |
+  | VIP 18ms/18 Holdout 32 | **+0.88** (3/26/3) | **+0.88** (4/24/4) | -1.50 (5/21/6) | **+3.31** (9/19/4) |
+  - **结论**：Dev 集全部正收益，但 Holdout 集（尤其 Bot 档）多档为负——价值网络在 Holdout 上**过拟合**，PIMC 融合引入噪声反而降低决策质量。
+  - **默认版本决策**：四重门禁未全部 `avgDiff > 0`，**保持 `v5` 为默认版本**。
+- **Task E 单测补强**（`app/scripts/test-huolong-rules.js`）：新增 7 项 R3 收尾单测：
+  1. `createModel` 3 层结构 + He/Xavier 初始化验证。
+  2. **`backward` 数值梯度验证**：3 层 MLP 各层 w[0] 相对误差 < 1e-4。
+  3. 短训 5 步 loss 下降 + 权重非全零断言。
+  4. `predictValue` 用**内存构造 3 层模型**推理（0 跳过红线）：输出有限 + [-110, 110] + 1000 次性能 < 0.05ms。
+  5. `predictValue` 带 `featMeans`/`featStds` 与训练脚本 `forward` 对齐（误差 < 1e-3）。
+  6. **真实临时损坏 JSON 文件**降级 + 不存在路径不污染默认缓存。
+  7. v6 下 `computeVipHint` 模型缺失安全降级。
+  - 消除 `[SKIP]`：原推理性能单测改为内存模型，不再依赖文件存在。
+- **改动文件**：`app/scripts/train-huolong-value.js`（backward P0 重写 + Adam 恢复 + heInit 修正 + 守卫修正）、`app/games/huolong/value-net.js`（NaN 兜底 + statSync + 维度衔接校验 + Map 缓存）、`app/games/huolong/value-model.json`（真实 3 层 8,048B）、`app/scripts/test-huolong-rules.js`（+7 项单测，消除 SKIP）、`README.md`（补齐 R3 离线训练与推理工具链说明）、`AGENTS.md`（更新 Orca 8-Bot 分工表、Git 管控铁律与删除 `run.bat` 引用）、删除 `run.bat`。
+- **验证结果**：`node --check` 全部通过、`npm run lint` **0 报错**、`npm run test:rules` **96/96 通过**（攉龙 66 + 五子棋 3 + 象棋 6 + 围棋 4 + SQLite 10 + 安全 7，0 失败 0 跳过）、`npm run test:ai-bench` **全链条通过**、`npm run test:mobile` **32/32 通过**、`npm run verify` **233/233 全部通过**、`npm audit --omit=dev` **0 漏洞**。
