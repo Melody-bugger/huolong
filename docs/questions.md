@@ -117,7 +117,12 @@
 
 **现象**：一次并发 5 条 worker 时，共享模型 `deepseek-v4.1-flash` 的 **TPM 被打穿两次**（3 条任务 `turnOutcome: failure`，报 `TPM (Tokens Per Minute) limit ... exceeded`）。按指示改用 `volcengine/deepseek-v4-1-flash-261214` 后，派单回执与 `worker-show` 的 `settings.configured.model` 都记录了新 id，**但仍有 worker 被打死，且错误文本里出现的模型名是旧的 `deepseek-v4-1-flash`**（金庸大王侧实测）。
 
-另外确认的限制：`qwen-code` agent 不支持启动时指定模型（`orca agent models --agent qwen-code` 直接报不支持），因此**技术经理这个 bot 无法切模型**；而 `~/.qwen/settings.json` 里所有 provider 的 `baseUrl` 全指向同一个百炼 Token Plan 端点、共用同一个 `envKey`，配置里根本没有 1214 这个 id。
+**已确认的机制限制**：
+- `qwen-code` agent 不支持启动时指定模型（`orca agent models --agent qwen-code` 直接报不支持），因此**技术经理、网络安全、项目测试等 bot 无法切模型**；`orca bot set --bot <name> --model <id>` 回执 `ok:true` 但 worker 启动时 agent 层不支持，旗标被忽略，实际仍走原通道。
+- `~/.qwen/settings.json` 里所有 provider 的 `baseUrl` 全指向同一个百炼 Token Plan 端点、共用同一个 `envKey`，配置里根本没有 1214 这个 id。
+- 只有 `opencode` agent 的 worker 能真正用 `--model volcengine/deepseek-v4-1-flash-261214`（回执显式带 `model=volcengine/...`）。
+
+**已撞 TPM 的 dispatch（截至 2026-12-20 16:30）**：前端体检 `ctx_76928ff45d34`、资产体检 `ctx_27b7c4ba8320`（后重开 `ctx_91f62d88a842`）、数值案 `ctx_afafcc1cd841`（后重开 `ctx_257d6cc30078`）、安全攻防 `ctx_5c08e6f6667d` —— **4 个 dispatch 都报同一 TPM 错误**，且后两个错误文本里出现旧模型名 `deepseek-v4-1-flash`，证明旗标未生效。
 
 **需要给的答案**
 1. 怎么**验证一次调用实际用的是哪个模型与哪个配额池**（不靠回执里的配置字段自证）？给可落地的判据，例如要求 worker 回报中带上真实请求的 model 字段或响应头。
