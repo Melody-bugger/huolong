@@ -742,6 +742,7 @@ function createGameAuth(options) {
         const u = sqliteStore.getUserByName(sess.username);
         if (u && u.banned) {
           clearSessionsByUsername(sess.username);
+          revokeUserRoomAccessTokens(sess.username);
           continue;
         }
       } catch (_) {}
@@ -774,6 +775,19 @@ function createGameAuth(options) {
       if (sess && sess.username === uname) SESSIONS.delete(token);
     }
     if (sqliteStore) { try { sqliteStore.deleteSessionsByUsername(uname); } catch (_) {} }
+  }
+
+  function revokeUserRoomAccessTokens(username) {
+    const uname = String(username || '').trim();
+    if (!uname) return 0;
+    let removed = 0;
+    for (const [token, rec] of ROOM_ACCESS_TOKENS.entries()) {
+      if (rec && rec.username === uname) {
+        ROOM_ACCESS_TOKENS.delete(token);
+        removed++;
+      }
+    }
+    return removed;
   }
 
   function sessionCookieSuffix() {
@@ -812,12 +826,23 @@ function createGameAuth(options) {
     const token = crypto.randomBytes(16).toString('hex');
     ROOM_ACCESS_TOKENS.set(token, {
       ownerToken: sess.token,
+      username: sess.username,
       roomId: roomId ?? null,
       target,
       game: game || null,
       expiresAt: Date.now() + (target === 'home' ? homeAccessTtlMs : roomAccessTtlMs)
     });
     return token;
+  }
+
+  function isRoomTokenOwnerBanned(rec) {
+    if (!rec || !rec.username || !sqliteStore) return false;
+    try {
+      const u = sqliteStore.getUserByName(rec.username);
+      return !!(u && u.banned);
+    } catch (_) {
+      return false;
+    }
   }
 
   function validateRoomAccess(req, sess, { htmlName, target, game }) {
@@ -829,6 +854,11 @@ function createGameAuth(options) {
       
       if (!rec || rec.target !== 'home' || rec.game !== game || Date.now() > rec.expiresAt) {
         console.warn('[validateRoomAccess] 大厅访问验证失败 - token 无效或过期');
+        return false;
+      }
+      if (isRoomTokenOwnerBanned(rec)) {
+        ROOM_ACCESS_TOKENS.delete(String(t));
+        console.warn('[validateRoomAccess] 大厅访问验证失败 - 账号已封禁，房票作废');
         return false;
       }
       // 手机端兼容：如果有有效 token 就允许访问（不强制要求 session 匹配）
@@ -846,6 +876,11 @@ function createGameAuth(options) {
       if (!Number.isFinite(rid) || !rec || rec.target !== target || rec.game !== game ||
           Date.now() > rec.expiresAt || rec.roomId !== rid) {
         console.warn('[validateRoomAccess] 房间访问验证失败 - token 无效或过期');
+        return false;
+      }
+      if (isRoomTokenOwnerBanned(rec)) {
+        ROOM_ACCESS_TOKENS.delete(String(t));
+        console.warn('[validateRoomAccess] 房间访问验证失败 - 账号已封禁，房票作废');
         return false;
       }
       // 同样放宽房间访问的验证（手机端兼容）
@@ -884,6 +919,7 @@ function createGameAuth(options) {
     getSession,
     clearSessionByToken,
     clearSessionsByUsername,
+    revokeUserRoomAccessTokens,
     clearAllSessions,
     clearAllRoomAccessTokens,
     setSessionCookie,
@@ -1006,7 +1042,10 @@ function registerSiteRoutes(app, auth, hooks = {}) {
 
   app.post('/api/logout', (req, res) => {
     const sess = auth.getSession(req);
-    if (sess) auth.clearSessionByToken(sess.token);
+    if (sess) {
+      auth.clearSessionByToken(sess.token);
+      auth.revokeUserRoomAccessTokens(sess.username);
+    }
     auth.clearSessionCookie(res);
     res.json({ ok: true });
   });
@@ -1105,6 +1144,7 @@ function registerSiteRoutes(app, auth, hooks = {}) {
       patch.passwordHash = found.user.passwordHash;
     }
     users.updateUserFields(sess.username, patch);
+    if (password) auth.revokeUserRoomAccessTokens(sess.username);
     res.json({ ok: true, user: users.publicUserPayload(found.user) });
   });
 
@@ -1140,6 +1180,7 @@ function registerSiteRoutes(app, auth, hooks = {}) {
       patch.passwordHash = vr.user.passwordHash;
     }
     users.updateUserFields(uname, patch);
+    if (password) auth.revokeUserRoomAccessTokens(uname);
     res.json({ ok: true, message: '资料已更新', user: users.publicUserPayload(vr.user) });
   });
 
@@ -1177,6 +1218,7 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     found.user.passwordHash = users.hashPassword(pwd);
     users.updateUserFields(uname, { passwordHash: found.user.passwordHash });
     auth.clearSessionsByUsername(uname);
+    auth.revokeUserRoomAccessTokens(uname);
     if (hooks.onResetSession) hooks.onResetSession(uname);
     res.json({ ok: true, message: '密码已重置，请使用新密码登录' });
   });
@@ -1192,6 +1234,7 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     }
     users.upgradePasswordHashIfNeeded(vr, password);
     auth.clearSessionsByUsername(vr.user.username);
+    auth.revokeUserRoomAccessTokens(vr.user.username);
     if (hooks.onResetSession) hooks.onResetSession(vr.user.username);
     res.json({ ok: true, message: '已重置登录状态，其它设备上的会话已下线' });
   });
@@ -1507,6 +1550,7 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     }
     if (patch.banned === true) {
       auth.clearSessionsByUsername(uname);
+      auth.revokeUserRoomAccessTokens(uname);
       if (hooks.onResetSession) hooks.onResetSession(uname);
     }
     const latest = users.findUserByName(uname).user;

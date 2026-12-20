@@ -2,6 +2,7 @@
  * SQLite 持久化存储层（基于 Node.js 内置 node:sqlite，零原生编译依赖）
  * 支持：用户账户、原子积分变更、持久化会话（重启不掉线）、对局战绩与排行榜
  */
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -14,6 +15,10 @@ try {
 }
 
 const DEFAULT_DB_FILE = path.join(os.homedir(), '.huolong-data', 'huolong.db');
+
+function hashSessionToken(rawToken) {
+  return crypto.createHash('sha256').update(String(rawToken || '')).digest('hex');
+}
 
 function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } = {}) {
   if (!DatabaseSync) {
@@ -127,6 +132,11 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
     );
     CREATE INDEX IF NOT EXISTS idx_achievements_user ON achievements(user_id, unlocked_at DESC);
   `);
+
+  // 会话令牌统一按 SHA-256（64 hex）哈希存储：建表后一次性作废历史 48-hex 明文旧会话
+  try {
+    db.exec('DELETE FROM sessions WHERE length(token) != 64');
+  } catch (_) {}
 
   // 自动迁移并清理已废弃列（allowed_games / bot_access / card_counter 直接移除；ai_help 合并入 vip 后移除）
   try {
@@ -622,18 +632,18 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
       return { totalUsers, todayNewUsers, todayMatches, bannedUsers };
     },
     saveSession(token, username, createdAt, lastSeenAt) {
-      stmtSaveSession.run(token, username, createdAt, lastSeenAt);
+      stmtSaveSession.run(hashSessionToken(token), username, createdAt, lastSeenAt);
     },
     getSession(token) {
-      const r = stmtGetSession.get(token);
+      const r = stmtGetSession.get(hashSessionToken(token));
       if (!r) return null;
-      return { token: r.token, username: r.username, createdAt: r.created_at, lastSeenAt: r.last_seen_at };
+      return { token: String(token), username: r.username, createdAt: r.created_at, lastSeenAt: r.last_seen_at };
     },
     touchSession(token, now) {
-      stmtTouchSession.run(now, token);
+      stmtTouchSession.run(now, hashSessionToken(token));
     },
     deleteSession(token) {
-      stmtDeleteSession.run(token);
+      stmtDeleteSession.run(hashSessionToken(token));
     },
     deleteSessionsByUsername(username) {
       stmtDeleteUserSessions.run(String(username || '').trim());

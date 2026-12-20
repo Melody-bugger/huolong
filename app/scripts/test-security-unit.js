@@ -167,6 +167,90 @@ test('revokeAllSessions：同步清空 SQLite sessions、内存 SESSIONS 与 ROO
   );
 });
 
+test('session token 哈希入库：SQLite 直查非明文且长度 64，getSession 回填明文 token', () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const { createSqliteStore } = require('../shared/db');
+  const auth = shared.createGameAuth({ cookieName: 'session', useSecureCookies: () => false });
+  shared.users.saveUser({
+    username: 'HashUser',
+    email: 'hash-user@example.com',
+    passwordHash: 'x',
+    createdAt: new Date().toISOString()
+  });
+  const rawToken = auth.createSession('HashUser');
+  assert.ok(rawToken && rawToken.length === 48, '原始 session token 为 48 hex');
+  const rawDb = new DatabaseSync(process.env.DB_FILE);
+  try {
+    const row = rawDb.prepare('SELECT token FROM sessions WHERE username = ?').get('HashUser');
+    assert.ok(row && typeof row.token === 'string', 'sessions 表应有该用户会话');
+    assert.notStrictEqual(row.token, rawToken, 'sessions.token 不得为明文');
+    assert.strictEqual(row.token.length, 64, 'sessions.token 应为 64 位 SHA-256 hex');
+    assert.strictEqual(row.token, crypto.createHash('sha256').update(rawToken).digest('hex'), 'sessions.token 应为 rawToken 的 SHA-256');
+    // 历史 48-hex 明文旧会话在建表初始化时被清理
+    rawDb.prepare('INSERT INTO sessions (token, username, created_at, last_seen_at) VALUES (?, ?, ?, ?)')
+      .run('a'.repeat(48), 'LegacyPlainUser', Date.now(), Date.now());
+  } finally {
+    rawDb.close();
+  }
+  const probeStore = createSqliteStore({ dbFile: process.env.DB_FILE });
+  try {
+    const probeDb = new DatabaseSync(process.env.DB_FILE);
+    try {
+      const legacy = probeDb.prepare('SELECT token FROM sessions WHERE username = ?').get('LegacyPlainUser');
+      assert.strictEqual(legacy, undefined, '非 64 hex 的历史明文会话应在初始化时被删除');
+    } finally {
+      probeDb.close();
+    }
+  } finally {
+    probeStore.close();
+  }
+  const loaded = auth.getSession({ headers: { authorization: `Bearer ${rawToken}` }, url: '/' });
+  assert.ok(loaded && loaded.username === 'HashUser', '按明文 token 仍能取回会话');
+  assert.strictEqual(loaded.token, rawToken, 'getSession 返回对象的 token 应回填明文 rawToken');
+});
+
+test('房票联动：封禁后原房票 validateRoomAccess 返 false，revokeUserRoomAccessTokens 可按用户吊销', () => {
+  const auth = shared.createGameAuth({ cookieName: 'session', useSecureCookies: () => false });
+  shared.users.saveUser({
+    username: 'BanRoomUser',
+    email: 'ban-room@example.com',
+    passwordHash: 'x',
+    createdAt: new Date().toISOString()
+  });
+  const sess = { token: auth.createSession('BanRoomUser'), username: 'BanRoomUser' };
+  const roomTok = auth.issueRoomAccessToken(sess, { roomId: 5, target: 'room', game: 'huolong' });
+  const homeTok = auth.issueRoomAccessToken(sess, { roomId: null, target: 'home', game: 'huolong' });
+  assert.strictEqual(
+    auth.validateRoomAccess({ query: { roomId: '5', t: roomTok } }, sess, { htmlName: 'room.html', target: 'room', game: 'huolong' }),
+    true,
+    '封禁前有效房票应通过校验'
+  );
+  assert.strictEqual(
+    auth.validateRoomAccess({ query: { t: homeTok } }, sess, { htmlName: 'index.html', target: 'home', game: 'huolong' }),
+    true,
+    '封禁前大厅房票应通过校验'
+  );
+  shared.users.updateUserFields('BanRoomUser', { banned: true });
+  assert.strictEqual(
+    auth.validateRoomAccess({ query: { roomId: '5', t: roomTok } }, sess, { htmlName: 'room.html', target: 'room', game: 'huolong' }),
+    false,
+    '封禁后原房票 validateRoomAccess 必须返回 false'
+  );
+  assert.strictEqual(auth.ROOM_ACCESS_TOKENS.has(roomTok), false, '封禁校验失败时应删除该房票');
+  assert.strictEqual(
+    auth.validateRoomAccess({ query: { t: homeTok } }, sess, { htmlName: 'index.html', target: 'home', game: 'huolong' }),
+    false,
+    '封禁后大厅房票也必须返回 false'
+  );
+
+  const sess2 = { token: auth.createSession('BanRoomUser'), username: 'BanRoomUser' };
+  const t1 = auth.issueRoomAccessToken(sess2, { roomId: 6, target: 'room', game: 'huolong' });
+  const t2 = auth.issueRoomAccessToken(sess2, { roomId: null, target: 'home', game: 'huolong' });
+  const removed = auth.revokeUserRoomAccessTokens('BanRoomUser');
+  assert.strictEqual(removed, 2, 'revokeUserRoomAccessTokens 应删除该用户全部房票');
+  assert.strictEqual(auth.ROOM_ACCESS_TOKENS.has(t1) || auth.ROOM_ACCESS_TOKENS.has(t2), false);
+});
+
 try { shared.users.closeStore(); } catch (_) {}
 try { fs.rmSync(tmpDbDir, { recursive: true, force: true }); } catch (_) {}
 
