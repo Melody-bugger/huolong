@@ -206,3 +206,10 @@
 - 收到 **「执行」**：读取 `docs/plan.md` 并完成代码修改，完成后自动运行 `npm run verify` 校验。（Qwen 主导）
 - 收到 **「审查」**：结合 `git diff` 与 `docs/plan.md` 审查逻辑、UI 细节与安全边界，修复问题、跑通全套校验并同步相关文档，**审查通过后自动执行 `git commit`、`git push`、合并至 `main` 主分支并推送 `origin main`（完成后切回原开发分支）**。（Antigravity 主导）
 - 协同方式：已停用原 `run.bat` 与 `save-plan.bat`；统一由 **攉龙大王** 通过 Orca 派单给对应岗位 Bot 执行，经测试/安全核验与 **技术经理** 验收通过后，由攉龙大王统一提交并同步 `main`。
+
+## 九、多 Bot 协作与调度铁律（阶段 80 固化，2026-12-21）
+
+1. **配额池隔离与并发上限**：`qwen-code` agent 不支持切模型，**禁止对其传 `--model`**（假切池无效）；**同一 API 配额池最大并发硬限 `<= 2`**（`opencode` 走 `volcengine/...`，`qwen-code` 走百炼，各自独立池）。遇到含 `TPM` / `429` / `rate limit` 的报错一律标为「设施限流」，退避 60s 后重试，**严禁记入员工返工台账**。
+2. **返工两次停工标准**：计次单位 = 同一任务 / 同一文件功能块，**被打回 2 次即停**并写入 `docs/questions.md`；附加防漏网条款：**同一根因类别 3 天内跨任务出现 `>= 2` 次同样触发停工**。由项目经理判定，**外部方案回执或 owner 书面放行后**方可恢复。
+3. **工作区保留铁律**：**未验收并确认合入/丢弃前，严禁删除 worker 的 git worktree 目录**。
+4. **机检闸门**：`npm run check:gates`（= `node app/scripts/check-quality-gates.js`，支持 `--report-only` 只读扫描退出码 0）卡 4 项：`resolveAlgoVersion` 必须有 `throw` 且无顶层静默 `return 'v5'`；benchmark 无 `quadrantLabel` 静默兜底且无硬编码 `V5B_QUADRANT_ALGOS`；`app/games/huolong/*.js` 均被 `test-*.js` 引用（历史缺口只提示不阻断）；eslint 已为 `app/games` 与 `app/scripts` 开启 `no-unused-vars`。新改文件须严格模式通过。

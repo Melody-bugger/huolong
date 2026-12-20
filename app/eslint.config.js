@@ -66,6 +66,18 @@ module.exports = [
       'no-redeclare': 'error'
     }
   },
+  // 阶段 80 机检闸门：为游戏核心与运维脚本开启 no-unused-vars（下划线前缀视为故意忽略）
+  {
+    files: ['app/games/**/*.js', 'app/scripts/**/*.js'],
+    rules: {
+      'no-unused-vars': ['warn', {
+        argsIgnorePattern: '^_',
+        varsIgnorePattern: '^_',
+        caughtErrorsIgnorePattern: '^_',
+        destructuredArrayIgnorePattern: '^_'
+      }]
+    }
+  },
   // 浏览器端公共与游戏脚本（多 <script> 共享全局，聚焦语法与逻辑隐患检查）
   {
     files: ['app/public/**/*.js'],

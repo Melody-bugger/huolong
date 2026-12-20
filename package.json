@@ -13,6 +13,7 @@
     "admin": "node app/scripts/admin-user.js",
     "backup": "node app/scripts/backup-db.js",
     "lint": "eslint --config app/eslint.config.js app",
+    "check:gates": "node app/scripts/check-quality-gates.js",
     "test:rules": "node app/scripts/test-huolong-rules.js && node app/scripts/test-board-rules.js && node app/scripts/test-db-unit.js && node app/scripts/test-security-unit.js",
     "test:db": "node app/scripts/test-db-unit.js",
     "test:security": "node app/scripts/test-security-unit.js",
