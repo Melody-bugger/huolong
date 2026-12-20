@@ -263,12 +263,42 @@ function createSettlementHandlers(ctx) {
         });
       }
       if (typeof userStore.recordMatch === 'function') {
+        const replayMoves = (Array.isArray(gs.playedHistory) ? gs.playedHistory : []).map(h => ({
+          playerIndex: h.playerIndex,
+          position: h.position || '',
+          leadSuit: h.leadSuit || '',
+          leadIsMain: !!h.leadIsMain,
+          leadCount: Number(h.leadCount) || 0,
+          cards: (Array.isArray(h.cards) ? h.cards : []).map(c => ({
+            suit: c.suit,
+            value: c.value,
+            score: Number(c.score) || 0,
+            isJoker: !!c.isJoker,
+            jokerType: c.jokerType || null
+          }))
+        }));
+        const moves = replayMoves.length > 0
+          ? {
+              v: 1,
+              game: GAME,
+              trumpSuit: gs.trumpSuit || '',
+              currentLevel: gs.currentLevel || '',
+              moves: replayMoves
+            }
+          : null;
         userStore.recordMatch({
           game: GAME,
           roomId,
           winner: result === 'idle' ? 'idle' : 'banker',
-          players: room.players.map(p => ({ name: p.name, position: p.position, isBot: !!p.isBot })),
-          scoreChanges
+          players: room.players.map((p, idx) => ({
+            name: p.name,
+            position: p.position,
+            isBot: !!p.isBot,
+            team: getTeamOfPlayer(room, idx),
+            isBanker: idx === bankerIdx
+          })),
+          scoreChanges,
+          moves
         });
       }
       if (typeof userStore.checkMatchAchievements === 'function') {

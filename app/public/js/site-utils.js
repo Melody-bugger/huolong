@@ -1323,6 +1323,32 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
     return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
+  function huolongTeamOfPosition(position) {
+    const seat = ['bottom', 'right', 'top', 'left'].indexOf(String(position || '').toLowerCase());
+    return seat >= 0 ? (seat % 2) : -1;
+  }
+
+  function isRecordWinForUser(r, username, delta) {
+    if (!r || !username) return false;
+    if (r.winner === username) return true;
+    if (r.winner === 'banker' || r.winner === 'idle') {
+      const players = Array.isArray(r.players) ? r.players : [];
+      const mine = players.find(p => p && typeof p === 'object' && p.name === username);
+      if (mine) {
+        const myTeam = typeof mine.team === 'number' ? mine.team : huolongTeamOfPosition(mine.position);
+        const banker = players.find(p => p && typeof p === 'object' && p.isBanker === true);
+        const bankerTeam = banker
+          ? (typeof banker.team === 'number' ? banker.team : huolongTeamOfPosition(banker.position))
+          : -1;
+        if (myTeam >= 0 && bankerTeam >= 0) {
+          return r.winner === 'banker' ? myTeam === bankerTeam : myTeam !== bankerTeam;
+        }
+      }
+      return delta > 0;
+    }
+    return false;
+  }
+
   async function renderRecords(body, gameFilter = 'all') {
     const gMode = ['huolong', 'gomoku', 'xiangqi', 'go'].includes(gameFilter) ? gameFilter : 'all';
     const overlay = document.getElementById('siteStatsOverlay');
@@ -1369,7 +1395,7 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
         const gameName = GAME_LABELS[r.game] || r.game || '-';
         const delta = me && r.scoreChanges && typeof r.scoreChanges[me] === 'number' ? r.scoreChanges[me] : 0;
         netScore += delta;
-        if (delta > 0 || (me && r.winner === me)) wins++;
+        if (isRecordWinForUser(r, me, delta)) wins++;
         const deltaHtml = delta > 0
           ? `<span class="score-pos">+${delta}</span>`
           : delta < 0
