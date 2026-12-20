@@ -20,14 +20,15 @@ const {
   buildPublicMemory,
   analyzeScoreSituation,
   computeBottomVsScoreTradeoff,
-  resolveWeights
+  resolveWeights,
+  ALGO_REGISTRY
 } = require('../games/huolong/hint-ai');
 
 const VALID_QUADRANT_LABELS = ['blowout', 'specialGiveUp', 'q1', 'q2', 'q3'];
 const QUADRANT_LABEL_SET = new Set(VALID_QUADRANT_LABELS);
 const BUCKET_LABEL_ORDER = ['q1', 'q2', 'q3', 'specialGiveUp', 'blowout', 'none'];
-const V5B_QUADRANT_ALGOS = new Set(['v5-b1', 'v5-b2', 'v5-b3', 'v5-b']);
 const BIG_LOSS_THRESHOLD = -40;
+const EXTREME_LOSS_THRESHOLD = -60;
 
 function createSeededRng(seed) {
   let a = seed >>> 0;
@@ -334,7 +335,8 @@ function cardIdSetsEqual(a, b) {
 
 function resolveDivergenceLabel(candidateAlgo, candRes) {
   const label = candRes && candRes.analysis ? candRes.analysis.quadrantLabel : null;
-  if (V5B_QUADRANT_ALGOS.has(String(candidateAlgo || '').toLowerCase())) {
+  const registryEntry = ALGO_REGISTRY[String(candidateAlgo || '').toLowerCase()];
+  if (registryEntry && registryEntry.useBottomVsScore) {
     if (!QUADRANT_LABEL_SET.has(label)) {
       throw new Error(`V5-B 候选 ${candidateAlgo} 的分歧点缺少合法 quadrantLabel（实际=${String(label)}）`);
     }
@@ -510,7 +512,8 @@ function computeDiffsSummary(values) {
       p5: null,
       p95: null,
       bigLossCount: 0,
-      bigLossRate: 0
+      bigLossRate: 0,
+      extremeLossCount: 0
     };
   }
   const avgDiff = values.reduce((s, d) => s + d, 0) / n;
@@ -527,6 +530,7 @@ function computeDiffsSummary(values) {
   const p5 = quantileSorted(sorted, 0.05);
   const p95 = quantileSorted(sorted, 0.95);
   const bigLossCount = values.filter(d => d <= BIG_LOSS_THRESHOLD).length;
+  const extremeLossCount = values.filter(d => d <= EXTREME_LOSS_THRESHOLD).length;
   return {
     n,
     avgDiff,
@@ -539,7 +543,8 @@ function computeDiffsSummary(values) {
     p5,
     p95,
     bigLossCount,
-    bigLossRate: bigLossCount / n
+    bigLossRate: bigLossCount / n,
+    extremeLossCount
   };
 }
 
@@ -599,6 +604,8 @@ function finalizeCommonMatchupResult(params) {
     p95: summary.p95,
     bigLossDeals: summary.bigLossCount,
     bigLossRate: summary.bigLossRate,
+    extremeLossCount: summary.extremeLossCount,
+    diffs,
     globalQuadrantFreq: diag.globalQuadrantFreq,
     globalBlowoutStats: diag.globalBlowoutStats,
     dealsWithQuadrant: diag.dealsWithQuadrant,
@@ -797,6 +804,8 @@ function runDuplicateMatchupLockstep(deals, algoA, algoB, hintOpts = {}) {
       winLegs,
       lossLegs,
       bigLossLegs: summary.bigLossCount,
+      bigLossRate: summary.bigLossRate,
+      extremeLossCount: summary.extremeLossCount,
       smallSample: nonTieDiffs.length < 30
     };
   }
@@ -807,6 +816,11 @@ function runDuplicateMatchupLockstep(deals, algoA, algoB, hintOpts = {}) {
     deals.length * 2,
     `断言B失败：无分歧桶(${noDivergenceCount}) + 各桶(${bucketLegTotal}) !== 单向局总数(${deals.length * 2})`
   );
+
+  if (algoA !== algoB && process.env.BENCH_ALLOW_IDENTICAL !== '1' && noDivergenceCount === deals.length * 2) {
+    console.error('\x1b[31mERROR: Invalid comparison: candidate and baseline had 0 divergences across all deals\x1b[0m');
+    throw new Error('Invalid comparison: candidate and baseline had 0 divergences across all deals');
+  }
 
   bigLossCandidates.sort((a, b) => a.halfDiff - b.halfDiff);
   const bigLossTop5 = bigLossCandidates.slice(0, 5);
@@ -838,7 +852,7 @@ function fmtNumber(value, digits = 2) {
 function appendStatsLines(line, r) {
   const winRate = (r.winDeals / Math.max(1, r.winDeals + r.lossDeals)) * 100;
   line += `\n    SE=${r.se.toFixed(3)} t=${r.tStat.toFixed(2)} 符号检验p=${r.signPValue.toFixed(3)} 胜率=${winRate.toFixed(1)}%`;
-  line += `\n    稳健统计: 中位数=${fmtNumber(r.median)} 截尾均值=${fmtNumber(r.trimmedMean)} 单副最大贡献=${fmtNumber(r.maxContribution)} P5=${fmtNumber(r.p5)} P95=${fmtNumber(r.p95)} 大输局(<=${BIG_LOSS_THRESHOLD})=${r.bigLossDeals ?? 0}副(${((r.bigLossRate ?? 0) * 100).toFixed(1)}%)`;
+  line += `\n    稳健统计: 中位数=${fmtNumber(r.median)} 截尾均值=${fmtNumber(r.trimmedMean)} 单副最大贡献=${fmtNumber(r.maxContribution)} P5=${fmtNumber(r.p5)} P95=${fmtNumber(r.p95)} 大输局(<=${BIG_LOSS_THRESHOLD})=${r.bigLossDeals ?? 0}副(${((r.bigLossRate ?? 0) * 100).toFixed(1)}%) 极输局(<=${EXTREME_LOSS_THRESHOLD})=${r.extremeLossCount ?? 0}副`;
   line += `\n    庄家保底率=${(r.bankerKeepBottomRate * 100).toFixed(1)}% 闲家抠底率=${(r.idleKouDiRate * 100).toFixed(1)}% 破120率=${(r.break120Rate * 100).toFixed(1)}%`;
   if (r.bigJokerAvgDiff !== null) {
     const bjSign = r.bigJokerAvgDiff >= 0 ? '+' : '';
@@ -878,11 +892,11 @@ function appendStatsLines(line, r) {
       if (label === 'none' && !ls.buckets[label]) continue;
       const b = ls.buckets[label];
       if (!b) {
-        line += `\n      ${label}: n=0 非平局=0 [样本不足(<30), 不可归因]`;
+        line += `\n      ${label}: n=0 非平局=0 avgDiff=N/A 中位数=N/A 截尾=N/A SE=N/A t=N/A 符号检验p=N/A 胜/负=0/0 大输(<=${BIG_LOSS_THRESHOLD})=0(0.0%) 极输(<=${EXTREME_LOSS_THRESHOLD})=0 [样本不足(<30), 不可归因]`;
         continue;
       }
       const bSign = (b.avgDiff ?? 0) >= 0 ? '+' : '';
-      let row = `\n      ${label}: n=${b.n} 非平局=${b.nonTie} avgDiff=${b.avgDiff === null ? 'N/A' : `${bSign}${b.avgDiff.toFixed(2)}`} 中位数=${fmtNumber(b.median)} 截尾=${fmtNumber(b.trimmedMean)} SE=${fmtNumber(b.se, 3)} t=${fmtNumber(b.tStat, 2)} 符号检验p=${b.signPValue.toFixed(3)} 胜/负=${b.winLegs}/${b.lossLegs} 大输(<=${BIG_LOSS_THRESHOLD})=${b.bigLossLegs}`;
+      let row = `\n      ${label}: n=${b.n} 非平局=${b.nonTie} avgDiff=${b.avgDiff === null ? 'N/A' : `${bSign}${b.avgDiff.toFixed(2)}`} 中位数=${fmtNumber(b.median)} 截尾=${fmtNumber(b.trimmedMean)} SE=${fmtNumber(b.se, 3)} t=${fmtNumber(b.tStat, 2)} 符号检验p=${b.signPValue.toFixed(3)} 胜/负=${b.winLegs}/${b.lossLegs} 大输(<=${BIG_LOSS_THRESHOLD})=${b.bigLossLegs}(${((b.bigLossRate ?? 0) * 100).toFixed(1)}%) 极输(<=${EXTREME_LOSS_THRESHOLD})=${b.extremeLossCount ?? 0}`;
       if (b.smallSample) row += ' [样本不足(<30), 不可归因]';
       line += row;
     }
@@ -909,32 +923,56 @@ function printMatchupRow(r) {
   console.log(line);
 }
 
+function printCombinedStats(pairList, budgetLabel) {
+  if (!pairList || pairList.length === 0) return;
+  console.log(`\n=== 合并统计（${pairList[0].diffs.length} 副，${budgetLabel}） ===`);
+  for (const p of pairList) {
+    const s = computeDiffsSummary(p.diffs);
+    const sign = (s.avgDiff ?? 0) >= 0 ? '+' : '';
+    console.log(`  ${p.algoA} vs ${p.algoB} | 合并 ${s.n} 副 | avgDiff=${sign}${fmtNumber(s.avgDiff)} SE=${fmtNumber(s.se, 3)} t=${fmtNumber(s.tStat, 2)} 大输率(diff<=${BIG_LOSS_THRESHOLD})=${((s.bigLossRate ?? 0) * 100).toFixed(1)}%(${s.bigLossCount}副) diff<=${EXTREME_LOSS_THRESHOLD} 副数=${s.extremeLossCount}`);
+  }
+}
+
 function main() {
-  const benchSet = String(process.env.BENCH_SET || 'dev').trim().toLowerCase();
+  const rawBenchSet = String(process.env.BENCH_SET || 'dev').trim().toLowerCase();
+  if (!['dev', 'holdout', 'both'].includes(rawBenchSet)) {
+    throw new Error(`未知的 BENCH_SET: "${process.env.BENCH_SET}"（仅支持 dev / holdout / both）`);
+  }
+  const benchSet = rawBenchSet;
   const dealCount = Math.max(8, Number(process.env.BENCH_DEALS) || 64);
   const detOpts = {
     worldCount: Number(process.env.BENCH_WORLDS) || 8,
     maxThinkMs: Number(process.env.BENCH_MAX_MS) || 500
   };
   const lockstepMode = process.env.BENCH_LOCKSTEP === '1';
+  const budgetLabel = lockstepMode
+    ? `${detOpts.worldCount} 世界/∞ms(lockstep确定性)`
+    : `${detOpts.worldCount} 世界/${detOpts.maxThinkMs}ms`;
   const customPairsRaw = String(process.env.BENCH_PAIRS || '').trim();
   if (customPairsRaw) {
-    const seedOffset = benchSet === 'holdout' ? 10000 : 0;
-    const deals = generateDeals(dealCount, seedOffset);
     const customMatchups = customPairsRaw
       .split(',')
       .map(s => s.trim().split(':').map(x => x.trim()))
       .filter(p => p.length === 2 && p[0] && p[1]);
-    const setLabel = benchSet === 'holdout' ? 'Holdout' : 'Dev';
-    const budgetLabel = lockstepMode
-      ? `${detOpts.worldCount} 世界/∞ms(lockstep确定性)`
-      : `${detOpts.worldCount} 世界/${detOpts.maxThinkMs}ms`;
-    console.log(`\n=== 攉龙 AI 自定义消融对比（${setLabel} ${deals.length} 副牌 × 2 局交换庄闲，${budgetLabel}） ===`);
-    for (const [a, b] of customMatchups) {
-      const r = lockstepMode
-        ? runDuplicateMatchupLockstep(deals, a, b, detOpts)
-        : runDuplicateMatchup(deals, a, b, detOpts);
-      printMatchupRow(r);
+    const setDefs = benchSet === 'both'
+      ? [{ label: 'Dev', seedOffset: 0 }, { label: 'Holdout', seedOffset: 10000 }]
+      : [{ label: benchSet === 'holdout' ? 'Holdout' : 'Dev', seedOffset: benchSet === 'holdout' ? 10000 : 0 }];
+    const combinedByPair = new Map();
+    for (const def of setDefs) {
+      const deals = generateDeals(dealCount, def.seedOffset);
+      console.log(`\n=== 攉龙 AI 自定义消融对比（${def.label} ${deals.length} 副牌 × 2 局交换庄闲，${budgetLabel}） ===`);
+      for (const [a, b] of customMatchups) {
+        const r = lockstepMode
+          ? runDuplicateMatchupLockstep(deals, a, b, detOpts)
+          : runDuplicateMatchup(deals, a, b, detOpts);
+        printMatchupRow(r);
+        const key = `${a}:${b}`;
+        if (!combinedByPair.has(key)) combinedByPair.set(key, { algoA: a, algoB: b, diffs: [] });
+        combinedByPair.get(key).diffs.push(...(r.diffs || []));
+      }
+    }
+    if (setDefs.length > 1) {
+      printCombinedStats([...combinedByPair.values()], budgetLabel);
     }
     return;
   }
@@ -995,6 +1033,14 @@ function main() {
     assert(devRes.botOnlineRes.avgDiff > 0, `预期线上机器人档位(8ms/10) v5 高于 stage58，实际为 ${devRes.botOnlineRes.avgDiff.toFixed(2)}`);
     assert(devRes.vipOnlineRes.avgDiff > 0, `预期线上VIP档位(18ms/18) v5 高于 stage58，实际为 ${devRes.vipOnlineRes.avgDiff.toFixed(2)}`);
     console.log('✅ 全部版本及线上算力档位复式发牌对比检验通过：V5 > V4 > V4-p1 > V4-p0 > V3 > V2 > V1 > Stage58 > Basic！\n');
+  }
+  if (devRes && holdoutRes) {
+    const combinedPairs = devRes.results.map((r, idx) => ({
+      algoA: r.algoA,
+      algoB: r.algoB,
+      diffs: [...(r.diffs || []), ...((holdoutRes.results[idx] && holdoutRes.results[idx].diffs) || [])]
+    }));
+    printCombinedStats(combinedPairs, budgetLabel);
   }
   if (holdoutRes) {
     console.log(`Holdout 集 v5 vs v4 avgDiff: ${holdoutRes.results.find(r => r.algoA === 'v5' && r.algoB === 'v4').avgDiff.toFixed(2)}`);

@@ -509,7 +509,7 @@ test('endRound：同牌力先出者胜 & 首出对子时混杂两张不赢', () 
   assert.strictEqual(env2.broadcasts.find(b => b.msg.type === 'roundEnd').msg.winner, 3);
 });
 
-test('endGame：闲家0分触发庄家打通（+100/-100 且机器人不写库积分）', () => {
+test('endGame：闲家0分触发庄家打通（含AI补位视为练习局，不调 adjustUserScore）', () => {
   const env = createMockSettlementEnv();
   const room = createBaseRoom();
   room.gameState.currentTurn = 0; // 庄家保底
@@ -524,11 +524,36 @@ test('endGame：闲家0分触发庄家打通（+100/-100 且机器人不写库�
   assert.strictEqual(msg.nextBankerIndex, 2);
   assert.deepStrictEqual(room.persistent.scores, [100, -100]);
   assert.strictEqual(env.getClearedTurnTimers(), 1);
-  // P_left 是机器人，不应出现在 adjustUserScore 中
-  assert.ok(!env.scoreAdjustments.some(x => x.name === 'P_left'));
-  assert.strictEqual(env.scoreAdjustments.find(x => x.name === 'P_bottom').delta, 100);
-  assert.strictEqual(env.scoreAdjustments.find(x => x.name === 'P_right').delta, -100);
+  // 3 真人 + 1 机器人 = 练习局：不写库积分，recordMatch 标记 isPractice
+  assert.strictEqual(env.scoreAdjustments.length, 0);
   assert.strictEqual(env.recordedMatches.length, 1);
+  assert.strictEqual(env.recordedMatches[0].isPractice, true);
+});
+
+test('endGame：1 真人 + 3 机器人练习局不调 adjustUserScore；4 真人正常计分', () => {
+  const envPractice = createMockSettlementEnv();
+  const practiceRoom = createBaseRoom();
+  practiceRoom.players.forEach((p, idx) => { p.isBot = idx !== 0; });
+  practiceRoom.gameState.currentTurn = 0;
+  practiceRoom.gameState.idleScore = 0;
+  envPractice.handlers.endGame(practiceRoom, 20);
+  assert.strictEqual(envPractice.scoreAdjustments.length, 0, '1真人+3机器人结算不得调用 adjustUserScore');
+  assert.strictEqual(envPractice.recordedMatches.length, 1);
+  assert.strictEqual(envPractice.recordedMatches[0].isPractice, true, '练习局 recordMatch 应附 isPractice=true');
+
+  const envReal = createMockSettlementEnv();
+  const realRoom = createBaseRoom();
+  realRoom.players.forEach(p => { p.isBot = false; });
+  realRoom.gameState.currentTurn = 0;
+  realRoom.gameState.idleScore = 0;
+  envReal.handlers.endGame(realRoom, 21);
+  assert.strictEqual(envReal.scoreAdjustments.length, 4, '4真人结算应正常调用 adjustUserScore');
+  assert.strictEqual(envReal.scoreAdjustments.find(x => x.name === 'P_bottom').delta, 100);
+  assert.strictEqual(envReal.scoreAdjustments.find(x => x.name === 'P_top').delta, 100);
+  assert.strictEqual(envReal.scoreAdjustments.find(x => x.name === 'P_right').delta, -100);
+  assert.strictEqual(envReal.scoreAdjustments.find(x => x.name === 'P_left').delta, -100);
+  assert.strictEqual(envReal.recordedMatches.length, 1);
+  assert.strictEqual(envReal.recordedMatches[0].isPractice, false, '4真人局 recordMatch 应附 isPractice=false');
 });
 
 test('endGame：闲家抠底得分翻进总分并含1张大王升3级', () => {
@@ -2031,6 +2056,54 @@ test('V5-B needKouDiProtect 模式不再触发死代码交叉止损', () => {
   assert.ok(situation.amBankerTeam, '应为庄家队');
   const tradeoff = hintAi.computeBottomVsScoreTradeoff(player, gs, memory, situation, hintAi.DEFAULT_V5_WEIGHTS);
   assert.ok(tradeoff.scoreLineDecided, '闲家过120分后 scoreLineDecided 应为 true');
+});
+
+test('ALGO_REGISTRY 单一注册表：未知 algoVersion 必抛错，空值默认 v5', () => {
+  assert.ok(hintAi.ALGO_REGISTRY && typeof hintAi.ALGO_REGISTRY === 'object', '应导出 ALGO_REGISTRY');
+  assert.ok(hintAi.ALGO_REGISTRY['v5-b-late'], '应注册 v5-b-late');
+  assert.ok(hintAi.ALGO_REGISTRY.novice && hintAi.ALGO_REGISTRY.novice.isNovice === true, '应注册 novice 弱档');
+  const deck = rules.createDeck();
+  const hand = deck.slice(0, 6);
+  const gs = {
+    trumpSuit: 'spade', currentLevel: '3', idleScore: 0, bankerPosition: 'top',
+    handCounts: { top: 10, left: 10, bottom: 6, right: 10 },
+    roundPlays: []
+  };
+  assert.throws(
+    () => hintAi.computeVipHint({ hand, position: 'bottom' }, gs, { algoVersion: 'not-exist' }),
+    /Unknown algoVersion/,
+    '未知 algoVersion 必须抛错，不得静默回退 v5'
+  );
+  const resDefault = hintAi.computeVipHint({ hand, position: 'bottom' }, gs, {});
+  const resV5 = hintAi.computeVipHint({ hand, position: 'bottom' }, gs, { algoVersion: 'v5' });
+  assert.deepStrictEqual(resDefault.cardIds, resV5.cardIds, '未传 algoVersion 应与 v5 输出一致');
+});
+
+test('novice 弱档：合法出牌、确定性且不跑 PIMC/残局', () => {
+  const deck = rules.createDeck();
+  const hand = deck.slice(0, 12);
+  const gsLead = {
+    trumpSuit: 'spade', currentLevel: '3', idleScore: 0, bankerPosition: 'top',
+    handCounts: { top: 10, left: 10, bottom: 12, right: 10 },
+    roundPlays: []
+  };
+  const r1 = hintAi.computeVipHint({ hand, position: 'bottom' }, gsLead, { algoVersion: 'novice', worldCount: 18, maxThinkMs: 18 });
+  assert.ok(Array.isArray(r1.cardIds) && r1.cardIds.length > 0, 'novice 应返回推荐牌');
+  assert.ok(r1.cardIds.every(id => hand.some(c => c.id === id)), 'novice 推荐牌必须在手牌中');
+  assert.ok(serverFaithfulLegal(hand, r1.cardIds, gsLead), 'novice 首家出牌必须合法');
+  assert.ok(r1.analysis && r1.analysis.novice === true && r1.analysis.rolloutWorlds === 0, 'novice 不应跑 PIMC/残局');
+  const r2 = hintAi.computeVipHint({ hand, position: 'bottom' }, gsLead, { algoVersion: 'novice', worldCount: 18, maxThinkMs: 18 });
+  assert.deepStrictEqual(r1.cardIds, r2.cardIds, 'novice 同一公开状态应确定性可复现');
+
+  const leadCard = deck.find(c => c.suit === 'heart' && c.value === 'K');
+  const followHand = deck.filter(c => c.id !== leadCard.id).slice(0, 8);
+  const gsFollow = {
+    trumpSuit: 'spade', currentLevel: '3', idleScore: 40, bankerPosition: 'top',
+    handCounts: { top: 10, left: 10, bottom: 8, right: 10 },
+    roundPlays: [{ position: 'right', cards: [leadCard] }]
+  };
+  const rFollow = hintAi.computeVipHint({ hand: followHand, position: 'bottom' }, gsFollow, { algoVersion: 'novice' });
+  assert.ok(serverFaithfulLegal(followHand, rFollow.cardIds, gsFollow), 'novice 跟牌必须合法');
 });
 
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

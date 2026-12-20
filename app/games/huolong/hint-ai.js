@@ -734,53 +734,45 @@ function estimateBeatProbability({ effType, effIsMain, effPower, effBucket, lead
   };
 }
 
+const ALGO_REGISTRY = Object.freeze({
+  novice:     { useV1: false, useV2: false, useV3: false, useP0: false, useP1: false, useP2: false, useC: false, useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0,  isNovice: true },
+  stage58:    { useV1: false, useV2: false, useV3: false, useP0: false, useP1: false, useP2: false, useC: false, useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  v1:         { useV1: true,  useV2: false, useV3: false, useP0: false, useP1: false, useP2: false, useC: false, useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  v2:         { useV1: true,  useV2: true,  useV3: false, useP0: false, useP1: false, useP2: false, useC: false, useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  v3:         { useV1: true,  useV2: true,  useV3: true,  useP0: false, useP1: false, useP2: false, useC: false, useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  'v4-p0':    { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: false, useP2: false, useC: false, useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  'v4-p1':    { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: false, useC: false, useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  'v4-p2':    { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: false, useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  v4:         { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: false, useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  v5:         { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: true,  useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  'v5-c':     { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: true,  useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  'v5-custom':{ useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: true,  useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  'v5-b1':    { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: true,  useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: true,  useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  'v5-b2':    { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: true,  useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: true,  useTrumpProtect: true,  usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  'v5-b3':    { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: true,  useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: true,  useTrumpProtect: true,  usePimcDynamic: true,  lateOnlyMaxHand: 0 },
+  'v5-b':     { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: true,  useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: true,  useTrumpProtect: true,  usePimcDynamic: true,  lateOnlyMaxHand: 0 },
+  'v5-b-late':{ useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: true,  useValueNet: false, valueNetAlpha: 0,    useBottomVsScore: true,  useTrumpProtect: true,  usePimcDynamic: true,  lateOnlyMaxHand: 14 },
+  'v6-a25':   { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: true,  useValueNet: true,  valueNetAlpha: 0.25, useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  'v6-a45':   { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: true,  useValueNet: true,  valueNetAlpha: 0.45, useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  'v6-a65':   { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: true,  useValueNet: true,  valueNetAlpha: 0.65, useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  'v6-pure':  { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: true,  useValueNet: true,  valueNetAlpha: 1.0,  useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 },
+  v6:         { useV1: true,  useV2: true,  useV3: true,  useP0: true,  useP1: true,  useP2: true,  useC: true,  useValueNet: true,  valueNetAlpha: 0.45, useBottomVsScore: false, useTrumpProtect: false, usePimcDynamic: false, lateOnlyMaxHand: 0 }
+});
+
 function resolveAlgoVersion(options) {
-  const v = options && options.algoVersion ? String(options.algoVersion).toLowerCase() : 'v5';
-  if (
-    v === 'stage58' || v === 'v1' || v === 'v2' || v === 'v3' ||
-    v === 'v4-p0' || v === 'v4-p1' || v === 'v4-p2' || v === 'v4' ||
-    v === 'v5' || v === 'v5-c' || v === 'v5-custom' ||
-    v === 'v5-b1' || v === 'v5-b2' || v === 'v5-b3' || v === 'v5-b' ||
-    v === 'v6-a25' || v === 'v6-a45' || v === 'v6-a65' || v === 'v6-pure' || v === 'v6'
-  ) {
-    return v;
+  if (!options || options.algoVersion === undefined || options.algoVersion === null || options.algoVersion === '') {
+    return 'v5';
   }
-  return 'v5';
+  const v = String(options.algoVersion).toLowerCase().trim();
+  if (!Object.prototype.hasOwnProperty.call(ALGO_REGISTRY, v)) {
+    throw new Error(`Unknown algoVersion: "${options.algoVersion}". Valid: ${Object.keys(ALGO_REGISTRY).join(', ')}`);
+  }
+  return v;
 }
 
 function getAlgoFlags(algoVersion) {
-  const v = algoVersion || 'v5';
-  const isV5Any = v === 'v5' || v.startsWith('v5-');
-  const isV6Any = v === 'v6' || v.startsWith('v6-');
-  const isV4Any = v === 'v4' || v.startsWith('v4-') || isV5Any || isV6Any;
-  const useValueNet = isV6Any;
-  let valueNetAlpha = 0.45;
-  if (v === 'v6-a25') valueNetAlpha = 0.25;
-  else if (v === 'v6-a45' || v === 'v6') valueNetAlpha = 0.45;
-  else if (v === 'v6-a65') valueNetAlpha = 0.65;
-  else if (v === 'v6-pure') valueNetAlpha = 1.0;
-
-  // V5-B 消融开关
-  const isV5B = v.startsWith('v5-b');
-  const useBottomVsScore = isV5B && (v === 'v5-b1' || v === 'v5-b2' || v === 'v5-b3' || v === 'v5-b');
-  const useTrumpProtect = isV5B && (v === 'v5-b2' || v === 'v5-b3' || v === 'v5-b');
-  const usePimcDynamic = isV5B && (v === 'v5-b3' || v === 'v5-b');
-
-  return {
-    useV1: v !== 'stage58',
-    useV2: v === 'v2' || v === 'v3' || isV4Any,
-    useV3: v === 'v3' || isV4Any,
-    useP0: isV4Any,
-    useP1: v === 'v4-p1' || v === 'v4-p2' || v === 'v4' || isV5Any || isV6Any,
-    useP2: v === 'v4-p2' || v === 'v4' || isV5Any || isV6Any,
-    useC: isV5Any || isV6Any,
-    useValueNet,
-    valueNetAlpha,
-    // V5-B flags
-    useBottomVsScore,
-    useTrumpProtect,
-    usePimcDynamic
-  };
+  const v = resolveAlgoVersion({ algoVersion });
+  return ALGO_REGISTRY[v];
 }
 
 function getPartnerPos(pos) {
@@ -1274,7 +1266,10 @@ function generateCandidates(player, gs, memory, algoVersion = 'v5') {
  */
 function evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion = 'v5', weights = null, tradeoff = null) {
   const W = weights || DEFAULT_V5_WEIGHTS;
-  const { useV1, useV2, useV3, useP1, useP2, useBottomVsScore, useTrumpProtect } = getAlgoFlags(algoVersion);
+  const { useV1, useV2, useV3, useP1, useP2, useBottomVsScore, useTrumpProtect, lateOnlyMaxHand } = getAlgoFlags(algoVersion);
+  const lateActive = !lateOnlyMaxHand || (player.hand && player.hand.length <= lateOnlyMaxHand);
+  const effUseBottomVsScore = useBottomVsScore && lateActive;
+  const effUseTrumpProtect = useTrumpProtect && lateActive;
   const { trumpSuit, currentLevel } = gs;
   const hand = player.hand || [];
   const roundPlays = Array.isArray(gs.roundPlays) ? gs.roundPlays : [];
@@ -1375,8 +1370,12 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
 
   // V5-B: 动态权衡保底与保分（复用第1247行已解构的 flags）
   let dynamicTradeoff = tradeoff;
-  if (useBottomVsScore && !dynamicTradeoff) {
+  if (effUseBottomVsScore && !dynamicTradeoff) {
     dynamicTradeoff = computeBottomVsScoreTradeoff(player, gs, memory, situation, W);
+  }
+  // v5-b-late 后盘闸门：q1 且无大王底牌时跳过动态覆盖，直接走基线 v5 逻辑
+  if (lateOnlyMaxHand > 0 && dynamicTradeoff && dynamicTradeoff.quadrantLabel === 'q1' && (memory.bottomBigJokers || 0) === 0) {
+    dynamicTradeoff = null;
   }
 
   const needKouDiProtect = situation.mode === 'idle_locked_seek_koudi' ||
@@ -1386,7 +1385,7 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
 
   // 分值战略权重：V5-B 使用动态权衡，否则沿用硬阶跃
   let scoreStakes;
-  if (useBottomVsScore && dynamicTradeoff) {
+  if (effUseBottomVsScore && dynamicTradeoff) {
     scoreStakes = dynamicTradeoff.dynamicScoreStakes;
   } else {
     scoreStakes = situation.mode === 'idle_chase_120' || situation.mode === 'banker_defend_120'
@@ -1396,7 +1395,7 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
 
   // 主牌/大牌消耗成本（V5-B 动态调节）
   let bottomProtectWeight = needKouDiProtect ? 1.0 : 0;
-  if (useBottomVsScore && dynamicTradeoff) {
+  if (effUseBottomVsScore && dynamicTradeoff) {
     bottomProtectWeight = clamp(W.bottomProtectWeightMin || 0.35, W.bottomProtectWeightMax || 2.20, dynamicTradeoff.bottomProtectWeight);
   }
   const baseSpendCost = cards.reduce((cost, c) => {
@@ -1414,7 +1413,7 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
     else return cost + 0.4;
 
     // V5-B: 情形B动态调节，确保护主权重越高大王成本越高（t 强制 clamp 到 [0,1] 防外推）
-    if (useBottomVsScore && dynamicTradeoff) {
+    if (effUseBottomVsScore && dynamicTradeoff) {
       const t = clamp(0, 1, (bottomProtectWeight - (W.bottomProtectWeightMin || 0.35)) / ((W.bottomProtectWeightMax || 2.20) - (W.bottomProtectWeightMin || 0.35)));
       return cost + Math.round(lowCost + (highCost - lowCost) * t);
     }
@@ -1591,7 +1590,10 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
       }
 
       // V5-B useTrumpProtect: 跟牌压过分支护唯一绝顶保底主
-      if (useTrumpProtect && dynamicTradeoff && dynamicTradeoff.bottomProtectWeight >= 1.1 && hand.length <= 10) {
+      // v5-b-late 象限锁：仅 scoreLineDecided / blowoutPossible / 有公开大王底牌 时才触发重度护主惩罚
+      const protectQuadrantAllowed = !(lateOnlyMaxHand > 0) || !dynamicTradeoff ||
+        dynamicTradeoff.scoreLineDecided || dynamicTradeoff.blowoutPossible || (memory.bottomBigJokers || 0) > 0;
+      if (effUseTrumpProtect && dynamicTradeoff && protectQuadrantAllowed && dynamicTradeoff.bottomProtectWeight >= 1.1 && hand.length <= 10) {
         const isSoleBoss = isSoleBossTrumpPlay(cards, player.hand, memory, trumpSuit, currentLevel, 10);
         if (isSoleBoss) {
           const swingValue = swingBase * scoreStakes;
@@ -1603,7 +1605,7 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
       }
 
       // 交叉止损局（象限3）：保底无望但 120 分未定 + 残局，仅对出主牌候选激励释放主牌保 120 分
-      if (useBottomVsScore && dynamicTradeoff && dynamicTradeoff.bottomHopeless && !dynamicTradeoff.scoreLineDecided && isEndgame && effIsMain) {
+      if (effUseBottomVsScore && dynamicTradeoff && dynamicTradeoff.bottomHopeless && !dynamicTradeoff.scoreLineDecided && isEndgame && effIsMain) {
         utility += 6;
       }
 
@@ -2151,20 +2153,27 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
   }
 
   const algoVersion = resolveAlgoVersion(options);
-  const { useV1, useV3, useP0, useP1, useValueNet, valueNetAlpha, useBottomVsScore, usePimcDynamic } = getAlgoFlags(algoVersion);
+  const { useV1, useV3, useP0, useP1, useValueNet, valueNetAlpha, useBottomVsScore, usePimcDynamic, lateOnlyMaxHand } = getAlgoFlags(algoVersion);
   // V5-B: 从 options 中解析 weights（默认 DEFAULT_V5_WEIGHTS）
   const W = options.weights || DEFAULT_V5_WEIGHTS;
   const valueModel = useValueNet ? loadValueModel() : null;
+  const handLen = (player.hand || []).length;
+  const lateActive = !lateOnlyMaxHand || handLen <= lateOnlyMaxHand;
+  const effUseBottomVsScore = useBottomVsScore && lateActive;
+  const effUsePimcDynamic = usePimcDynamic && lateActive;
   // V5-B: 计算动态权衡（只算一次，供内层循环复用）
   let dynamicTradeoff = null;
-  if (usePimcDynamic) {
+  if (effUsePimcDynamic && effUseBottomVsScore) {
     dynamicTradeoff = computeBottomVsScoreTradeoff(player, gs, memory, situation, W);
+    // v5-b-late 后盘闸门：q1 且无大王底牌时跳过动态覆盖，直接走基线 v5 逻辑
+    if (lateOnlyMaxHand > 0 && dynamicTradeoff.quadrantLabel === 'q1' && (memory.bottomBigJokers || 0) === 0) {
+      dynamicTradeoff = null;
+    }
   }
   const baseWorlds = Number.isFinite(Number(options.worldCount)) ? Math.max(1, Number(options.worldCount)) : WORLD_COUNT;
   const maxThinkMs = Number.isFinite(Number(options.maxThinkMs)) ? Math.max(1, Number(options.maxThinkMs)) : MAX_THINK_MS;
   const { trumpSuit, currentLevel } = gs;
   const rng = createSeededRng(hashPublicState(player, gs, memory));
-  const handLen = (player.hand || []).length;
   const isEndgame = handLen <= 6;
   const isConsistentEndgame = isEndgame && memory.unknownCards.length <= (handLen * 3 + 14);
   const allowDouble = useV3 && isEndgame && maxThinkMs > 12;
@@ -2296,9 +2305,11 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
 
         // V5-B: 动态 PIMC 叶节点估值（复用外层已计算的 flags/tradeoff，避免重复计算）
         let heurVal;
-        if (usePimcDynamic && dynamicTradeoff) {
+        if (effUsePimcDynamic && dynamicTradeoff) {
           const scoreCoeff = 0.75 + 0.45 * clamp(0.4, 1.6, dynamicTradeoff.dynamicScoreStakes);
-          const masterCoeff = clamp(0.5, 2.2, dynamicTradeoff.bottomProtectWeight);
+          const masterCoeff = lateOnlyMaxHand > 0
+            ? clamp(0.65, 1.35, dynamicTradeoff.bottomProtectWeight)
+            : clamp(0.5, 2.2, dynamicTradeoff.bottomProtectWeight);
           heurVal = myTeamScoreGain * scoreCoeff + remainMasterBonus * masterCoeff + (firstTrickWon ? 4 : -2);
         } else {
           heurVal = myTeamScoreGain * 1.15 + remainMasterBonus + (firstTrickWon ? 4 : -2);
@@ -2356,17 +2367,57 @@ function computeVipHint(player, gs, options = {}) {
   }
 
   const algoVersion = resolveAlgoVersion(options);
-  const { useP1, useC, useBottomVsScore } = getAlgoFlags(algoVersion);
+  const flags = getAlgoFlags(algoVersion);
+  const { useP1, useC, useBottomVsScore, lateOnlyMaxHand } = flags;
   const W = resolveWeights(options);
   const memory = buildPublicMemory(player, gs);
   const situation = analyzeScoreSituation(player, gs, memory);
   // V5-B: 计算动态权衡（供 analysis.quadrantLabel 只读诊断使用）
-  const dynamicTradeoff = useBottomVsScore ? computeBottomVsScoreTradeoff(player, gs, memory, situation, W) : null;
+  const lateActive = !lateOnlyMaxHand || hand.length <= lateOnlyMaxHand;
+  const effUseBottomVsScore = useBottomVsScore && lateActive;
+  const dynamicTradeoff = effUseBottomVsScore ? computeBottomVsScoreTradeoff(player, gs, memory, situation, W) : null;
   const { remainingActors } = getRemainingActors(player.position, gs.roundPlays);
   const candidates = generateCandidates(player, gs, memory, algoVersion);
 
   if (candidates.length === 0) {
     return { cardIds: [hand[0].id], strategy: 'vip', analysis: null };
+  }
+
+  if (flags.isNovice) {
+    // novice 弱档：跳过 PIMC 与残局求解，仅按基础 stage58 启发式打分取 Top-3，按 [0.55, 0.30, 0.15] 权重伪随机选一手合法牌
+    const noviceEvaluated = candidates.map(cand =>
+      evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, 'stage58', W)
+    );
+    noviceEvaluated.sort((a, b) => b.utility - a.utility);
+    const topN = noviceEvaluated.slice(0, 3);
+    const rng = createSeededRng(hashPublicState(player, gs, memory));
+    const picked = topN[pickWeightedIndex([0.55, 0.30, 0.15].slice(0, topN.length), rng)];
+    const noviceAnalysis = {
+      actionLabel: picked.actionLabel,
+      reason: picked.reason,
+      oppBeatProb: Math.round(clamp(0, 100, picked.beatInfo.oppBeatProb * 100)),
+      teamWinProb: Math.round(clamp(0, 100, picked.teamWinProb * 100)),
+      trickScore: picked.totalTrickScore,
+      expectedScoreGain: Math.round(picked.expectedScoreGain),
+      situationMode: situation.mode,
+      situationText: situation.situationText,
+      canReachBanker: situation.canReachBanker,
+      hasEnoughScore: situation.hasEnoughScore,
+      remainingOutsideScore: memory.remainingOutsideScore,
+      knownVoidHits: picked.beatInfo.knownVoidHits,
+      rolloutWorlds: 0,
+      isMasterCard: picked.beatInfo.isMasterCard,
+      partnerNoScoreSignal: !!picked.partnerNoScoreSignal,
+      lastOppHasScoreProb: Math.round(clamp(0, 100, (picked.lastOppHasScoreProb || 0) * 100)),
+      partnerHasScoreProb: Math.round(clamp(0, 100, (picked.partnerHasScoreProb || 0) * 100)),
+      quadrantLabel: null,
+      novice: true
+    };
+    return {
+      cardIds: picked.cand.cards.map(c => c.id),
+      strategy: 'vip',
+      analysis: noviceAnalysis
+    };
   }
 
   const evaluated = candidates.map(cand =>
@@ -2473,6 +2524,7 @@ function computeVipHint(player, gs, options = {}) {
 }
 
 module.exports = {
+  ALGO_REGISTRY,
   SEAT_TURN_ORDER,
   isPartnerPlay,
   findCurrentRoundWinner,
