@@ -1133,6 +1133,13 @@
 
 **新增验收教训**：清历史类处置必须包含「**按旧提交 SHA 匿名重试下载**」，只看分支名 404 会误判为已闭环。
 
+### 2026-12-21 复核（`git fetch --prune` 后重测；证据以本节为准）
+- `git ls-remote --heads origin` → 只剩 `anti`、`main`（同为 `a220a09`），**`dev` 确已删除**（`git cat-file -e origin/dev:data/huolong.db` 报 `invalid object name 'origin/dev'`）。
+- `origin/main` 与 `origin/anti` 两处 `data/huolong.db` 均报不存在 → 现存分支历史已无库文件；`git ls-files data` → **空**，索引已无任何数据文件。
+- **但仓库仍是 PUBLIC**：`gh repo view --json isPrivate,visibility` → `isPrivate: false` / `visibility: PUBLIC`；`main/package.json` 匿名 GET 返回 **200**（说明是真实未鉴权可读，不是"curl 空响应"）；旧提交哈希 `7d9c0dfbab8b…` 下的 `/data/huolong.db` 匿名 GET **仍返回 200**。
+- **结论不变**：删分支与清历史都**没有**关闭公开下载面。止血仍只剩两条待授权动作（转 private；吊销令牌 + 重置全部账号口令 + 关闭无盐 SHA-256 兼容校验）。
+- 本地仍留有两份 dev 历史备份：分支 `archive/dev-2026-12-20-local` 与仓库外 bundle `huolong-dev-2026-12-20.bundle`，**两者都还含库文件**，仅在 owner 确认不再需要回溯后才删除。
+
 ---
 
 ## [阶段 77] 统一门禁口径 + 决策级首个分歧点 lockstep 归因 + 合成局可达性回归
