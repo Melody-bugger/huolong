@@ -155,3 +155,15 @@ owner 定的规矩是「同一问题返工两次就直接停止并记录」，�
 ---
 
 **已完成事项不写入本文件**（阶段 77 的 lockstep 归因、合成局可达性验证、判据回改、门禁口径统一、`dev` 分支删除等均已进 `CHANGELOG.md` 与 git 历史，可追溯）。
+
+---
+
+## 2. 阶段 78 的 v5-b-s1/s2 改动未入库（情况 B，只留消融变体）
+
+阶段 78 最终判定情况 B：默认版本维持 `v5` 不变，`v5-b-s1` / `v5-b-s2` 仅作消融变体，不切入默认路径。合并 1024 副 `s1 t≈1.83`（<1.96）、Holdout 大输局率 2.0%（>1.5% 且高于原 v5-b 1.8%）、机器人 8ms/10 世界 Dev 扩 256 副 `-0.98`（负），三项均未过门禁。
+
+改动文件（`CHANGELOG.md`、`app/games/huolong/hint-ai.js`、`app/scripts/benchmark-huolong-ai.js`）原留在 worker 工作区 `C:/Users/Administrator/orca/workspaces/huolong/v5b-tail-78`（未提交未 push），该工作区现已不存在，主线 `F:/huolong/huolong` 未合入这三处改动。
+
+需要给的答案：
+1. 情况 B 下，s1/s2 消融变体与 benchmark 的四处修正（`resolveAlgoVersion` 未知版本抛错、象限标签前缀统一、`BENCH_SET=both` 生效、分桶补 `bigLossRate`）是否值得单独提交入库以便后续对照？
+2. 若重新起阶段 78 消融（或下一版 `v5-b-*`），要求 worker 从 `main` 新开工作区并按「未验收不得删工作区」保留产物，是否需要作为固定规矩写进派单模板？
