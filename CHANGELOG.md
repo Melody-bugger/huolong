@@ -1111,6 +1111,28 @@
 - **教训（已固化为验收口径）**：清历史必须以 **全部远端 ref** 为准验收 —— 只看 `origin/main` 会得出假的「已清除」结论。正确做法：先 `git ls-remote --heads origin` 列出所有分支，逐分支 `git cat-file -e <ref>:<path>` 复核，或 `git log --all --oneline -- <path>` 为空才算闭环。
 - **处置授权**：见看板待拍板项（删/重写 `dev` 分支、转 private、吊销令牌与重置口令），owner 决定前我不再自行操作 git 历史与线上凭据。
 
+### 执行记录（2026-12-20，owner 就 dev 分支选择「直接删掉 dev 分支」）
+
+**先归档再删**（防误删活代码。删前实测：`git cherry anti origin/dev` 显示 `dbfe487`、`7d9c0df` 两补丁已在 anti 中等价存在；另 3 个提交哈希不同是 filter-branch 改写的正常结果，同信息提交可在 anti 里检索到，如 `5a5c190 feat: 阶段52-53 权限收紧与攉龙VIP超人类军师引擎`）：
+- 本地分支 `archive/dev-2026-12-20-local` → 指向 `origin/dev`；
+- 仓库外 bundle 备份：`C:\Users\Administrator\.orca\bots\anti\backup\huolong-dev-2026-12-20.bundle`（8,327,625 字节 / 661 对象），可 `git bundle verify` 校验并随时 `git fetch <bundle>` 还原。
+
+**删除与验证**：
+- `git push origin --delete dev` → `- [deleted] dev`；`git ls-remote --heads origin` 现只剩 `refs/heads/anti` 与 `refs/heads/main`（同为 `8799da1`）。
+- 匿名公网实测（`curl` 未带任何凭据）：
+  - `…/huolong/dev/data/huolong.db` → **404**
+  - `…/huolong/main/data/huolong.db` → **404**
+  - **但四条旧提交哈希直链仍 200**：`7d9c0dfbab8b…`、`c5aa1c8d4b74…`、`631154068c63…`、`407a4f3ba0a5…` 下的 `/data/huolong.db` **依旧可下载**；
+  - `…/main/package.json` → 200，佐证仓库仍匿名可读（仍 PUBLIC）。
+
+**结论：删分支只断了「分支名」入口，没断「提交哈希」入口，本轮泄露并未闭环。** GitHub 对不可达提交是延迟回收，且 fork、PR 引用、服务端缓存都可能长期保留该 blob。真正能止血的只剩两条独立动作：
+1. **转 private** —— 立即让全部未鉴权直链失效（`gh repo edit --visibility private --accept-visibility-change-consequences`；缺该旗标时 gh 只打 usage 就退出、可见性不变，属"命令没报错但事情没做成"）；
+2. **吊销 `sessions` 全部令牌 + 重置 10 个账号口令 + 关闭 `app/shared/index.js:235`/`291-292` 的无盐 SHA-256 兼容校验** —— 即便数据已被下载，凭据也已作废。
+
+必要时另可向 GitHub Support 申请清除 dangling commits 与缓存/fork。
+
+**新增验收教训**：清历史类处置必须包含「**按旧提交 SHA 匿名重试下载**」，只看分支名 404 会误判为已闭环。
+
 ---
 
 ## [阶段 77] 统一门禁口径 + 决策级首个分歧点 lockstep 归因 + 合成局可达性回归
