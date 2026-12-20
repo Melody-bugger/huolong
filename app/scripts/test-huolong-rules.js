@@ -2238,6 +2238,44 @@ test('防作弊：4 真人局发牌权重强制锁 1，同 IP 同桌触发 huolo
   }
 });
 
+test('防作弊：2 真人 + 2 机器人同 IP 同桌也触发 huolong_same_ip_table，且练习局不锁 dealWeight=1', () => {
+  const { instance, userMap, violations } = createHuolongIndexHarness();
+  const names = ['TwoA', 'TwoB'];
+  names.forEach(n => userMap.set(n, { username: n, dealWeight: 7, score: 100 }));
+  const room = instance.rooms[3];
+  const sockets = names.map(n => createFakeHuolongWs(instance, n, '203.0.113.88'));
+  room.players = [
+    { name: 'TwoA', position: 'bottom', isBot: false, ws: sockets[0], hand: [], ready: false, autoPlay: false, playerId: 'tp1' },
+    { name: 'TwoB', position: 'right', isBot: false, ws: sockets[1], hand: [], ready: false, autoPlay: false, playerId: 'tp2' },
+    { name: 'BotX', position: 'top', isBot: true, ws: null, hand: [], ready: true, autoPlay: true, playerId: 'bot_x' },
+    { name: 'BotY', position: 'left', isBot: true, ws: null, hand: [], ready: true, autoPlay: true, playerId: 'bot_y' }
+  ];
+  sockets.forEach((ws, i) => {
+    ws.playerId = `tp${i + 1}`;
+    ws.roomId = 3;
+    ws.playerName = names[i];
+  });
+  try {
+    runWithMockTimeout((timers) => {
+      sockets.forEach(ws => ws.emit('message', JSON.stringify({ type: 'ready' })));
+      const startTimer = timers.find(t => t.ms === 1000);
+      assert.ok(startTimer, '2 真人 + 2 机器人全员准备后应调度 startGame');
+      startTimer.cb();
+    });
+    assert.strictEqual(room.status, 'playing', '2 真人 + 2 机器人全员准备后应正常开局');
+    const alert = violations.find(v => v && v.type === 'huolong_same_ip_table');
+    assert.ok(alert, '2 真人 + 2 机器人同桌同 IP 也应触发 huolong_same_ip_table 告警');
+    assert.strictEqual(alert.game, 'huolong');
+    assert.strictEqual(alert.detail, '房间 3 存在同 IP 多人同桌');
+    assert.strictEqual(alert.username.split(',').sort().join(','), 'TwoA,TwoB');
+    assert.strictEqual(room.players[0].dealWeight, 7, '练习局不强制锁 dealWeight=1');
+    assert.strictEqual(room.players[1].dealWeight, 7, '练习局不强制锁 dealWeight=1');
+  } finally {
+    if (room.gameState && room.gameState.dealTimer) clearInterval(room.gameState.dealTimer);
+    try { instance.wss.close(); } catch (_) {}
+  }
+});
+
 test('v5-e5 残局 Alpha-Beta 扩深：注册字段完整，4 张残局求解生效，5 张残局合法出牌不超时', () => {
   const entry = hintAi.ALGO_REGISTRY['v5-e5'];
   assert.ok(entry, 'ALGO_REGISTRY 应注册 v5-e5');

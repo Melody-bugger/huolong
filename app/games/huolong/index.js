@@ -1430,8 +1430,8 @@ function startGame(room, roomId) {
     }
   });
 
-  // 4 真人开局同 IP 同桌告警（留痕不强踢，避免误杀同住家庭玩家）
-  if (isFormalMatch) {
+  // 每次开局（含 2/3 真人 + AI 补位练习局）都扫描本局真人同 IP 同桌告警（留痕不强踢，避免误杀同住家庭玩家）
+  {
     const ipToUsers = new Map();
     room.players.forEach(p => {
       if (!p || p.isBot || !p.name || !p.ws) return;
