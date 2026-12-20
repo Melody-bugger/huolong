@@ -12,7 +12,13 @@ temp_*.txt
 # 用户数据与本地数据库（不入库，生产环境使用独立路径）
 users.json
 data/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite
 .env
+.env.*
+!.env.example
 
 # 调优配置临时文件
 tune_device1.cfg

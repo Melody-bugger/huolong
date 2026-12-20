@@ -3,6 +3,10 @@
  * 用法：node app/scripts/test-security-unit.js
  */
 const assert = require('assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const {
   verifyImageMagicBytes,
   isAllowedWsOrigin,
@@ -10,6 +14,11 @@ const {
   createSlidingWindowLimiter,
   createAntiCheatGuard
 } = require('../shared/security');
+
+// shared/index.js 在模块加载时创建 SQLite store：先指向临时库，避免触碰真实用户库
+const tmpDbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'huolong-sec-unit-'));
+process.env.DB_FILE = path.join(tmpDbDir, 'sec-unit.db');
+const shared = require('../shared/index');
 
 let passed = 0;
 function test(name, fn) {
@@ -125,5 +134,40 @@ test('createAntiCheatGuard：风险分累计、高危名单排序与达阈值自
   assert.strictEqual(snap.highRiskUsers[0].score, 125);
   assert.strictEqual(snap.recentEvents.length, 4);
 });
+
+test('verifyUserPassword：64 位 hex 无盐 SHA-256 旧哈希必须被拒绝（ok === false）', () => {
+  const legacySha = crypto.createHash('sha256').update('legacy-pass-123').digest('hex');
+  assert.ok(/^[a-f0-9]{64}$/i.test(legacySha), '构造 64 位 hex 无盐 SHA-256 哈希');
+  shared.users.saveUser({
+    username: 'LegacyShaUser',
+    email: 'legacy-sha@example.com',
+    passwordHash: legacySha,
+    createdAt: new Date().toISOString()
+  });
+  const vr = shared.users.verifyUserPassword('LegacyShaUser', 'legacy-pass-123');
+  assert.strictEqual(vr.ok, false, '无盐 SHA-256 哈希不得通过登录校验');
+  assert.strictEqual(vr.user, null);
+  assert.strictEqual(vr.needsPasswordUpgrade, undefined);
+});
+
+test('revokeAllSessions：同步清空 SQLite sessions、内存 SESSIONS 与 ROOM_ACCESS_TOKENS', () => {
+  assert.strictEqual(typeof shared.revokeAllSessions, 'function', '应导出 revokeAllSessions');
+  const auth = shared.createGameAuth({ cookieName: 'session', useSecureCookies: () => false });
+  const token = auth.createSession('RevokeUser');
+  auth.issueRoomAccessToken({ token }, { roomId: 1, target: 'room', game: 'huolong' });
+  assert.strictEqual(auth.SESSIONS.size, 1);
+  assert.strictEqual(auth.ROOM_ACCESS_TOKENS.size, 1);
+  shared.revokeAllSessions();
+  assert.strictEqual(auth.SESSIONS.size, 0, '内存 SESSIONS 应被清空');
+  assert.strictEqual(auth.ROOM_ACCESS_TOKENS.size, 0, 'ROOM_ACCESS_TOKENS 应被清空');
+  assert.strictEqual(
+    auth.getSession({ headers: { authorization: `Bearer ${token}` }, url: '/' }),
+    null,
+    '旧 token 在 SQLite 与内存均已吊销，不得再通过会话校验'
+  );
+});
+
+try { shared.users.closeStore(); } catch (_) {}
+try { fs.rmSync(tmpDbDir, { recursive: true, force: true }); } catch (_) {}
 
 console.log(`\n网络安全与反外挂单元测试完成: 通过 ${passed} 项\n`);

@@ -232,10 +232,6 @@ function isBcryptHash(hash) {
   return typeof hash === 'string' && /^\$2[aby]\$/.test(hash);
 }
 
-function isLegacySha256Hash(hash) {
-  return typeof hash === 'string' && /^[a-f0-9]{64}$/i.test(hash);
-}
-
 function findUserByName(username) {
   const uname = String(username || '').trim();
   try {
@@ -287,11 +283,6 @@ function verifyUserPassword(username, password) {
       return { ok: false, users, user: null, uname };
     }
     return { ok: true, users, user, uname };
-  }
-  if (isLegacySha256Hash(user.passwordHash)) {
-    const legacy = crypto.createHash('sha256').update(pwd).digest('hex');
-    if (legacy !== user.passwordHash) return { ok: false, users, user: null, uname };
-    return { ok: true, users, user, uname, needsPasswordUpgrade: true };
   }
   return { ok: false, users, user: null, uname };
 }
@@ -685,6 +676,8 @@ function parseCookies(req) {
   return out;
 }
 
+const AUTH_INSTANCES = new Set();
+
 function createGameAuth(options) {
   const defaultSessionTtl = Math.max(30 * 60 * 1000, Number(process.env.SESSION_TTL_MS) || 7 * 24 * 60 * 60 * 1000);
   const {
@@ -884,7 +877,7 @@ function createGameAuth(options) {
     }
   }, 60 * 1000).unref?.();
 
-  return {
+  const authInstance = {
     SESSIONS,
     ROOM_ACCESS_TOKENS,
     createSession,
@@ -901,6 +894,20 @@ function createGameAuth(options) {
     issueRoomAccessToken,
     validateRoomAccess
   };
+  AUTH_INSTANCES.add(authInstance);
+  return authInstance;
+}
+
+function revokeAllSessions() {
+  if (sqliteStore) {
+    try { sqliteStore.clearAllSessions(); } catch (e) { console.error('清空持久化会话失败', { error: e.message }); }
+  }
+  for (const authInstance of AUTH_INSTANCES) {
+    try {
+      if (authInstance && authInstance.SESSIONS) authInstance.SESSIONS.clear();
+      if (authInstance && authInstance.ROOM_ACCESS_TOKENS) authInstance.ROOM_ACCESS_TOKENS.clear();
+    } catch (_) {}
+  }
 }
 
 // ---- 站点 API 路由 ----
@@ -1543,6 +1550,7 @@ module.exports = {
   users,
   getScoreRank,
   createGameAuth,
+  revokeAllSessions,
   parseCookies,
   registerSiteRoutes,
   createStaticOptions,

@@ -1262,3 +1262,129 @@
 
 - **验证结果**：`node --check`（`hint-ai.js` / `benchmark-huolong-ai.js` / `test-huolong-quadrant-reachability.js`）全部通过；`git diff app/games/huolong/hint-ai.js` 为空；`npm run lint` **0 报错**；`npm run test:rules` **103/103**（攉龙 72 + 棋类 14 + DB 10 + 安全 7，0 跳过）；`npm run test:quadrant` **4/4 通过**（含 16 副 `[SYNTHETIC]` 强制大王底牌局：`avgDiff=+58.75`、`bigJokerCount=16`、`bigJokerAvgDiff=58.75`）；`npm run test:ai-bench` **退出码 0**（64 副默认输出格式与断言链向后兼容）；`npm run test:mobile` **72/72**；`npm run verify` **233/233 通过、失败 0**；`BENCH_LOCKSTEP=1 BENCH_STATS=1` 的 Dev/Holdout 128 及扩样 512 全部退出码 0、硬断言通过。
 - **晋级状态**：**未变**，默认版本仍 `v5`，`v5-b` 系列不晋级；本轮未触碰 `app/games/huolong/hint-ai.js`、未调整任何象限阈值与 `DEFAULT_V5_WEIGHTS`。下一轮阶段 78 可依据大输局 Top-5 快照（q1 庄家位 `idleScore=60~95`、`keepBottomProb=0.59~0.95` 及 q2 特定点）出数值案定向收窄权重。
+
+---
+
+## [阶段 79A] ALGO_REGISTRY 单一注册表 + v5-b-late 后盘闸门 + benchmark 修正（未过门禁，结案维持 v5）
+
+- **`app/games/huolong/hint-ai.js`**：
+  - 新增单一事实源 `ALGO_REGISTRY`（22 个版本，含 `v5-b-late`、`novice`）并导出；`resolveAlgoVersion` 仅对 `undefined/null/''` 默认 `v5`，其余未注册字符串直接 `throw`（`Unknown algoVersion: "..."`）；`getAlgoFlags` 返回注册表项。
+  - `v5-b-late` 后盘闸门（仅 `lateOnlyMaxHand > 0` 生效，`v5` 与 `v5-b` 零漂移）：`hand.length > 14` 完全退回 `v5`；`q1` 且 `bottomBigJokers === 0` 跳过动态覆盖；护主重惩罚加象限锁（仅 `scoreLineDecided || blowoutPossible || bottomBigJokers > 0` 触发）；PIMC `masterCoeff` 封顶 `clamp(0.65, 1.35)`。
+  - `novice` 弱档：跳过 PIMC 与残局求解，`candidates` 按 `stage58` 启发式打分取 Top-3，`createSeededRng(hashPublicState)` 按 `[0.55, 0.30, 0.15]` 权重伪随机选一手合法牌。
+- **`app/scripts/benchmark-huolong-ai.js`**：删除 `V5B_QUADRANT_ALGOS`，改为 `require` `ALGO_REGISTRY` 并以 `Boolean(ALGO_REGISTRY[algo]?.useBottomVsScore)` 校验 `quadrantLabel`；`BENCH_SET` 未知值直接抛错；`BENCH_SET=both` + `BENCH_PAIRS` 依次跑 Dev(0)/Holdout(10000) 并打印合并 1024 副 `avgDiff/SE/t/大输率(diff<=-40)/diff<=-60 副数`；分桶与总输出补 `bigLossRate` 与 `extremeLossCount`；lockstep 下 `algoA!==algoB` 且全集 0 分歧时打印红色 `ERROR` 并抛错（`BENCH_ALLOW_IDENTICAL=1` 可放行，实测 `BENCH_PAIRS=v5:v5-custom` 退出码 1）。
+- **`app/scripts/test-huolong-rules.js`**：新增「未知 algoVersion 必抛错 + 空值默认 v5」与「novice 合法出牌/确定性/不跑 PIMC-残局」两条单测。
+- **四重门禁（`v5-b-late : v5`，`BENCH_LOCKSTEP=1 BENCH_STATS=1 BENCH_SET=both BENCH_DEALS=512 BENCH_PAIRS=v5-b-late:v5`，exit 0）**：
+  - Dev 512 副：`avgDiff=-0.12`（SE=0.532 t=-0.23），胜/平/负 72/385/55，大输局 6 副（1.2%），极输 0 副。
+  - Holdout 512 副：`avgDiff=+0.13`（SE=0.548 t=0.24），胜/平/负 81/375/56，大输局 4 副（0.8%），极输 0 副。
+  - 合并 1024 副：`avgDiff=+0.01`，`SE=0.382`，`t=0.02`（< 1.96），大输率 1.0%（10 副），`diff<=-60` 0 副。
+  - 归因：首分歧全部落在 `q2` / `specialGiveUp`（`q1` 分歧 0，后盘闸门生效），Dev q2 桶 avgDiff=-0.40、Holdout q2 桶 avgDiff=+0.36；无分歧桶 Dev 488 / Holdout 535。
+  - **判定：未达标**（Dev 512 <= 0 且合并 t=0.02 < 1.96）→ 按 `docs/plan.md` 1.3 立即结案 V5-B，**默认永久维持 `v5`**；未继续跑线上机器人 8ms/10 与 VIP 18ms/18 双档门禁（仅确定性门禁全过才跑）。
+  - 大输局 Top-5 快照（`v5-b-late`，`halfDiff` 均为 `-48.00`）：
+    - Dev：deal#68 庄局 top trick=21 q2 idleScore=80 handLen=11；deal#90 闲局 right trick=24 q2 idleScore=70 handLen=9；deal#149 闲局 left trick=20 q2 idleScore=85 handLen=12；deal#178 闲局 left trick=22 q2 idleScore=80 handLen=14；deal#231 闲局 right trick=26 q2 idleScore=80 handLen=7。
+    - Holdout：deal#8 庄局 top trick=22 q2 idleScore=65 handLen=14；deal#62 庄局 bottom trick=19 q2 idleScore=90 handLen=10；deal#73 闲局 left trick=26 q2 idleScore=85 handLen=10；deal#151 闲局 left trick=27 q2 idleScore=95 handLen=7；deal#205 庄局 top trick=23 q2 idleScore=60 handLen=14。
+- **验证**：`npm run lint` 0 报错；`npm run test:rules` 全过（攉龙 74 项，含新增 2 项）；`npm run test:quadrant` 4/4；`npm run test:ai-bench` 退出码 0。
+- **原样输出（512 副 Dev + Holdout + 合并 1024 副）**：
+
+```text
+
+=== 攉龙 AI 自定义消融对比（Dev 512 副牌 × 2 局交换庄闲，8 世界/∞ms(lockstep确定性)） ===
+  v5-b-late vs v5       | 场均净胜分差:  -0.12 | 胜/平/负副数: 72/385/55 | 耗时: 157660ms
+    SE=0.532 t=-0.23 符号检验p=0.131 胜率=56.7%
+    稳健统计: 中位数=0.00 截尾均值=0.37 单副最大贡献=48.00 P5=-10.00 P95=10.00 大输局(<=-40)=6副(1.2%) 极输局(<=-60)=0副
+    庄家保底率=51.8% 闲家抠底率=48.2% 破120率=79.3%
+    [象限可达性频次]
+      blowout: 0次决策 (0副)
+      specialGiveUp: 436次决策 (188副)
+      q1: 4540次决策 (269副)
+      q2: 20721次决策 (512副)
+      q3: 155次决策 (64副)
+    [blowout 零覆盖语义拆分]
+      结构判定: 结构可达（非死分支；已由 npm run test:quadrant 合成局可达性回归验证）
+      实战证据: 闲家侧近触发(bankerScore===0 且己方手分===0) 决策数=0；庄家侧近触发(idleScore===0 且 tricksLeft<=12) 决策数=0
+      覆盖判定: 结构可达·实战零覆盖（非结构不可达）
+    [决策级首个分歧点互斥归因] (粒度=单向局 庄局+闲局；桶内效应统计基于非平局单向局；覆盖断言通过 1024 局)
+      无分歧桶: n=488 (halfDiff 恒 0 断言通过)
+      q1: n=0 非平局=0 avgDiff=N/A 中位数=N/A 截尾=N/A SE=N/A t=N/A 符号检验p=N/A 胜/负=0/0 大输(<=-40)=0(0.0%) 极输(<=-60)=0 [样本不足(<30), 不可归因]
+      q2: n=535 非平局=156 avgDiff=-0.40 中位数=10.00 截尾=-0.44 SE=2.069 t=-0.19 符号检验p=0.150 胜/负=87/69 大输(<=-40)=11(7.1%) 极输(<=-60)=0
+      q3: n=0 非平局=0 avgDiff=N/A 中位数=N/A 截尾=N/A SE=N/A t=N/A 符号检验p=N/A 胜/负=0/0 大输(<=-40)=0(0.0%) 极输(<=-60)=0 [样本不足(<30), 不可归因]
+      specialGiveUp: n=1 非平局=0 avgDiff=N/A 中位数=N/A 截尾=N/A SE=N/A t=N/A 符号检验p=1.000 胜/负=0/0 大输(<=-40)=0(0.0%) 极输(<=-60)=0 [样本不足(<30), 不可归因]
+      blowout: n=0 非平局=0 avgDiff=N/A 中位数=N/A 截尾=N/A SE=N/A t=N/A 符号检验p=N/A 胜/负=0/0 大输(<=-40)=0(0.0%) 极输(<=-60)=0 [样本不足(<30), 不可归因]
+    [大输局 Top-5 首个分歧点快照 (halfDiff <= -40)]
+      1. deal#68 庄局 pos=top trick=21 象限=q2 idleScore=80 handLen=11 idleReach120Prob=0.09 keepBottomProb=0.59 bottomValueFactor=1.00 halfDiff=-48.00
+      2. deal#90 闲局 pos=right trick=24 象限=q2 idleScore=70 handLen=9 idleReach120Prob=0.00 keepBottomProb=0.55 bottomValueFactor=1.00 halfDiff=-48.00
+      3. deal#149 闲局 pos=left trick=20 象限=q2 idleScore=85 handLen=12 idleReach120Prob=0.00 keepBottomProb=0.53 bottomValueFactor=1.00 halfDiff=-48.00
+      4. deal#178 闲局 pos=left trick=22 象限=q2 idleScore=80 handLen=14 idleReach120Prob=0.00 keepBottomProb=0.73 bottomValueFactor=1.00 halfDiff=-48.00
+      5. deal#231 闲局 pos=right trick=26 象限=q2 idleScore=80 handLen=7 idleReach120Prob=0.00 keepBottomProb=0.51 bottomValueFactor=1.00 halfDiff=-48.00
+
+=== 攉龙 AI 自定义消融对比（Holdout 512 副牌 × 2 局交换庄闲，8 世界/∞ms(lockstep确定性)） ===
+  v5-b-late vs v5       | 场均净胜分差: +  0.13 | 胜/平/负副数: 81/375/56 | 耗时: 154135ms
+    SE=0.548 t=0.24 符号检验p=0.033 胜率=59.1%
+    稳健统计: 中位数=0.00 截尾均值=0.54 单副最大贡献=48.00 P5=-10.00 P95=10.00 大输局(<=-40)=4副(0.8%) 极输局(<=-60)=0副
+    庄家保底率=51.0% 闲家抠底率=49.0% 破120率=81.8%
+    [象限可达性频次]
+      blowout: 0次决策 (0副)
+      specialGiveUp: 515次决策 (204副)
+      q1: 5260次决策 (281副)
+      q2: 19986次决策 (512副)
+      q3: 169次决策 (77副)
+    [blowout 零覆盖语义拆分]
+      结构判定: 结构可达（非死分支；已由 npm run test:quadrant 合成局可达性回归验证）
+      实战证据: 闲家侧近触发(bankerScore===0 且己方手分===0) 决策数=0；庄家侧近触发(idleScore===0 且 tricksLeft<=12) 决策数=0
+      覆盖判定: 结构可达·实战零覆盖（非结构不可达）
+    [决策级首个分歧点互斥归因] (粒度=单向局 庄局+闲局；桶内效应统计基于非平局单向局；覆盖断言通过 1024 局)
+      无分歧桶: n=535 (halfDiff 恒 0 断言通过)
+      q1: n=0 非平局=0 avgDiff=N/A 中位数=N/A 截尾=N/A SE=N/A t=N/A 符号检验p=N/A 胜/负=0/0 大输(<=-40)=0(0.0%) 极输(<=-60)=0 [样本不足(<30), 不可归因]
+      q2: n=486 非平局=161 avgDiff=+0.36 中位数=10.00 截尾=0.40 SE=1.892 t=0.19 符号检验p=0.033 胜/负=94/67 大输(<=-40)=8(5.0%) 极输(<=-60)=0
+      q3: n=0 非平局=0 avgDiff=N/A 中位数=N/A 截尾=N/A SE=N/A t=N/A 符号检验p=N/A 胜/负=0/0 大输(<=-40)=0(0.0%) 极输(<=-60)=0 [样本不足(<30), 不可归因]
+      specialGiveUp: n=3 非平局=1 avgDiff=+10.00 中位数=10.00 截尾=10.00 SE=0.000 t=0.00 符号检验p=0.317 胜/负=1/0 大输(<=-40)=0(0.0%) 极输(<=-60)=0 [样本不足(<30), 不可归因]
+      blowout: n=0 非平局=0 avgDiff=N/A 中位数=N/A 截尾=N/A SE=N/A t=N/A 符号检验p=N/A 胜/负=0/0 大输(<=-40)=0(0.0%) 极输(<=-60)=0 [样本不足(<30), 不可归因]
+    [大输局 Top-5 首个分歧点快照 (halfDiff <= -40)]
+      1. deal#8 庄局 pos=top trick=22 象限=q2 idleScore=65 handLen=14 idleReach120Prob=0.02 keepBottomProb=0.58 bottomValueFactor=1.00 halfDiff=-48.00
+      2. deal#62 庄局 pos=bottom trick=19 象限=q2 idleScore=90 handLen=10 idleReach120Prob=0.12 keepBottomProb=0.24 bottomValueFactor=1.00 halfDiff=-48.00
+      3. deal#73 闲局 pos=left trick=26 象限=q2 idleScore=85 handLen=10 idleReach120Prob=0.00 keepBottomProb=0.51 bottomValueFactor=1.00 halfDiff=-48.00
+      4. deal#151 闲局 pos=left trick=27 象限=q2 idleScore=95 handLen=7 idleReach120Prob=0.00 keepBottomProb=0.43 bottomValueFactor=1.00 halfDiff=-48.00
+      5. deal#205 庄局 pos=top trick=23 象限=q2 idleScore=60 handLen=14 idleReach120Prob=0.00 keepBottomProb=0.59 bottomValueFactor=1.00 halfDiff=-48.00
+
+=== 合并统计（1024 副，8 世界/∞ms(lockstep确定性)） ===
+  v5-b-late vs v5 | 合并 1024 副 | avgDiff=+0.01 SE=0.382 t=0.02 大输率(diff<=-40)=1.0%(10副) diff<=-60 副数=0
+```
+
+---
+
+## [阶段 79B] 安全代码侧加固 + AI 补位练习局不计分（Task 2）
+
+- **`app/shared/index.js`**：
+  - 删除 `isLegacySha256Hash` 及 `verifyUserPassword` 的 legacy 无盐 SHA-256 兼容分支；仅 bcrypt 校验通过才返回 `ok:true`，非 bcrypt 哈希一律返回 `{ ok:false, users, user:null, uname }`。
+  - 新增模块级 `AUTH_INSTANCES` 注册每个 `createGameAuth` 实例；导出 `revokeAllSessions()`：先 `sqliteStore.clearAllSessions()`（`DELETE FROM sessions`），再依次清空各实例内存 `SESSIONS` 与 `ROOM_ACCESS_TOKENS`。
+- **`app/shared/db.js`**：`DEFAULT_DB_FILE` 迁至 `path.join(os.homedir(), '.huolong-data', 'huolong.db')`（仓库外；保留 `DB_FILE` 覆盖）；移除不再使用的 `ROOT_DIR`。
+- **`app/scripts/backup-db.js`**：默认备份目录改为 `path.join(os.homedir(), '.huolong-data', 'backups')`，支持 `BACKUP_DIR` 覆盖（命令行 argv[2] 仍最优先）。
+- **`.gitignore`**：补齐 `data/*.db`、`data/*.db-wal`、`data/*.db-shm`、`data/*.sqlite`、`.env.*`、`!.env.example`（保留原有 `data/` 与 `.env`）。
+- **`app/games/huolong/settlement.js`**：`endGame` 中 `humanCount = 非机器人玩家数`，`isPracticeMatch = humanCount < 4`；仅 `!isPracticeMatch && (isBlowout || levelUp > 0)` 才调用 `adjustUserScore` 并写 `scoreChanges`；`recordMatch` payload 附带 `isPractice: isPracticeMatch`。
+- **新增/更新 3 条单测**：`app/scripts/test-security-unit.js` 新增「64 位 hex 无盐 SHA-256 旧哈希 `verifyUserPassword` 返回 `ok===false`」（使用临时 `DB_FILE`，不触真实库）与「`revokeAllSessions` 清空 SQLite sessions + `SESSIONS` + `ROOM_ACCESS_TOKENS`」；`app/scripts/test-huolong-rules.js` 将原「庄家打通」用例按新语义更新为练习局断言，并新增「1 真人 + 3 机器人不调 `adjustUserScore`；4 真人正常计分」用例。
+- **验证结果**：`npm run lint` 0 error（55 条既有 warnings）；`npm run test:rules` 全过 —— 攉龙 75 项 + 棋类 14 项 + SQLite 10 项 + 安全 9 项；`npm run verify` **233 通过 / 0 失败**；`npm run test:mobile` **72/72**。
+
+### 安全止血 owner 手动 4 步（需 owner 本人操作或显式授权）
+1. **立即转私有**：`gh repo edit Melody-bugger/huolong --visibility private`（验证匿名访问 `https://github.com/Melody-bugger/huolong` 返回 404）。
+2. **重启服务并清空会话**：部署阶段 79B 代码后重启线上服务并调用 `revokeAllSessions()`；用泄露的旧 `gml` token 分别以 `Authorization: Bearer <t>`、`Cookie: session=<t>`、`?token=<t>` 三种方式请求 `/api/me`，确认全部返回 401。
+3. **重置 10 账号口令**：优先修改 `gml` 超管口令，其余 9 个账号强制重置为随机 bcrypt 哈希，并私信通知真实活跃用户重新设密。
+4. **清理 GitHub 缓存**：向 GitHub Support 提交工单，申请清理 `Melody-bugger/huolong` 的 unreachable commit 缓存（`7d9c0df`、`c5aa1c8`、`6311540`、`407a4f3`）。
+
+---
+
+## [阶段 80] 极简机检闸门 + 多 Bot 协作铁律固化（Task 3）
+
+- **新增 `app/scripts/check-quality-gates.js`**（75 行，零依赖）：支持 `--report-only`（只读打印清单、退出码 0）与默认严格模式（存在 RED 项退出码 1）；只查 4 项：① `hint-ai.js` 的 `resolveAlgoVersion` 必须含 `throw new Error` 且函数顶层无静默 `return 'v5'`；② `benchmark-huolong-ai.js` 无 `quadrantLabel.*||` 静默兜底且无硬编码 `V5B_QUADRANT_ALGOS`；③ 枚举 `app/games/huolong/*.js` 是否均被 `app/scripts/test-*.js` 引用（历史缺口记 DEBT，只提示不阻断）；④ eslint 已为 `app/games` 与 `app/scripts` 开启 `no-unused-vars`。
+- **`package.json`**：新增 `"check:gates": "node app/scripts/check-quality-gates.js"`。
+- **`app/eslint.config.js`**：为 `app/games/**/*.js` 与 `app/scripts/**/*.js` 开启 `no-unused-vars`（`warn`，下划线前缀忽略）；当前全仓 55 条既有 warnings、0 errors。
+- **`AGENTS.md`**：固化「多 Bot 协作与调度铁律」—— `qwen-code` 禁止传 `--model`（假切池无效）；同一 API 配额池最大并发 `<= 2`；含 `TPM` / `429` / `rate limit` 报错一律标为「设施限流」退避 60s 重试，严禁计入员工返工台账；返工两次停工标准（同一任务/同一文件功能块打回 2 次即停，同一根因类别 3 天内跨任务 `>= 2` 次同样停工）；未验收并确认合入/丢弃前严禁删除 worker worktree；新改文件须严格模式通过 `check:gates`。
+- **report-only 实测输出（退出码 0）**：
+
+```text
+=== check-quality-gates（report-only 只读扫描）===
+✔ [RED] hint-ai.resolveAlgoVersion 有 throw 且无顶层静默 return v5 — hasThrow=true topReturnV5=false
+✔ [RED] benchmark 无 quadrantLabel 静默兜底且无硬编码 V5B_QUADRANT_ALGOS — fallback=false hardcoded=false
+⚠ [DEBT] app/games/huolong/*.js 均被 test-*.js 引用 — 未被引用的历史缺口: index.js, routes.js（6/8 已引用）
+✔ [RED] eslint 为 app/games 与 app/scripts 开启 no-unused-vars — ruleOn=true coversGamesScripts=true
+
+[report-only] 共 4 项：通过 3，红项 0，历史缺口 1（只读扫描，退出码 0）
+```

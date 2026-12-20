@@ -3,6 +3,7 @@
  * 支持：用户账户、原子积分变更、持久化会话（重启不掉线）、对局战绩与排行榜
  */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 let DatabaseSync = null;
@@ -12,8 +13,7 @@ try {
   DatabaseSync = null;
 }
 
-const ROOT_DIR = path.join(__dirname, '..', '..');
-const DEFAULT_DB_FILE = path.join(ROOT_DIR, 'data', 'huolong.db');
+const DEFAULT_DB_FILE = path.join(os.homedir(), '.huolong-data', 'huolong.db');
 
 function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } = {}) {
   if (!DatabaseSync) {

@@ -245,8 +245,10 @@ function createSettlementHandlers(ctx) {
     if (gs.trumpSuit) per.trumpSuit = gs.trumpSuit;
 
     try {
+      const humanCount = room.players.filter(p => p && p.name && !p.isBot).length;
+      const isPracticeMatch = humanCount < 4; // 含任意 AI 补位/陪练即为练习局，不计积分防刷分
       const scoreChanges = {};
-      if (isBlowout || levelUp > 0) {
+      if (!isPracticeMatch && (isBlowout || levelUp > 0)) {
         const winnerTeamId = result === 'idle' ? idleTeamId : bankerTeamId;
         const loserTeamId = result === 'idle' ? bankerTeamId : idleTeamId;
         const winDelta = isBlowout ? 100 : levelUp * 10;
@@ -298,7 +300,8 @@ function createSettlementHandlers(ctx) {
             isBanker: idx === bankerIdx
           })),
           scoreChanges,
-          moves
+          moves,
+          isPractice: isPracticeMatch
         });
       }
       if (typeof userStore.checkMatchAchievements === 'function') {
