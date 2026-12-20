@@ -1096,6 +1096,23 @@
 
 ---
 
+## [运维记录] 库文件出库与历史重写（**未闭环，风险仍在**）
+
+> 记此条是为补一份事实账：该操作此前在 CHANGELOG 里完全没有记录。非功能迭代，不涉及代码逻辑变更。
+
+- **已做**：
+  - `155db93`：`git rm --cached data/huolong.db`，`.gitignore` 忽略整个 `data/` 目录 → 当前索引已无库文件（`git ls-files data` 为空）。
+  - `git filter-branch --index-filter` 重写 `anti` / `main` 全部提交移除该 blob → 强推两个分支；清理 `refs/original/` 与 Orca checkpoint 备份引用、`reflog expire` + `gc --prune=now` → `git cat-file -e origin/main:data/huolong.db` 报不存在。
+- **未做（泄露面依然存在，2026-12-20 复核）**：
+  - **远端 `dev` 分支原样带着库文件**：`git cat-file -e origin/dev:data/huolong.db` 成立，blob `42ed183f…`、86016 字节；只读打开同样 `users=10`（含 1 个 `superadmin`）、4 条无盐 SHA-256、`sessions=5`。
+  - 仓库仍 **PUBLIC**（`gh repo view` 复验 `visibility: PUBLIC`）→ 换到 `dev` 分支即可下载第二份含真实账号与令牌的库。
+  - `sessions` 令牌未吊销、10 个账号口令未重置、`app/shared/index.js:235`/`291-292` 的 legacy 无盐 SHA-256 校验路径未关闭、`app/shared/db.js:16` 默认库路径仍在仓库目录内。
+  - GitHub 缓存与 fork 是否仍持有旧 blob 未验证。
+- **教训（已固化为验收口径）**：清历史必须以 **全部远端 ref** 为准验收 —— 只看 `origin/main` 会得出假的「已清除」结论。正确做法：先 `git ls-remote --heads origin` 列出所有分支，逐分支 `git cat-file -e <ref>:<path>` 复核，或 `git log --all --oneline -- <path>` 为空才算闭环。
+- **处置授权**：见看板待拍板项（删/重写 `dev` 分支、转 private、吊销令牌与重置口令），owner 决定前我不再自行操作 git 历史与线上凭据。
+
+---
+
 ## [阶段 77] 统一门禁口径 + 决策级首个分歧点 lockstep 归因 + 合成局可达性回归
 
 - **背景与定案**：阶段 76.1 的重叠多标签归因实证失效（q1/q2 各覆盖 128/128 副，两侧数字必然相同）；终裁统一：**唯一晋级判据 = 期望分均值 `avgDiff > 0` 且 Dev 与 Holdout 两集同号重现**（线上机器人 `8ms/10`、VIP `18ms/18` 两档也须为正），中位数/胜率/尾部指标（双侧 5% 截尾均值、P5/P95、单副最大贡献、大输局率 `diff <= -40`）**仅作诊断与否决项**；象限 4（`blowout`）**保留不删、不改 `hint-ai.js:504`**，属结构可达的实战零覆盖而非死分支；小样本熔断统一为**每桶非平局 `< 30` 标注「样本不足，不可归因」**；正式晋级四重门禁样本量统一为 **Dev 128 + Holdout 128 + 机器人 `8ms/10` + VIP `18ms/18`**（日常 `npm run test:ai-bench` 保持轻量默认）。
