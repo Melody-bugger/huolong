@@ -5,7 +5,7 @@ description: huolong 测试与质量保障规范。定义全套自动化验证�
 
 # huolong 测试与质量保障规范
 
-> 详细参考：`F:/huolong/huolong/docs/skills/dev-workflow.md`。
+> 本 SKILL 已合并原 `dev-workflow` 的收尾校验流与 AI 基准对比指标（原独立说明文件已删除）。
 
 ## 0. 负责范围（承接原 `qa-tester`）
 - `app/scripts/verify-all.js` 及全项目规则/DB/安全/AI 基准/移动端测试脚本。
@@ -22,6 +22,11 @@ npm audit --omit=dev
 ```
 - 对改动过的 JS 文件补充 `node --check <file>`。
 - **交付铁律**：所有适用套件必须 **100% 通过（0 报错、0 失败、0 跳过、0 漏洞）**。
+
+### 收尾校验流（verify-and-commit，原 dev-workflow）
+- 每次改完代码后**按顺序**跑 `npm run lint` → `npm run test:rules` → `npm run verify`，全部通过后才可更新文档与提交；**禁止跳过任何一步校验直接提交**。
+- 全部通过后：① 更新 `CHANGELOG.md`（改动内容、涉及文件、验证结果）；② 同步 `README.md`（如涉及功能变更）；③ 输出 `git diff --stat` 确认改动范围；④ 按需同步 `DATABASE.md` / `DEPLOY.md` / `deploy/.env.example`。
+- **AI 基准对比（ai-bench-compare）**：每次修改 `hint-ai.js` 或 `bot.js` 后必须运行 `npm run test:ai-bench`，固定输出 **胜率**（胜/平/负副数）、**均分**（场均净胜分差）、**平均耗时**（ms），并与上一轮基准对比（`avgDiff > 0` 才算正向提升；`<= 0` 回滚或继续调整、不合入）；同时逐一核查 `executeAutoPlay`、`handleRequestHint`、`getAutoPlayCards` 等全部入口 100% 接入。
 
 ## 2. 重点测试维度
 - **多人并发与掉线重连**：并发偏好/积分写入、抢房竞争、多桌并行、4 人局单人/多人先后与反复掉线重连、准备阶段断线不丢座、对局中重连完整恢复手牌/棋盘/回合/分数、并发 `/api/reconnectState`。

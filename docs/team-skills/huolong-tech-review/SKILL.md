@@ -5,7 +5,7 @@ description: huolong 技术经理验收与疑难排查规范。覆盖 code-revie
 
 # huolong 技术经理验收与审查规范
 
-> 详细参考：`F:/huolong/huolong/docs/skills/dev-workflow.md`、`docs/skills/poker-ai.md`。
+> 本 SKILL 已合并原 `dev-workflow` 的 code-review-checklist 与 `poker-ai` 的验收判据（原独立说明文件已删除，出牌规范细节见 `docs/team-skills/huolong-dev-ai/SKILL.md`）。
 
 ## 0. 负责范围（承接原「系统架构师」技术把关职能 — **全量文件审查**）
 - **铁律：对本次变更的 *所有* 文件负责（严禁跳过任何文件！）**——包括业务代码、前端 HTML/JS/CSS、SVG/视觉资源、测试脚本、配置模板、`AGENTS.md`、`README.md`、`CHANGELOG.md`、`DATABASE.md`、`DEPLOY.md`、`docs/` 下所有文档与 Skill。每一份改动都必须逐一核查，不允许以“只是文档/样式/配置”为由跳过检验。
