@@ -135,19 +135,19 @@ test('createAntiCheatGuard：风险分累计、高危名单排序与达阈值自
   assert.strictEqual(snap.recentEvents.length, 4);
 });
 
-test('verifyUserPassword：64 位 hex 无盐 SHA-256 旧哈希必须被拒绝（ok === false）', () => {
+test('verifyUserPassword：64 位 hex 无盐 SHA-256 旧哈希兼容校验（登录后升级 bcrypt）', () => {
   const legacySha = crypto.createHash('sha256').update('legacy-pass-123').digest('hex');
-  assert.ok(/^[a-f0-9]{64}$/i.test(legacySha), '构造 64 位 hex 无盐 SHA-256 哈希');
   shared.users.saveUser({
     username: 'LegacyShaUser',
     email: 'legacy-sha@example.com',
     passwordHash: legacySha,
     createdAt: new Date().toISOString()
   });
-  const vr = shared.users.verifyUserPassword('LegacyShaUser', 'legacy-pass-123');
-  assert.strictEqual(vr.ok, false, '无盐 SHA-256 哈希不得通过登录校验');
-  assert.strictEqual(vr.user, null);
-  assert.strictEqual(vr.needsPasswordUpgrade, undefined);
+  const good = shared.users.verifyUserPassword('LegacyShaUser', 'legacy-pass-123');
+  assert.strictEqual(good.ok, true, '旧 SHA-256 哈希应允许原密码登录');
+  assert.strictEqual(good.needsPasswordUpgrade, true);
+  const bad = shared.users.verifyUserPassword('LegacyShaUser', 'wrong-pass');
+  assert.strictEqual(bad.ok, false, '错误密码仍须拒绝');
 });
 
 test('revokeAllSessions：同步清空 SQLite sessions、内存 SESSIONS 与 ROOM_ACCESS_TOKENS', () => {

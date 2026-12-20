@@ -232,6 +232,10 @@ function isBcryptHash(hash) {
   return typeof hash === 'string' && /^\$2[aby]\$/.test(hash);
 }
 
+function isLegacySha256Hash(hash) {
+  return typeof hash === 'string' && /^[a-f0-9]{64}$/i.test(hash);
+}
+
 function findUserByName(username) {
   const uname = String(username || '').trim();
   try {
@@ -283,6 +287,11 @@ function verifyUserPassword(username, password) {
       return { ok: false, users, user: null, uname };
     }
     return { ok: true, users, user, uname };
+  }
+  if (isLegacySha256Hash(user.passwordHash)) {
+    const legacy = crypto.createHash('sha256').update(pwd).digest('hex');
+    if (legacy !== user.passwordHash) return { ok: false, users, user: null, uname };
+    return { ok: true, users, user, uname, needsPasswordUpgrade: true };
   }
   return { ok: false, users, user: null, uname };
 }

@@ -4,7 +4,6 @@
  */
 const crypto = require('crypto');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 
 let DatabaseSync = null;
@@ -14,7 +13,8 @@ try {
   DatabaseSync = null;
 }
 
-const DEFAULT_DB_FILE = path.join(os.homedir(), '.huolong-data', 'huolong.db');
+const ROOT_DIR = path.join(__dirname, '..', '..');
+const DEFAULT_DB_FILE = path.join(ROOT_DIR, 'data', 'huolong.db');
 
 function hashSessionToken(rawToken) {
   return crypto.createHash('sha256').update(String(rawToken || '')).digest('hex');

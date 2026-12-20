@@ -5,7 +5,6 @@
  *   node app/scripts/backup-db.js [目标备份目录] [保留天数，默认14]
  */
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
 const { DEFAULT_DB_FILE } = require('../shared/db');
@@ -22,7 +21,7 @@ function main() {
     process.exit(1);
   }
 
-  const outDir = path.resolve(process.argv[2] || process.env.BACKUP_DIR || path.join(os.homedir(), '.huolong-data', 'backups'));
+  const outDir = path.resolve(process.argv[2] || path.join(path.dirname(srcDb), 'backups'));
   const keepDays = Math.max(1, parseInt(process.argv[3], 10) || 14);
   if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
 
