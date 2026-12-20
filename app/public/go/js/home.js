@@ -48,8 +48,9 @@ async function loadModelList() {
     const res = await authFetch('/api/go/katago/models');
     const data = await res.json();
     if (data.ok && data.models) {
+      const escOpt = typeof escapeHtml === 'function' ? escapeHtml : (s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
       select.innerHTML = data.models.map(m =>
-        `<option value="${m.name}">${m.label}</option>`
+        `<option value="${escOpt(m.name)}">${escOpt(m.label)}</option>`
       ).join('');
 
       const savedModel = sessionStorage.getItem('go_katago_model');

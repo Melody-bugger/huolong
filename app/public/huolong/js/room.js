@@ -423,7 +423,7 @@ function updateRoomDisplay(roomInfo) {
     html += ` | 队伍B级别：<span style="color:var(--accent-strong, #d97706);font-weight:bold;">${tl[1]}</span>`;
     if (per.trumpSuit) {
       const sym = { spade: '♠', heart: '♥', diamond: '♦', club: '♣' };
-      html += `<br>主花色：<span style="color:var(--gold-light);">${sym[per.trumpSuit] || ''} ${per.trumpSuitName || ''}</span>`;
+      html += `<br>主花色：<span style="color:var(--gold-light);">${sym[per.trumpSuit] || ''} ${escHtml(per.trumpSuitName || '')}</span>`;
     }
     if (!per.isFirstGame && per.bankerIndex >= 0 && count === 4) {
       const bankerName = currentPlayers.find((_, i) => i === per.bankerIndex)?.name;

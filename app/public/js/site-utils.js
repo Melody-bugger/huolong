@@ -1458,7 +1458,7 @@ function initBoardGameRoom({ game, prefix, cap, socketName, seats }) {
           const vipTag = u.vip ? ' 👑VIP' : '';
           const meTag = isMe ? '（我）' : '';
           const badge = renderRankBadge(u.rank || u.totalScore || u.score || 0);
-          const games = Number(u.games ?? u.matchCount ?? u.weekGames ?? u.rounds ?? 0) || 0;
+          const games = Number(u.games ?? u.matches ?? u.matchCount ?? u.weekGames ?? u.rounds ?? 0) || 0;
           const delta = Number(u.weekScore ?? u.scoreDelta ?? u.netScore ?? u.delta ?? u.score ?? 0) || 0;
           const deltaHtml = delta > 0
             ? `<span class="score-pos">+${delta}</span>`

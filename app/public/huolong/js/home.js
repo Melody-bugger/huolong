@@ -154,9 +154,15 @@ function setSelectedCardStyleMode(mode) {
   nodes.forEach(n => { n.checked = (String(n.value) === m); });
 }
 
+let _cardStyleSaving = false;
+
 async function saveCardStyleMode() {
+  if (_cardStyleSaving) return;
   const raw = getSelectedCardStyleMode();
   const m = (typeof normalizeCardStyleMode === 'function') ? normalizeCardStyleMode(raw) : (raw || 'classic');
+  _cardStyleSaving = true;
+  const saveBtn = document.querySelector('#cardStyleOverlay .btn-gold');
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '保存中...'; }
   try {
     const res = await authFetch('/api/huolong/cardStyle', {
       method: 'POST',
@@ -185,6 +191,9 @@ async function saveCardStyleMode() {
     if (overlay) overlay.classList.remove('show');
   } catch (e) {
     showNotification(e && e.message ? e.message : '保存失败', 'error', 2500);
+  } finally {
+    _cardStyleSaving = false;
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = '保存'; }
   }
 }
 
@@ -590,7 +599,11 @@ function navigateToHuolongRoom(roomId, token, target = 'room') {
   location.href = `${page}?roomId=${roomId}&t=${encodeURIComponent(token)}`;
 }
 
+let _lobbyActionPending = false;
+
 async function quickMatchRoom() {
+  if (_lobbyActionPending) return;
+  _lobbyActionPending = true;
   try {
     const res = await authFetch('/api/huolong/rooms/quickMatch', { method: 'POST' });
     const data = await res.json().catch(() => ({}));
@@ -600,49 +613,60 @@ async function quickMatchRoom() {
     navigateToHuolongRoom(data.roomId, data.token, data.target || 'room');
   } catch (_) {
     showNotification('网络错误，请稍后重试', 'error');
+  } finally {
+    _lobbyActionPending = false;
   }
 }
 
 async function submitPrivateModal() {
+  if (_lobbyActionPending) return;
   const pwd = (document.getElementById('privateRoomPwdInput')?.value || '').trim();
-  if (_privateModalMode === 'create') {
+  _lobbyActionPending = true;
+  const confirmBtn = document.querySelector('#privateRoomOverlay .btn-gold');
+  if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = '处理中...'; }
+  try {
+    if (_privateModalMode === 'create') {
+      try {
+        const res = await authFetch('/api/huolong/rooms/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: pwd })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok || !data.token) {
+          return showNotification(data.message || '创建失败', 'error', 3000);
+        }
+        closePrivateModal();
+        showNotification(`已创建房间 #${data.roomId}，正在进入...`, 'success', 2000);
+        navigateToHuolongRoom(data.roomId, data.token, 'room');
+      } catch (_) {
+        showNotification('网络错误', 'error');
+      }
+      return;
+    }
+
+    const rid = parseInt(document.getElementById('privateRoomIdInput')?.value || '', 10);
+    if (!Number.isFinite(rid)) {
+      return showNotification('请输入有效的房间号', 'error');
+    }
     try {
-      const res = await authFetch('/api/huolong/rooms/create', {
+      const res = await authFetch('/api/huolong/rooms/join', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: pwd })
+        body: JSON.stringify({ roomId: rid, password: pwd })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok || !data.token) {
-        return showNotification(data.message || '创建失败', 'error', 3000);
+        return showNotification(data.message || '加入失败', 'error', 3000);
       }
       closePrivateModal();
-      showNotification(`已创建房间 #${data.roomId}，正在进入...`, 'success', 2000);
-      navigateToHuolongRoom(data.roomId, data.token, 'room');
+      navigateToHuolongRoom(data.roomId, data.token, data.target || 'room');
     } catch (_) {
       showNotification('网络错误', 'error');
     }
-    return;
-  }
-
-  const rid = parseInt(document.getElementById('privateRoomIdInput')?.value || '', 10);
-  if (!Number.isFinite(rid)) {
-    return showNotification('请输入有效的房间号', 'error');
-  }
-  try {
-    const res = await authFetch('/api/huolong/rooms/join', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roomId: rid, password: pwd })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok || !data.token) {
-      return showNotification(data.message || '加入失败', 'error', 3000);
-    }
-    closePrivateModal();
-    navigateToHuolongRoom(data.roomId, data.token, data.target || 'room');
-  } catch (_) {
-    showNotification('网络错误', 'error');
+  } finally {
+    _lobbyActionPending = false;
+    if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = '确认进入'; }
   }
 }
 

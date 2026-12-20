@@ -34,6 +34,10 @@ let gameState = {
 let burySelectedIds = new Set();
 let socket;
 let isAutoPlay = false;
+// 出牌提交防连点：从发出 playCards 到收到 cardsPlayed/error（或超时兜底）期间锁定按钮
+let playSubmitPending = false;
+let playSubmitTimer = null;
+let burySubmitPending = false;
 // 断线重连倒计时：playerName -> { timerId, remain }
 let disconnectCountdowns = {};
 let bottomPeekTimer = null;
@@ -803,6 +807,11 @@ function onMessage(msg) {
       break;
 
     case 'error':
+      if (playSubmitPending) {
+        clearPlaySubmitPending();
+        updatePlayButton();
+      }
+      burySubmitPending = false;
       showNotification(msg.message, 'error');
       break;
   }
@@ -991,6 +1000,19 @@ function applySpectatorGameState(gs) {
 function applyGameState(gs, pos, playerIndex) {
   if (!gs) return;
   clearPlayTurnCountdown();
+  clearPlaySubmitPending();
+  burySubmitPending = false;
+  // 断线重连后清掉上局残留的弹窗/浮层，避免旧结算面板盖在当前快照上
+  const staleResultModal = document.getElementById('resultModal');
+  if (staleResultModal) staleResultModal.style.display = 'none';
+  if (typeof hideJokerClaimModal === 'function') hideJokerClaimModal();
+  if (typeof hideDeclareModal === 'function') hideDeclareModal();
+  if (typeof hideVipHintBanner === 'function') hideVipHintBanner();
+  const staleLastRound = document.getElementById('lastRoundOverlay');
+  if (staleLastRound) staleLastRound.remove();
+  if (typeof hideBottomPeek === 'function') hideBottomPeek();
+  const staleBanner = document.getElementById('autoPlayBanner');
+  if (staleBanner && gs.phase !== 'end') staleBanner.remove();
   gameState.phase = gs.phase;
   gameState.bankerIndex = gs.bankerIndex;
   gameState.currentTurn = gs.currentTurn;
@@ -1253,6 +1275,7 @@ function handleStartBurying(msg) {
   gameState.phase = 'burying';
   gameState.myHand = msg.hand || gameState.myHand;
   burySelectedIds = new Set();
+  burySubmitPending = false;
 
   renderHand();
   showBuryControls(true);
@@ -1297,6 +1320,7 @@ function updateBuryCount() {
 }
 
 function confirmBury() {
+  if (burySubmitPending) return;
   if (burySelectedIds.size !== 6) {
     showNotification('请选择恰好6张底牌', 'error');
     return;
@@ -1313,6 +1337,7 @@ function confirmBury() {
     showNotification('选择的底牌不在手牌中，请重新选择', 'error');
     return;
   }
+  burySubmitPending = true;
   socket.send('buryCards', { cardIds: ids });
   showBuryControls(false);
 }
@@ -1512,6 +1537,8 @@ function syncHandCountsFromMsg(msg) {
 
 function applyPlayingStart(msg) {
   gameState.phase = 'playing';
+  burySubmitPending = false;
+  clearPlaySubmitPending();
   gameState.myHand = msg.hand || gameState.myHand;
   gameState.trumpSuit = msg.trumpSuit;
   gameState.currentLevel = msg.currentLevel || gameState.currentLevel;
@@ -1790,7 +1817,10 @@ function updatePlayButton() {
       countOk = n === lead;
     }
   }
-  if (btn) btn.disabled = !isMyTurn || !countOk;
+  if (btn) {
+    btn.disabled = !isMyTurn || !countOk || playSubmitPending;
+    btn.textContent = playSubmitPending ? '出牌中...' : '出牌';
+  }
   if (hintBtn) hintBtn.disabled = !isMyTurn || Date.now() < playHintCooldownUntil;
 }
 
@@ -1907,7 +1937,16 @@ function handlePlayHint(msg) {
 
 // ===================== 出牌 =====================
 
+function clearPlaySubmitPending() {
+  playSubmitPending = false;
+  if (playSubmitTimer) {
+    clearTimeout(playSubmitTimer);
+    playSubmitTimer = null;
+  }
+}
+
 function playSelectedCards() {
+  if (playSubmitPending) return;
   if (gameState.selectedCardIds.size === 0) {
     showNotification('请先选择要出的牌', 'error');
     return;
@@ -1915,6 +1954,19 @@ function playSelectedCards() {
   if (gameState.currentTurn !== gameState.myIndex) {
     showNotification('还没到您的回合', 'error');
     return;
+  }
+
+  playSubmitPending = true;
+  if (playSubmitTimer) clearTimeout(playSubmitTimer);
+  playSubmitTimer = setTimeout(() => {
+    playSubmitTimer = null;
+    playSubmitPending = false;
+    updatePlayButton();
+  }, 1500);
+  const btn = document.getElementById('playBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '出牌中...';
   }
 
   hideVipHintBanner();
@@ -1927,6 +1979,10 @@ function playSelectedCards() {
 
 function handleCardsPlayed(msg) {
   clearPlayTurnCountdown();
+  if (playSubmitPending) {
+    clearPlaySubmitPending();
+    updatePlayButton();
+  }
   const { playerIndex, position, cards, handCount, roundCount } = msg;
   const slot = getRelativeSlot(position);
 
@@ -2067,6 +2123,7 @@ function triggerTrickGatherAnimation(winnerSlot) {
 
 function setCurrentTurn(turnIdx) {
   clearPlayTurnCountdown();
+  clearPlaySubmitPending();
   gameState.currentTurn = turnIdx;
   const slots = ['bottom', 'right', 'top', 'left'];
 
@@ -2162,6 +2219,8 @@ function handleGameEnd(msg) {
   closeExitGameModal();
   setExitGameBtnVisible(false);
   clearPlayTurnCountdown();
+  clearPlaySubmitPending();
+  burySubmitPending = false;
   if (trickGatherTimer) {
     clearTimeout(trickGatherTimer);
     trickGatherTimer = null;
@@ -2206,15 +2265,15 @@ function handleGameEnd(msg) {
 
   let levelUpHtml = '';
   if (msg.isBlowout) {
-    levelUpHtml = `<div style="color:var(--score-neg, #d23b3b);font-weight:bold;">${msg.message}</div>`;
+    levelUpHtml = `<div style="color:var(--score-neg, #d23b3b);font-weight:bold;">${escapeHtml(msg.message || '')}</div>`;
   } else if (msg.levelUp > 0) {
     const side = msg.result === 'idle' ? '闲家' : '庄家';
-    levelUpHtml = `${side}升 <span class="score-num">${msg.levelUp}</span> 级`;
+    levelUpHtml = `${side}胜 <span class="score-num">${msg.levelUp}</span> 级`;
     if (msg.bottomBigJokers > 0) {
       levelUpHtml += `<br><span style="color:var(--accent-strong, #d97706);">底牌含 ${msg.bottomBigJokers} 个大王</span>`;
     }
   } else {
-    levelUpHtml = msg.message;
+    levelUpHtml = escapeHtml(msg.message || '');
   }
   document.getElementById('resultLevelUp').innerHTML = levelUpHtml;
 
