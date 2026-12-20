@@ -2,6 +2,7 @@
  * 攉龙 AI 复式发牌（Duplicate Deal）多版本对照基准测试
  * 同一副牌交换庄闲座位各打一局，彻底消除发牌运气偏差，严格检验各代策略净收益提升。
  * 运行：npm run test:ai-bench（可通过 BENCH_DEALS=32 调整副数）
+ * 决策级归因：BENCH_LOCKSTEP=1 BENCH_STATS=1 BENCH_PAIRS=v5-b:v5（确定性 lockstep 首个分歧点）
  */
 const assert = require('assert');
 const {
@@ -15,8 +16,18 @@ const { getAutoBuryCards, getHintCards } = require('../games/huolong/bot');
 const {
   SEAT_TURN_ORDER,
   findCurrentRoundWinner,
-  evaluateTerminalPayoff
+  evaluateTerminalPayoff,
+  buildPublicMemory,
+  analyzeScoreSituation,
+  computeBottomVsScoreTradeoff,
+  resolveWeights
 } = require('../games/huolong/hint-ai');
+
+const VALID_QUADRANT_LABELS = ['blowout', 'specialGiveUp', 'q1', 'q2', 'q3'];
+const QUADRANT_LABEL_SET = new Set(VALID_QUADRANT_LABELS);
+const BUCKET_LABEL_ORDER = ['q1', 'q2', 'q3', 'specialGiveUp', 'blowout', 'none'];
+const V5B_QUADRANT_ALGOS = new Set(['v5-b1', 'v5-b2', 'v5-b3', 'v5-b']);
+const BIG_LOSS_THRESHOLD = -40;
 
 function createSeededRng(seed) {
   let a = seed >>> 0;
@@ -71,350 +82,390 @@ function generateDeals(count, seedOffset = 0) {
         right: baseHands.right
       },
       bottomCards: buriedCards,
-      bottomBigJokers  // 暴露底牌大王数供 benchmark 统计
+      bottomBigJokers
     });
   }
   return deals;
 }
 
-function playSingleDeal(deal, bankerAlgo, idleAlgo, hintOpts = {}) {
-  const hands = {
-    top: [...deal.hands.top],
-    left: [...deal.hands.left],
-    bottom: [...deal.hands.bottom],
-    right: [...deal.hands.right]
-  };
-  const bankerPosition = 'top';
-  let idleScore = 0;
-  const playedHistory = [];
-  let leaderIdx = 0; // 庄家首攻
-  let lastWinnerPos = 'top';
-  const bottomBigJokers = deal.bottomBigJokers ?? deal.bottomCards.filter(c => c.jokerType === 'big').length;
+function getDealBottomBigJokers(deal) {
+  return deal.bottomBigJokers ?? deal.bottomCards.filter(c => c.jokerType === 'big').length;
+}
 
-  // V5-B 象限可达性统计：逐决策累计（非众数）
-  const quadrantDecisionCounts = { blowout: 0, specialGiveUp: 0, q1: 0, q2: 0, q3: 0 };
-  // V5-B blowout 阵营×墩数段拆分
-  const blowoutStats = {
+function createEmptyQuadrantCounts() {
+  return { blowout: 0, specialGiveUp: 0, q1: 0, q2: 0, q3: 0 };
+}
+
+function createEmptyBlowoutStats() {
+  return {
     banker: { early: 0, mid: 0, late: 0 },
     idle: { early: 0, mid: 0, late: 0 }
   };
-  // V5-B 末盘5墩象限统计
-  const last5DuelQuadrants = [];
+}
 
-  for (let trick = 0; trick < 39; trick++) {
-    if (hands[SEAT_TURN_ORDER[leaderIdx]].length === 0) break;
-    const roundPlays = [];
-    for (let off = 0; off < 4; off++) {
-      const seatIdx = (leaderIdx + off) % 4;
-      const pos = SEAT_TURN_ORDER[seatIdx];
-      const isBankerTeam = pos === 'top' || pos === 'bottom';
-      const algo = isBankerTeam ? bankerAlgo : idleAlgo;
-      const isVip = algo !== 'basic';
-      // 严格对齐 bottomCardsClientPayload：无大王仅庄家可见，含大王全员可见
-      const canSeeBottom = pos === bankerPosition || bottomBigJokers > 0;
+function createEmptyNearMiss() {
+  return { idleBankerZeroAndNoHandScore: 0, bankerIdleZeroLate: 0 };
+}
 
-      const gs = {
-        trumpSuit: deal.trumpSuit,
-        currentLevel: deal.currentLevel,
-        bankerPosition,
-        roundPlays,
-        playedHistory,
-        idleScore,
-        handCounts: {
-          top: hands.top.length,
-          left: hands.left.length,
-          bottom: hands.bottom.length,
-          right: hands.right.length
-        },
-        visibleBottomCards: canSeeBottom ? deal.bottomCards : null,
-        bottomBigJokers: canSeeBottom ? bottomBigJokers : 0
-      };
-      const player = {
-        position: pos,
-        hand: hands[pos]
-      };
-      const res = getHintCards(player, gs, {
-        isVip,
-        algoVersion: isVip ? algo : undefined,
-        worldCount: hintOpts.worldCount ?? 8,
-        maxThinkMs: hintOpts.maxThinkMs ?? 500,
-        weights: algo === 'v5-custom' ? (hintOpts.weights || null) : null
-      });
-      // V5-B: 逐决策累计象限频次
-      if (res.analysis && res.analysis.quadrantLabel) {
-        const qlabel = res.analysis.quadrantLabel;
-        if (quadrantDecisionCounts[qlabel] !== undefined) {
-          quadrantDecisionCounts[qlabel]++;
-        }
-        // blowout 阵营×墩数段拆分
-        if (qlabel === 'blowout') {
-          const tricksLeft = hands[pos].length;
-          const segment = tricksLeft >= 26 ? 'early' : (tricksLeft >= 13 ? 'mid' : 'late');
-          if (isBankerTeam) {
-            blowoutStats.banker[segment]++;
-          } else {
-            blowoutStats.idle[segment]++;
-          }
-        }
-        // 末盘最后5墩记录
-        if (hands[pos].length <= 5) {
-          last5DuelQuadrants.push(qlabel);
-        }
-      }
-      const idSet = new Set(res.cardIds);
-      const played = hands[pos].filter(c => idSet.has(c.id));
-      if (played.length === 0 && hands[pos].length > 0) {
-        played.push(hands[pos][0]);
-      }
-      const playedSet = new Set(played.map(c => c.id));
-      hands[pos] = hands[pos].filter(c => !playedSet.has(c.id));
+function createLegTrace() {
+  return {
+    quadrantDecisionCounts: createEmptyQuadrantCounts(),
+    blowoutStats: createEmptyBlowoutStats(),
+    blowoutNearMiss: createEmptyNearMiss()
+  };
+}
 
-      roundPlays.push({ position: pos, cards: played });
-      const leadCard = (roundPlays[0] && roundPlays[0].cards && roundPlays[0].cards[0]) || played[0];
-      const leadIsMain = isMainCard(leadCard, deal.trumpSuit, deal.currentLevel);
-      playedHistory.push({
-        playerIndex: seatIdx,
-        position: pos,
-        leadSuit: leadIsMain ? '__main__' : leadCard.suit,
-        leadIsMain,
-        leadCount: roundPlays[0].cards.length,
-        cards: played
-      });
-    }
+function createDealState(deal) {
+  return {
+    hands: {
+      top: [...deal.hands.top],
+      left: [...deal.hands.left],
+      bottom: [...deal.hands.bottom],
+      right: [...deal.hands.right]
+    },
+    playedHistory: [],
+    roundPlays: [],
+    idleScore: 0,
+    bankerScore: 0,
+    leaderIdx: 0,
+    lastWinnerPos: 'top',
+    trick: 0,
+    off: 0
+  };
+}
 
-    const winner = findCurrentRoundWinner(roundPlays, deal.trumpSuit, deal.currentLevel);
-    lastWinnerPos = winner.play.position;
-    const winnerIdx = SEAT_TURN_ORDER.indexOf(lastWinnerPos);
-    const trickScore = roundPlays.reduce(
-      (sum, rp) => sum + rp.cards.reduce((s, c) => s + getCardScore(c.value), 0),
-      0
-    );
-    if (lastWinnerPos === 'left' || lastWinnerPos === 'right') {
-      idleScore += trickScore;
-    }
-    leaderIdx = winnerIdx;
+function cloneDealState(state) {
+  return {
+    hands: {
+      top: [...state.hands.top],
+      left: [...state.hands.left],
+      bottom: [...state.hands.bottom],
+      right: [...state.hands.right]
+    },
+    playedHistory: [...state.playedHistory],
+    roundPlays: [...state.roundPlays],
+    idleScore: state.idleScore,
+    bankerScore: state.bankerScore,
+    leaderIdx: state.leaderIdx,
+    lastWinnerPos: state.lastWinnerPos,
+    trick: state.trick,
+    off: state.off
+  };
+}
+
+function buildDecisionSnapshot(deal, state, pos) {
+  const bottomBigJokers = getDealBottomBigJokers(deal);
+  const bankerPosition = 'top';
+  const canSeeBottom = pos === bankerPosition || bottomBigJokers > 0;
+  const gs = {
+    trumpSuit: deal.trumpSuit,
+    currentLevel: deal.currentLevel,
+    bankerPosition,
+    roundPlays: state.roundPlays,
+    playedHistory: state.playedHistory,
+    idleScore: state.idleScore,
+    handCounts: {
+      top: state.hands.top.length,
+      left: state.hands.left.length,
+      bottom: state.hands.bottom.length,
+      right: state.hands.right.length
+    },
+    visibleBottomCards: canSeeBottom ? deal.bottomCards : null,
+    bottomBigJokers: canSeeBottom ? bottomBigJokers : 0
+  };
+  const player = {
+    position: pos,
+    hand: state.hands[pos]
+  };
+  return { gs, player };
+}
+
+function callAlgoHint(algo, player, gs, hintOpts) {
+  const isVip = algo !== 'basic';
+  return getHintCards(player, gs, {
+    isVip,
+    algoVersion: isVip ? algo : undefined,
+    worldCount: hintOpts.worldCount ?? 8,
+    maxThinkMs: hintOpts.maxThinkMs ?? 500,
+    weights: algo === 'v5-custom' ? (hintOpts.weights || null) : null
+  });
+}
+
+function selectPlayedCards(hand, res) {
+  const idSet = new Set(res.cardIds);
+  const played = hand.filter(c => idSet.has(c.id));
+  if (played.length === 0 && hand.length > 0) {
+    played.push(hand[0]);
   }
+  return played;
+}
 
-  const lastIsBanker = lastWinnerPos === 'top' || lastWinnerPos === 'bottom';
+function applyPlayedCards(deal, state, seatIdx, pos, played) {
+  const playedSet = new Set(played.map(c => c.id));
+  state.hands[pos] = state.hands[pos].filter(c => !playedSet.has(c.id));
+
+  state.roundPlays.push({ position: pos, cards: played });
+  const leadCard = (state.roundPlays[0] && state.roundPlays[0].cards && state.roundPlays[0].cards[0]) || played[0];
+  const leadIsMain = isMainCard(leadCard, deal.trumpSuit, deal.currentLevel);
+  state.playedHistory.push({
+    playerIndex: seatIdx,
+    position: pos,
+    leadSuit: leadIsMain ? '__main__' : leadCard.suit,
+    leadIsMain,
+    leadCount: state.roundPlays[0].cards.length,
+    cards: played
+  });
+}
+
+function advanceTrickIfComplete(deal, state) {
+  if (state.off < 3) {
+    state.off++;
+    return;
+  }
+  const winner = findCurrentRoundWinner(state.roundPlays, deal.trumpSuit, deal.currentLevel);
+  state.lastWinnerPos = winner.play.position;
+  state.leaderIdx = SEAT_TURN_ORDER.indexOf(state.lastWinnerPos);
+  const trickScore = state.roundPlays.reduce(
+    (sum, rp) => sum + rp.cards.reduce((s, c) => s + getCardScore(c.value), 0),
+    0
+  );
+  if (state.lastWinnerPos === 'left' || state.lastWinnerPos === 'right') {
+    state.idleScore += trickScore;
+  } else {
+    state.bankerScore += trickScore;
+  }
+  state.roundPlays = [];
+  state.off = 0;
+  state.trick++;
+}
+
+function finalizeDeal(deal, state) {
+  const bottomBigJokers = getDealBottomBigJokers(deal);
+  const lastIsBanker = state.lastWinnerPos === 'top' || state.lastWinnerPos === 'bottom';
   const kouDi = !lastIsBanker;
   const bottomScore = deal.bottomCards.reduce((s, c) => s + getCardScore(c.value), 0);
-  const finalIdleScore = kouDi ? idleScore + bottomScore : idleScore;
-
+  const finalIdleScore = kouDi ? state.idleScore + bottomScore : state.idleScore;
   return {
     finalIdleScore,
     kouDi,
     bankerPayoff: evaluateTerminalPayoff(finalIdleScore, kouDi, bottomBigJokers, true),
-    idlePayoff: evaluateTerminalPayoff(finalIdleScore, kouDi, bottomBigJokers, false),
-    // V5-B 象限可达性统计
-    quadrantDecisionCounts,
-    blowoutStats,
-    last5DuelQuadrants
+    idlePayoff: evaluateTerminalPayoff(finalIdleScore, kouDi, bottomBigJokers, false)
   };
 }
 
-function runDuplicateMatchup(deals, algoA, algoB, hintOpts = {}) {
-  const start = Date.now();
-  let totalDiff = 0;
-  let winDeals = 0;
-  let tieDeals = 0;
-  const diffs = [];
-  // 子人群统计
-  let bankerKeepBottom = 0, bankerTotal = 0;
-  let idleKouDi = 0, idleTotal = 0;
-  let break120 = 0, break120Total = 0;
-  let bigJokerDiffSum = 0, bigJokerCount = 0;
-  // V5-B 多标签非平局归因 + 末盘5墩分桶
-  const multiLabelStats = {};
-  const last5Stats = {};
-  // V5-B 象限可达性频次表（全局聚合）
-  const globalQuadrantFreq = { blowout: 0, specialGiveUp: 0, q1: 0, q2: 0, q3: 0 };
-  const globalBlowoutStats = {
-    banker: { early: 0, mid: 0, late: 0 },
-    idle: { early: 0, mid: 0, late: 0 }
+function recordQuadrantTrace(trace, state, pos, isBankerTeam, res) {
+  const hand = state.hands[pos];
+  const qlabel = res && res.analysis ? res.analysis.quadrantLabel : null;
+  if (qlabel && trace.quadrantDecisionCounts[qlabel] !== undefined) {
+    trace.quadrantDecisionCounts[qlabel]++;
+    if (qlabel === 'blowout') {
+      const segment = hand.length >= 26 ? 'early' : (hand.length >= 13 ? 'mid' : 'late');
+      if (isBankerTeam) {
+        trace.blowoutStats.banker[segment]++;
+      } else {
+        trace.blowoutStats.idle[segment]++;
+      }
+    }
+  }
+  const myHandScore = hand.reduce((s, c) => s + getCardScore(c.value), 0);
+  if (!isBankerTeam) {
+    if (state.bankerScore === 0 && myHandScore === 0) {
+      trace.blowoutNearMiss.idleBankerZeroAndNoHandScore++;
+    }
+  } else if (state.idleScore === 0 && hand.length <= 12) {
+    trace.blowoutNearMiss.bankerIdleZeroLate++;
+  }
+}
+
+function playFromState(deal, state, algoForSeat, hintOpts, onDecision) {
+  while (state.trick < 39) {
+    if (state.off === 0 && state.hands[SEAT_TURN_ORDER[state.leaderIdx]].length === 0) break;
+    const seatIdx = (state.leaderIdx + state.off) % 4;
+    const pos = SEAT_TURN_ORDER[seatIdx];
+    const isBankerTeam = pos === 'top' || pos === 'bottom';
+    const algo = algoForSeat(pos, isBankerTeam);
+    const { gs, player } = buildDecisionSnapshot(deal, state, pos);
+    const res = callAlgoHint(algo, player, gs, hintOpts);
+    if (onDecision) {
+      onDecision({ state, pos, seatIdx, isBankerTeam, algo, res });
+    }
+    const played = selectPlayedCards(state.hands[pos], res);
+    applyPlayedCards(deal, state, seatIdx, pos, played);
+    advanceTrickIfComplete(deal, state);
+  }
+}
+
+function playSingleDeal(deal, bankerAlgo, idleAlgo, hintOpts = {}) {
+  const state = createDealState(deal);
+  const trace = createLegTrace();
+  const onDecision = (ctx) => {
+    recordQuadrantTrace(trace, ctx.state, ctx.pos, ctx.isBankerTeam, ctx.res);
   };
-  let dealsWithQuadrant = { blowout: 0, specialGiveUp: 0, q1: 0, q2: 0, q3: 0 };
-
-  for (const deal of deals) {
-    // 局 1：A 坐庄，B 坐闲
-    const m1 = playSingleDeal(deal, algoA, algoB, hintOpts);
-    // 局 2：B 坐庄，A 坐闲
-    const m2 = playSingleDeal(deal, algoB, algoA, hintOpts);
-
-    const aNet = (m1.bankerPayoff + m2.idlePayoff) / 2;
-    const bNet = (m1.idlePayoff + m2.bankerPayoff) / 2;
-    const diff = aNet - bNet;
-    totalDiff += diff;
-    diffs.push(diff);
-    if (diff > 0.001) winDeals++;
-    else if (Math.abs(diff) <= 0.001) tieDeals++;
-
-    // 子人群统计（基于局1庄家视角）
-    bankerTotal++;
-    if (!m1.kouDi) bankerKeepBottom++;
-    idleTotal++;
-    if (m1.kouDi) idleKouDi++;
-    break120Total++;
-    if (m1.finalIdleScore >= 120) break120++;
-    if (deal.bottomBigJokers > 0) {
-      bigJokerDiffSum += diff;
-      bigJokerCount++;
-    }
-
-    // V5-B 全局象限可达性频次表累加
-    for (const [qlabel, count] of Object.entries(m1.quadrantDecisionCounts)) {
-      if (count > 0 && globalQuadrantFreq[qlabel] !== undefined) {
-        globalQuadrantFreq[qlabel] += count;
-        dealsWithQuadrant[qlabel]++;
-      }
-    }
-    // blowout 阵营×墩数段累加
-    for (const side of ['banker', 'idle']) {
-      for (const seg of ['early', 'mid', 'late']) {
-        globalBlowoutStats[side][seg] += m1.blowoutStats[side][seg];
-      }
-    }
-
-    // V5-B 多标签非平局归因：对每个象限X统计「含≥1次象限X的非平局副」
-    if (Math.abs(diff) > 0.001) { // 非平局
-      for (const [qlabel, count] of Object.entries(m1.quadrantDecisionCounts)) {
-        if (count > 0) {
-          if (!multiLabelStats[qlabel]) {
-            multiLabelStats[qlabel] = { diffs: [], winDeals: 0, lossDeals: 0 };
-          }
-          multiLabelStats[qlabel].diffs.push(diff);
-          if (diff > 0) multiLabelStats[qlabel].winDeals++;
-          else multiLabelStats[qlabel].lossDeals++;
-        }
-      }
-      // 末盘5墩象限分桶
-      if (m1.last5DuelQuadrants && m1.last5DuelQuadrants.length > 0) {
-        const last5Quadrants = [...new Set(m1.last5DuelQuadrants)]; // 去重
-        for (const qlabel of last5Quadrants) {
-          if (!last5Stats[qlabel]) {
-            last5Stats[qlabel] = { diffs: [], winDeals: 0, lossDeals: 0 };
-          }
-          last5Stats[qlabel].diffs.push(diff);
-          if (diff > 0) last5Stats[qlabel].winDeals++;
-          else last5Stats[qlabel].lossDeals++;
-        }
-      }
-    }
-  }
-
-  const n = deals.length;
-  const avgDiff = totalDiff / n;
-  // SE / t-stat
-  const mean = avgDiff;
-  const variance = diffs.reduce((s, d) => s + (d - mean) ** 2, 0) / Math.max(1, n - 1);
-  const std = Math.sqrt(variance);
-  const se = std / Math.sqrt(n);
-  const tStat = se > 0 ? avgDiff / se : 0;
-
-  // 符号检验 p 值（正态近似，排除 tie）
-  const nNonTie = winDeals + (n - winDeals - tieDeals);
-  const signPValue = nNonTie > 0 ? (() => {
-    const k = winDeals;
-    const mu = nNonTie / 2;
-    const sigma = Math.sqrt(nNonTie) / 2;
-    const z = sigma > 0 ? (k - mu) / sigma : 0;
-    // 双侧 p 值近似
-    return 2 * (1 - normalCDF(Math.abs(z)));
-  })() : 1.0;
-
-  // V5-B 稳健统计辅助函数
-  function computeRobustStats(diffsArr) {
-    if (diffsArr.length === 0) return null;
-    const sorted = [...diffsArr].sort((a, b) => a - b);
-    const n = sorted.length;
-    const median = n % 2 === 1 ? sorted[Math.floor(n / 2)] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
-    // 截尾均值（去最极端1-2副）
-    const trimCount = Math.min(2, Math.floor(n * 0.05));
-    const trimmed = sorted.slice(trimCount, n - trimCount);
-    const trimmedMean = trimmed.length > 0 ? trimmed.reduce((s, d) => s + d, 0) / trimmed.length : median;
-    const maxContribution = Math.max(Math.abs(sorted[0]), Math.abs(sorted[n - 1]));
-    return { median, trimmedMean, maxContribution };
-  }
-
-  // V5-B 多标签非平局归因统计
-  const multiLabelBuckets = {};
-  for (const [qlabel, stats] of Object.entries(multiLabelStats)) {
-    const qn = stats.diffs.length;
-    if (qn === 0) continue;
-    const qAvgDiff = stats.diffs.reduce((s, d) => s + d, 0) / qn;
-    const qVariance = stats.diffs.reduce((s, d) => s + (d - qAvgDiff) ** 2, 0) / Math.max(1, qn - 1);
-    const qStd = Math.sqrt(qVariance);
-    const qSe = qStd / Math.sqrt(qn);
-    const qTStat = qSe > 0 ? qAvgDiff / qSe : 0;
-    const robust = computeRobustStats(stats.diffs);
-    multiLabelBuckets[qlabel] = {
-      avgDiff: qAvgDiff,
-      deals: qn,
-      winDeals: stats.winDeals,
-      lossDeals: stats.lossDeals,
-      se: qSe,
-      tStat: qTStat,
-      median: robust.median,
-      trimmedMean: robust.trimmedMean,
-      maxContribution: robust.maxContribution
-    };
-  }
-
-  // V5-B 末盘5墩象限分桶统计
-  const last5Buckets = {};
-  for (const [qlabel, stats] of Object.entries(last5Stats)) {
-    const qn = stats.diffs.length;
-    if (qn === 0) continue;
-    const qAvgDiff = stats.diffs.reduce((s, d) => s + d, 0) / qn;
-    const qVariance = stats.diffs.reduce((s, d) => s + (d - qAvgDiff) ** 2, 0) / Math.max(1, qn - 1);
-    const qStd = Math.sqrt(qVariance);
-    const qSe = qStd / Math.sqrt(qn);
-    const qTStat = qSe > 0 ? qAvgDiff / qSe : 0;
-    const robust = computeRobustStats(stats.diffs);
-    last5Buckets[qlabel] = {
-      avgDiff: qAvgDiff,
-      deals: qn,
-      winDeals: stats.winDeals,
-      lossDeals: stats.lossDeals,
-      se: qSe,
-      tStat: qTStat,
-      median: robust.median,
-      trimmedMean: robust.trimmedMean,
-      maxContribution: robust.maxContribution
-    };
-  }
-
+  playFromState(
+    deal,
+    state,
+    (pos, isBankerTeam) => (isBankerTeam ? bankerAlgo : idleAlgo),
+    hintOpts,
+    onDecision
+  );
+  const fin = finalizeDeal(deal, state);
   return {
-    algoA,
-    algoB,
-    deals: n,
-    avgDiff,
-    winDeals,
-    tieDeals,
-    lossDeals: n - winDeals - tieDeals,
-    elapsedMs: Date.now() - start,
-    // 新增统计指标
-    std,
-    se,
-    tStat,
-    signPValue,
-    bankerKeepBottomRate: bankerTotal > 0 ? bankerKeepBottom / bankerTotal : 0,
-    idleKouDiRate: idleTotal > 0 ? idleKouDi / idleTotal : 0,
-    break120Rate: break120Total > 0 ? break120 / break120Total : 0,
-    bigJokerAvgDiff: bigJokerCount > 0 ? bigJokerDiffSum / bigJokerCount : null,
-    bigJokerCount,
-    // V5-B 新统计指标
-    median: computeRobustStats(diffs)?.median ?? null,
-    trimmedMean: computeRobustStats(diffs)?.trimmedMean ?? null,
-    maxContribution: computeRobustStats(diffs)?.maxContribution ?? null,
-    multiLabelBuckets,  // 多标签非平局归因
-    last5Buckets,       // 末盘5墩象限分桶
-    globalQuadrantFreq, // 全局象限可达性频次表
-    globalBlowoutStats, // blowout 阵营×墩数段拆分
-    dealsWithQuadrant   // 含≥1次该象限的副数
+    finalIdleScore: fin.finalIdleScore,
+    kouDi: fin.kouDi,
+    bankerPayoff: fin.bankerPayoff,
+    idlePayoff: fin.idlePayoff,
+    quadrantDecisionCounts: trace.quadrantDecisionCounts,
+    blowoutStats: trace.blowoutStats,
+    blowoutNearMiss: trace.blowoutNearMiss
   };
 }
 
-// 标准正态分布 CDF 近似
+function normalizeCardIds(ids) {
+  return (Array.isArray(ids) ? ids : []).map(String).sort();
+}
+
+function cardIdSetsEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function resolveDivergenceLabel(candidateAlgo, candRes) {
+  const label = candRes && candRes.analysis ? candRes.analysis.quadrantLabel : null;
+  if (V5B_QUADRANT_ALGOS.has(String(candidateAlgo || '').toLowerCase())) {
+    if (!QUADRANT_LABEL_SET.has(label)) {
+      throw new Error(`V5-B 候选 ${candidateAlgo} 的分歧点缺少合法 quadrantLabel（实际=${String(label)}）`);
+    }
+    return label;
+  }
+  return QUADRANT_LABEL_SET.has(label) ? label : 'none';
+}
+
+function computeDivergenceTradeoff(player, gs) {
+  const memory = buildPublicMemory(player, gs);
+  const situation = analyzeScoreSituation(player, gs, memory);
+  const tradeoff = computeBottomVsScoreTradeoff(player, gs, memory, situation, resolveWeights({}));
+  return {
+    idleReach120Prob: tradeoff.idleReach120Prob,
+    keepBottomProb: tradeoff.keepBottomProb,
+    bottomValueFactor: tradeoff.bottomValueFactor,
+    dynamicScoreStakes: tradeoff.dynamicScoreStakes,
+    bottomProtectWeight: tradeoff.bottomProtectWeight
+  };
+}
+
+function playLockstepComparison(deal, candidateAlgo, baselineAlgo, candidateIsBanker, hintOpts = {}) {
+  const lockstepOpts = {
+    ...hintOpts,
+    worldCount: hintOpts.worldCount ?? 8,
+    maxThinkMs: Number.MAX_SAFE_INTEGER
+  };
+  const candidateOnBankerTeam = Boolean(candidateIsBanker);
+  const isCandidateControlled = (isBankerTeam) => isBankerTeam === candidateOnBankerTeam;
+  const trace = createLegTrace();
+  const onDecision = (ctx) => {
+    recordQuadrantTrace(trace, ctx.state, ctx.pos, ctx.isBankerTeam, ctx.res);
+  };
+  const state = createDealState(deal);
+
+  while (state.trick < 39) {
+    if (state.off === 0 && state.hands[SEAT_TURN_ORDER[state.leaderIdx]].length === 0) break;
+    const seatIdx = (state.leaderIdx + state.off) % 4;
+    const pos = SEAT_TURN_ORDER[seatIdx];
+    const isBankerTeam = pos === 'top' || pos === 'bottom';
+    const { gs, player } = buildDecisionSnapshot(deal, state, pos);
+
+    if (!isCandidateControlled(isBankerTeam)) {
+      const res = callAlgoHint(baselineAlgo, player, gs, lockstepOpts);
+      onDecision({ state, pos, seatIdx, isBankerTeam, res });
+      const played = selectPlayedCards(state.hands[pos], res);
+      applyPlayedCards(deal, state, seatIdx, pos, played);
+      advanceTrickIfComplete(deal, state);
+      continue;
+    }
+
+    const candRes = callAlgoHint(candidateAlgo, player, gs, lockstepOpts);
+    const baseRes = callAlgoHint(baselineAlgo, player, gs, lockstepOpts);
+    const candIds = normalizeCardIds(candRes.cardIds);
+    const baseIds = normalizeCardIds(baseRes.cardIds);
+
+    if (cardIdSetsEqual(candIds, baseIds)) {
+      onDecision({ state, pos, seatIdx, isBankerTeam, res: candRes });
+      const played = selectPlayedCards(state.hands[pos], candRes);
+      applyPlayedCards(deal, state, seatIdx, pos, played);
+      advanceTrickIfComplete(deal, state);
+      continue;
+    }
+
+    const quadrantLabel = resolveDivergenceLabel(candidateAlgo, candRes);
+    const firstDivergence = {
+      trick: state.trick,
+      pos,
+      seatIdx,
+      isBankerTeam,
+      quadrantLabel,
+      candCardIds: [...candRes.cardIds],
+      baseCardIds: [...baseRes.cardIds],
+      idleScore: state.idleScore,
+      handLen: state.hands[pos].length,
+      bankerScore: state.bankerScore,
+      candidateIsBanker: candidateOnBankerTeam,
+      tradeoff: computeDivergenceTradeoff(player, gs)
+    };
+    onDecision({ state, pos, seatIdx, isBankerTeam, res: candRes });
+
+    const stateCand = cloneDealState(state);
+    const stateBase = cloneDealState(state);
+
+    const playedCand = selectPlayedCards(stateCand.hands[pos], candRes);
+    applyPlayedCards(deal, stateCand, seatIdx, pos, playedCand);
+    advanceTrickIfComplete(deal, stateCand);
+    playFromState(
+      deal,
+      stateCand,
+      (p, ib) => (isCandidateControlled(ib) ? candidateAlgo : baselineAlgo),
+      lockstepOpts,
+      onDecision
+    );
+
+    const playedBase = selectPlayedCards(stateBase.hands[pos], baseRes);
+    applyPlayedCards(deal, stateBase, seatIdx, pos, playedBase);
+    advanceTrickIfComplete(deal, stateBase);
+    playFromState(deal, stateBase, () => baselineAlgo, lockstepOpts, null);
+
+    const finalCand = finalizeDeal(deal, stateCand);
+    const finalBase = finalizeDeal(deal, stateBase);
+    const candPayoff = candidateOnBankerTeam ? finalCand.bankerPayoff : finalCand.idlePayoff;
+    const basePayoff = candidateOnBankerTeam ? finalBase.bankerPayoff : finalBase.idlePayoff;
+
+    return {
+      candidateIsBanker: candidateOnBankerTeam,
+      firstDivergence,
+      candPayoff,
+      basePayoff,
+      halfDiff: candPayoff - basePayoff,
+      finalIdleScore: finalCand.finalIdleScore,
+      kouDi: finalCand.kouDi,
+      trace
+    };
+  }
+
+  const finalState = finalizeDeal(deal, state);
+  const candPayoff = candidateOnBankerTeam ? finalState.bankerPayoff : finalState.idlePayoff;
+  return {
+    candidateIsBanker: candidateOnBankerTeam,
+    firstDivergence: null,
+    candPayoff,
+    basePayoff: candPayoff,
+    halfDiff: 0,
+    finalIdleScore: finalState.finalIdleScore,
+    kouDi: finalState.kouDi,
+    trace
+  };
+}
+
 function normalCDF(x) {
   const a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741, a4 = -1.453152027, a5 = 1.061405429;
   const p = 0.3275911;
@@ -425,56 +476,435 @@ function normalCDF(x) {
   return 0.5 * (1.0 + sign * y);
 }
 
+function computeSignTestP(winCount, nonTieCount) {
+  if (nonTieCount <= 0) return 1.0;
+  const mu = nonTieCount / 2;
+  const sigma = Math.sqrt(nonTieCount) / 2;
+  const z = sigma > 0 ? (winCount - mu) / sigma : 0;
+  return 2 * (1 - normalCDF(Math.abs(z)));
+}
+
+function quantileSorted(sorted, p) {
+  const n = sorted.length;
+  if (n === 0) return null;
+  if (n === 1) return sorted[0];
+  const pos = (n - 1) * p;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+}
+
+function computeDiffsSummary(values) {
+  const n = values.length;
+  if (n === 0) {
+    return {
+      n: 0,
+      avgDiff: null,
+      std: null,
+      se: null,
+      tStat: null,
+      median: null,
+      trimmedMean: null,
+      maxContribution: null,
+      p5: null,
+      p95: null,
+      bigLossCount: 0,
+      bigLossRate: 0
+    };
+  }
+  const avgDiff = values.reduce((s, d) => s + d, 0) / n;
+  const variance = values.reduce((s, d) => s + (d - avgDiff) ** 2, 0) / Math.max(1, n - 1);
+  const std = Math.sqrt(variance);
+  const se = std / Math.sqrt(n);
+  const tStat = se > 0 ? avgDiff / se : 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const median = n % 2 === 1 ? sorted[Math.floor(n / 2)] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+  const trimCount = Math.floor(n * 0.05);
+  const trimmed = trimCount > 0 && n - trimCount * 2 > 0 ? sorted.slice(trimCount, n - trimCount) : sorted;
+  const trimmedMean = trimmed.reduce((s, d) => s + d, 0) / trimmed.length;
+  const maxContribution = Math.max(Math.abs(sorted[0]), Math.abs(sorted[n - 1]));
+  const p5 = quantileSorted(sorted, 0.05);
+  const p95 = quantileSorted(sorted, 0.95);
+  const bigLossCount = values.filter(d => d <= BIG_LOSS_THRESHOLD).length;
+  return {
+    n,
+    avgDiff,
+    std,
+    se,
+    tStat,
+    median,
+    trimmedMean,
+    maxContribution,
+    p5,
+    p95,
+    bigLossCount,
+    bigLossRate: bigLossCount / n
+  };
+}
+
+function accumulateLegDiagnostics(acc, leg, dealLabels) {
+  for (const qlabel of VALID_QUADRANT_LABELS) {
+    const count = leg.quadrantDecisionCounts[qlabel] || 0;
+    if (count > 0) {
+      acc.globalQuadrantFreq[qlabel] += count;
+      dealLabels.add(qlabel);
+    }
+  }
+  for (const side of ['banker', 'idle']) {
+    for (const seg of ['early', 'mid', 'late']) {
+      acc.globalBlowoutStats[side][seg] += leg.blowoutStats[side][seg];
+    }
+  }
+  acc.blowoutNearMiss.idleBankerZeroAndNoHandScore += leg.blowoutNearMiss.idleBankerZeroAndNoHandScore;
+  acc.blowoutNearMiss.bankerIdleZeroLate += leg.blowoutNearMiss.bankerIdleZeroLate;
+}
+
+function buildDiagnosticsAccumulator() {
+  return {
+    globalQuadrantFreq: createEmptyQuadrantCounts(),
+    globalBlowoutStats: createEmptyBlowoutStats(),
+    dealsWithQuadrant: createEmptyQuadrantCounts(),
+    blowoutNearMiss: createEmptyNearMiss()
+  };
+}
+
+function finalizeCommonMatchupResult(params) {
+  const { algoA, algoB, deals, diffs, winDeals, tieDeals, start, subStats, diag, lockstep } = params;
+  const n = deals;
+  const summary = computeDiffsSummary(diffs);
+  const lossDeals = n - winDeals - tieDeals;
+  return {
+    algoA,
+    algoB,
+    deals: n,
+    avgDiff: summary.avgDiff,
+    winDeals,
+    tieDeals,
+    lossDeals,
+    elapsedMs: Date.now() - start,
+    std: summary.std,
+    se: summary.se,
+    tStat: summary.tStat,
+    signPValue: computeSignTestP(winDeals, winDeals + lossDeals),
+    bankerKeepBottomRate: subStats.bankerTotal > 0 ? subStats.bankerKeepBottom / subStats.bankerTotal : 0,
+    idleKouDiRate: subStats.idleTotal > 0 ? subStats.idleKouDi / subStats.idleTotal : 0,
+    break120Rate: subStats.break120Total > 0 ? subStats.break120 / subStats.break120Total : 0,
+    bigJokerAvgDiff: subStats.bigJokerCount > 0 ? subStats.bigJokerDiffSum / subStats.bigJokerCount : null,
+    bigJokerCount: subStats.bigJokerCount,
+    median: summary.median,
+    trimmedMean: summary.trimmedMean,
+    maxContribution: summary.maxContribution,
+    p5: summary.p5,
+    p95: summary.p95,
+    bigLossDeals: summary.bigLossCount,
+    bigLossRate: summary.bigLossRate,
+    globalQuadrantFreq: diag.globalQuadrantFreq,
+    globalBlowoutStats: diag.globalBlowoutStats,
+    dealsWithQuadrant: diag.dealsWithQuadrant,
+    blowoutNearMiss: diag.blowoutNearMiss,
+    lockstep
+  };
+}
+
+function runDuplicateMatchup(deals, algoA, algoB, hintOpts = {}) {
+  const start = Date.now();
+  let winDeals = 0;
+  let tieDeals = 0;
+  const diffs = [];
+  const subStats = {
+    bankerKeepBottom: 0, bankerTotal: 0,
+    idleKouDi: 0, idleTotal: 0,
+    break120: 0, break120Total: 0,
+    bigJokerDiffSum: 0, bigJokerCount: 0
+  };
+  const diag = buildDiagnosticsAccumulator();
+
+  for (const deal of deals) {
+    const m1 = playSingleDeal(deal, algoA, algoB, hintOpts);
+    const m2 = playSingleDeal(deal, algoB, algoA, hintOpts);
+
+    const aNet = (m1.bankerPayoff + m2.idlePayoff) / 2;
+    const bNet = (m1.idlePayoff + m2.bankerPayoff) / 2;
+    const diff = aNet - bNet;
+    diffs.push(diff);
+    if (diff > 0.001) winDeals++;
+    else if (Math.abs(diff) <= 0.001) tieDeals++;
+
+    subStats.bankerTotal++;
+    if (!m1.kouDi) subStats.bankerKeepBottom++;
+    subStats.idleTotal++;
+    if (m1.kouDi) subStats.idleKouDi++;
+    subStats.break120Total++;
+    if (m1.finalIdleScore >= 120) subStats.break120++;
+    if (getDealBottomBigJokers(deal) > 0) {
+      subStats.bigJokerDiffSum += diff;
+      subStats.bigJokerCount++;
+    }
+
+    const dealLabels = new Set();
+    accumulateLegDiagnostics(diag, m1, dealLabels);
+    accumulateLegDiagnostics(diag, m2, dealLabels);
+    for (const qlabel of dealLabels) diag.dealsWithQuadrant[qlabel]++;
+  }
+
+  return finalizeCommonMatchupResult({
+    algoA,
+    algoB,
+    deals: deals.length,
+    diffs,
+    winDeals,
+    tieDeals,
+    start,
+    subStats,
+    diag,
+    lockstep: null
+  });
+}
+
+function runDuplicateMatchupLockstep(deals, algoA, algoB, hintOpts = {}) {
+  const start = Date.now();
+  const lockstepOpts = {
+    ...hintOpts,
+    worldCount: hintOpts.worldCount ?? 8,
+    maxThinkMs: Number.MAX_SAFE_INTEGER
+  };
+  let winDeals = 0;
+  let tieDeals = 0;
+  const diffs = [];
+  const subStats = {
+    bankerKeepBottom: 0, bankerTotal: 0,
+    idleKouDi: 0, idleTotal: 0,
+    break120: 0, break120Total: 0,
+    bigJokerDiffSum: 0, bigJokerCount: 0
+  };
+  const diag = buildDiagnosticsAccumulator();
+  const bucketLegs = {};
+  for (const label of BUCKET_LABEL_ORDER) bucketLegs[label] = [];
+  let noDivergenceCount = 0;
+  const bigLossCandidates = [];
+
+  for (let idx = 0; idx < deals.length; idx++) {
+    const deal = deals[idx];
+    const legBanker = playLockstepComparison(deal, algoA, algoB, true, lockstepOpts);
+    const legIdle = playLockstepComparison(deal, algoA, algoB, false, lockstepOpts);
+
+    for (const leg of [legBanker, legIdle]) {
+      if (leg.firstDivergence === null) {
+        assert.strictEqual(
+          Math.abs(leg.halfDiff) < 1e-9,
+          true,
+          `断言A失败：deal#${deal.id} 无分歧单向局 halfDiff=${leg.halfDiff} 必须为 0`
+        );
+      }
+    }
+
+    if (idx < 8) {
+      const m1 = playSingleDeal(deal, algoA, algoB, lockstepOpts);
+      const m2 = playSingleDeal(deal, algoB, algoA, lockstepOpts);
+      const baseLine = playSingleDeal(deal, algoB, algoB, lockstepOpts);
+      assert.strictEqual(
+        legBanker.candPayoff,
+        m1.bankerPayoff,
+        `断言A失败：deal#${deal.id} 庄局 candPayoff 与 playSingleDeal 不一致`
+      );
+      assert.strictEqual(
+        legBanker.basePayoff,
+        baseLine.bankerPayoff,
+        `断言A失败：deal#${deal.id} 庄局 basePayoff 与全基线 playSingleDeal 不一致`
+      );
+      assert.strictEqual(
+        legIdle.candPayoff,
+        m2.idlePayoff,
+        `断言A失败：deal#${deal.id} 闲局 candPayoff 与 playSingleDeal 不一致`
+      );
+      assert.strictEqual(
+        legIdle.basePayoff,
+        baseLine.idlePayoff,
+        `断言A失败：deal#${deal.id} 闲局 basePayoff 与全基线 playSingleDeal 不一致`
+      );
+      const legacyDiff = (m1.bankerPayoff + m2.idlePayoff) / 2 - (m1.idlePayoff + m2.bankerPayoff) / 2;
+      assert.strictEqual(
+        legBanker.halfDiff + legIdle.halfDiff,
+        legacyDiff,
+        `断言A失败：deal#${deal.id} lockstep 复式 diff 与历史基准不一致`
+      );
+    }
+
+    const diff = legBanker.halfDiff + legIdle.halfDiff;
+    diffs.push(diff);
+    if (diff > 0.001) winDeals++;
+    else if (Math.abs(diff) <= 0.001) tieDeals++;
+
+    subStats.bankerTotal++;
+    if (!legBanker.kouDi) subStats.bankerKeepBottom++;
+    subStats.idleTotal++;
+    if (legBanker.kouDi) subStats.idleKouDi++;
+    subStats.break120Total++;
+    if (legBanker.finalIdleScore >= 120) subStats.break120++;
+    if (getDealBottomBigJokers(deal) > 0) {
+      subStats.bigJokerDiffSum += diff;
+      subStats.bigJokerCount++;
+    }
+
+    const dealLabels = new Set();
+    for (const leg of [legBanker, legIdle]) {
+      const fd = leg.firstDivergence;
+      if (fd === null) {
+        noDivergenceCount++;
+      } else {
+        const label = fd.quadrantLabel;
+        bucketLegs[label].push({ halfDiff: leg.halfDiff });
+        if (leg.halfDiff <= BIG_LOSS_THRESHOLD) {
+          bigLossCandidates.push({
+            dealId: deal.id,
+            candidateIsBanker: leg.candidateIsBanker,
+            pos: fd.pos,
+            trick: fd.trick,
+            quadrantLabel: label,
+            idleScore: fd.idleScore,
+            handLen: fd.handLen,
+            tradeoff: fd.tradeoff,
+            halfDiff: leg.halfDiff
+          });
+        }
+      }
+      accumulateLegDiagnostics(diag, leg.trace, dealLabels);
+    }
+    for (const qlabel of dealLabels) diag.dealsWithQuadrant[qlabel]++;
+  }
+
+  const lockstepBuckets = {};
+  for (const label of BUCKET_LABEL_ORDER) {
+    const legs = bucketLegs[label];
+    if (legs.length === 0) continue;
+    const allDiffs = legs.map(l => l.halfDiff);
+    const nonTieDiffs = allDiffs.filter(d => Math.abs(d) > 1e-9);
+    const summary = computeDiffsSummary(nonTieDiffs);
+    const winLegs = nonTieDiffs.filter(d => d > 0).length;
+    const lossLegs = nonTieDiffs.filter(d => d < 0).length;
+    lockstepBuckets[label] = {
+      label,
+      n: allDiffs.length,
+      nonTie: nonTieDiffs.length,
+      ties: allDiffs.length - nonTieDiffs.length,
+      avgDiff: summary.avgDiff,
+      median: summary.median,
+      trimmedMean: summary.trimmedMean,
+      se: summary.se,
+      tStat: summary.tStat,
+      signPValue: computeSignTestP(winLegs, nonTieDiffs.length),
+      winLegs,
+      lossLegs,
+      bigLossLegs: summary.bigLossCount,
+      smallSample: nonTieDiffs.length < 30
+    };
+  }
+
+  const bucketLegTotal = Object.values(lockstepBuckets).reduce((s, b) => s + b.n, 0);
+  assert.strictEqual(
+    noDivergenceCount + bucketLegTotal,
+    deals.length * 2,
+    `断言B失败：无分歧桶(${noDivergenceCount}) + 各桶(${bucketLegTotal}) !== 单向局总数(${deals.length * 2})`
+  );
+
+  bigLossCandidates.sort((a, b) => a.halfDiff - b.halfDiff);
+  const bigLossTop5 = bigLossCandidates.slice(0, 5);
+
+  return finalizeCommonMatchupResult({
+    algoA,
+    algoB,
+    deals: deals.length,
+    diffs,
+    winDeals,
+    tieDeals,
+    start,
+    subStats,
+    diag,
+    lockstep: {
+      buckets: lockstepBuckets,
+      noDivergenceCount,
+      totalLegs: deals.length * 2,
+      bigLossTop5
+    }
+  });
+}
+
+function fmtNumber(value, digits = 2) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return 'N/A';
+  return Number(value).toFixed(digits);
+}
+
+function appendStatsLines(line, r) {
+  const winRate = (r.winDeals / Math.max(1, r.winDeals + r.lossDeals)) * 100;
+  line += `\n    SE=${r.se.toFixed(3)} t=${r.tStat.toFixed(2)} 符号检验p=${r.signPValue.toFixed(3)} 胜率=${winRate.toFixed(1)}%`;
+  line += `\n    稳健统计: 中位数=${fmtNumber(r.median)} 截尾均值=${fmtNumber(r.trimmedMean)} 单副最大贡献=${fmtNumber(r.maxContribution)} P5=${fmtNumber(r.p5)} P95=${fmtNumber(r.p95)} 大输局(<=${BIG_LOSS_THRESHOLD})=${r.bigLossDeals ?? 0}副(${((r.bigLossRate ?? 0) * 100).toFixed(1)}%)`;
+  line += `\n    庄家保底率=${(r.bankerKeepBottomRate * 100).toFixed(1)}% 闲家抠底率=${(r.idleKouDiRate * 100).toFixed(1)}% 破120率=${(r.break120Rate * 100).toFixed(1)}%`;
+  if (r.bigJokerAvgDiff !== null) {
+    const bjSign = r.bigJokerAvgDiff >= 0 ? '+' : '';
+    line += `\n    含大王底牌局(${r.bigJokerCount}副): ${bjSign}${r.bigJokerAvgDiff.toFixed(2)}`;
+  }
+
+  if (r.globalQuadrantFreq) {
+    line += '\n    [象限可达性频次]';
+    for (const qlabel of VALID_QUADRANT_LABELS) {
+      const count = r.globalQuadrantFreq[qlabel] ?? 0;
+      line += `\n      ${qlabel}: ${count}次决策 (${r.dealsWithQuadrant?.[qlabel] ?? 0}副)`;
+    }
+    const blowoutCount = r.globalQuadrantFreq.blowout ?? 0;
+    if (blowoutCount > 0 && r.globalBlowoutStats) {
+      line += '\n    [blowout 阵营×墩数段]';
+      for (const side of ['banker', 'idle']) {
+        for (const seg of ['early', 'mid', 'late']) {
+          const cnt = r.globalBlowoutStats[side][seg];
+          if (cnt > 0) line += `\n      ${side}.${seg}: ${cnt}次`;
+        }
+      }
+    }
+    if (blowoutCount === 0) {
+      const nm = r.blowoutNearMiss || createEmptyNearMiss();
+      line += '\n    [blowout 零覆盖语义拆分]';
+      line += '\n      结构判定: 结构可达（非死分支；已由 npm run test:quadrant 合成局可达性回归验证）';
+      line += `\n      实战证据: 闲家侧近触发(bankerScore===0 且己方手分===0) 决策数=${nm.idleBankerZeroAndNoHandScore}；庄家侧近触发(idleScore===0 且 tricksLeft<=12) 决策数=${nm.bankerIdleZeroLate}`;
+      line += '\n      覆盖判定: 结构可达·实战零覆盖（非结构不可达）';
+    }
+  }
+
+  if (r.lockstep) {
+    const ls = r.lockstep;
+    line += `\n    [决策级首个分歧点互斥归因] (粒度=单向局 庄局+闲局；桶内效应统计基于非平局单向局；覆盖断言通过 ${ls.totalLegs} 局)`;
+    line += `\n      无分歧桶: n=${ls.noDivergenceCount} (halfDiff 恒 0 断言通过)`;
+    for (const label of BUCKET_LABEL_ORDER) {
+      if (label === 'none' && !ls.buckets[label]) continue;
+      const b = ls.buckets[label];
+      if (!b) {
+        line += `\n      ${label}: n=0 非平局=0 [样本不足(<30), 不可归因]`;
+        continue;
+      }
+      const bSign = (b.avgDiff ?? 0) >= 0 ? '+' : '';
+      let row = `\n      ${label}: n=${b.n} 非平局=${b.nonTie} avgDiff=${b.avgDiff === null ? 'N/A' : `${bSign}${b.avgDiff.toFixed(2)}`} 中位数=${fmtNumber(b.median)} 截尾=${fmtNumber(b.trimmedMean)} SE=${fmtNumber(b.se, 3)} t=${fmtNumber(b.tStat, 2)} 符号检验p=${b.signPValue.toFixed(3)} 胜/负=${b.winLegs}/${b.lossLegs} 大输(<=${BIG_LOSS_THRESHOLD})=${b.bigLossLegs}`;
+      if (b.smallSample) row += ' [样本不足(<30), 不可归因]';
+      line += row;
+    }
+    line += `\n    [大输局 Top-5 首个分歧点快照 (halfDiff <= ${BIG_LOSS_THRESHOLD})]`;
+    if (ls.bigLossTop5.length === 0) {
+      line += '\n      无';
+    } else {
+      ls.bigLossTop5.forEach((s, i) => {
+        const t = s.tradeoff || {};
+        line += `\n      ${i + 1}. deal#${s.dealId} ${s.candidateIsBanker ? '庄局' : '闲局'} pos=${s.pos} trick=${s.trick} 象限=${s.quadrantLabel} idleScore=${s.idleScore} handLen=${s.handLen} idleReach120Prob=${fmtNumber(t.idleReach120Prob)} keepBottomProb=${fmtNumber(t.keepBottomProb)} bottomValueFactor=${fmtNumber(t.bottomValueFactor)} halfDiff=${s.halfDiff.toFixed(2)}`;
+      });
+    }
+  }
+  return line;
+}
+
 function printMatchupRow(r) {
   const sign = r.avgDiff >= 0 ? '+' : '';
-  const statsMode = process.env.BENCH_STATS === '1' || process.env.BENCH_PAIRS;
+  const statsMode = process.env.BENCH_STATS === '1' || Boolean(process.env.BENCH_PAIRS) || process.env.BENCH_LOCKSTEP === '1';
   let line = `  ${r.algoA.padEnd(8)} vs ${r.algoB.padEnd(8)} | 场均净胜分差: ${sign}${r.avgDiff.toFixed(2).padStart(6)} | 胜/平/负副数: ${r.winDeals}/${r.tieDeals}/${r.lossDeals} | 耗时: ${r.elapsedMs}ms`;
   if (statsMode && r.se !== undefined) {
-    line += `\n    SE=${r.se.toFixed(3)} t=${r.tStat.toFixed(2)} 符号检验p=${r.signPValue.toFixed(3)} 胜率=${((r.winDeals / Math.max(1, r.winDeals + r.lossDeals)) * 100).toFixed(1)}%`;
-    line += `\n    稳健统计: 中位数=${r.median?.toFixed(2) ?? 'N/A'} 截尾均值=${r.trimmedMean?.toFixed(2) ?? 'N/A'} 单副最大贡献=${r.maxContribution?.toFixed(2) ?? 'N/A'}`;
-    line += `\n    庄家保底率=${(r.bankerKeepBottomRate * 100).toFixed(1)}% 闲家抠底率=${(r.idleKouDiRate * 100).toFixed(1)}% 破120率=${(r.break120Rate * 100).toFixed(1)}%`;
-    if (r.bigJokerAvgDiff !== null) {
-      const bjSign = r.bigJokerAvgDiff >= 0 ? '+' : '';
-      line += `\n    含大王底牌局(${r.bigJokerCount}副): ${bjSign}${r.bigJokerAvgDiff.toFixed(2)}`;
-    }
-
-    // V5-B 全局象限可达性频次表
-    if (r.globalQuadrantFreq) {
-      line += '\n    [象限可达性频次]';
-      for (const [qlabel, count] of Object.entries(r.globalQuadrantFreq)) {
-        if (count > 0) {
-          line += `\n      ${qlabel}: ${count}次决策 (${r.dealsWithQuadrant?.[qlabel] ?? 0}副)`;
-        }
-      }
-      // blowout 阵营×墩数段拆分
-      if (r.globalBlowoutStats) {
-        line += '\n    [blowout 阵营×墩数段]';
-        for (const side of ['banker', 'idle']) {
-          for (const seg of ['early', 'mid', 'late']) {
-            const cnt = r.globalBlowoutStats[side][seg];
-            if (cnt > 0) line += `\n      ${side}.${seg}: ${cnt}次`;
-          }
-        }
-      }
-    }
-
-    // V5-B 多标签非平局归因
-    if (r.multiLabelBuckets && Object.keys(r.multiLabelBuckets).length > 0) {
-      line += '\n    [多标签非平局归因]';
-      for (const [qlabel, qstats] of Object.entries(r.multiLabelBuckets)) {
-        const qSign = qstats.avgDiff >= 0 ? '+' : '';
-        line += `\n      ${qlabel}: avgDiff=${qSign}${qstats.avgDiff.toFixed(2)} (${qstats.deals}副) SE=${qstats.se.toFixed(3)} t=${qstats.tStat.toFixed(2)} 中位数=${qstats.median?.toFixed(2)} 截尾=${qstats.trimmedMean?.toFixed(2)} 最大=${qstats.maxContribution?.toFixed(2)} ${qstats.winDeals}/${qstats.lossDeals}`;
-      }
-    }
-
-    // V5-B 末盘5墩象限分桶
-    if (r.last5Buckets && Object.keys(r.last5Buckets).length > 0) {
-      line += '\n    [末盘5墩象限分桶]';
-      for (const [qlabel, qstats] of Object.entries(r.last5Buckets)) {
-        const qSign = qstats.avgDiff >= 0 ? '+' : '';
-        line += `\n      ${qlabel}: avgDiff=${qSign}${qstats.avgDiff.toFixed(2)} (${qstats.deals}副) SE=${qstats.se.toFixed(3)} t=${qstats.tStat.toFixed(2)} ${qstats.winDeals}/${qstats.lossDeals}`;
-      }
-    }
+    line = appendStatsLines(line, r);
   }
   console.log(line);
 }
@@ -486,6 +916,7 @@ function main() {
     worldCount: Number(process.env.BENCH_WORLDS) || 8,
     maxThinkMs: Number(process.env.BENCH_MAX_MS) || 500
   };
+  const lockstepMode = process.env.BENCH_LOCKSTEP === '1';
   const customPairsRaw = String(process.env.BENCH_PAIRS || '').trim();
   if (customPairsRaw) {
     const seedOffset = benchSet === 'holdout' ? 10000 : 0;
@@ -495,9 +926,14 @@ function main() {
       .map(s => s.trim().split(':').map(x => x.trim()))
       .filter(p => p.length === 2 && p[0] && p[1]);
     const setLabel = benchSet === 'holdout' ? 'Holdout' : 'Dev';
-    console.log(`\n=== 攉龙 AI 自定义消融对比（${setLabel} ${deals.length} 副牌 × 2 局交换庄闲，${detOpts.worldCount} 世界/${detOpts.maxThinkMs}ms） ===`);
+    const budgetLabel = lockstepMode
+      ? `${detOpts.worldCount} 世界/∞ms(lockstep确定性)`
+      : `${detOpts.worldCount} 世界/${detOpts.maxThinkMs}ms`;
+    console.log(`\n=== 攉龙 AI 自定义消融对比（${setLabel} ${deals.length} 副牌 × 2 局交换庄闲，${budgetLabel}） ===`);
     for (const [a, b] of customMatchups) {
-      const r = runDuplicateMatchup(deals, a, b, detOpts);
+      const r = lockstepMode
+        ? runDuplicateMatchupLockstep(deals, a, b, detOpts)
+        : runDuplicateMatchup(deals, a, b, detOpts);
       printMatchupRow(r);
     }
     return;
@@ -515,12 +951,13 @@ function main() {
     ['v5', 'stage58'],
     ['v5', 'basic']
   ];
+  const runner = lockstepMode ? runDuplicateMatchupLockstep : runDuplicateMatchup;
 
   const runSet = (label, deals) => {
     console.log(`\n=== ${label}（${deals.length} 副牌 × 2 局交换庄闲，确定性档位 ${detOpts.worldCount} 世界） ===`);
     const results = [];
     for (const [a, b] of matchups) {
-      const r = runDuplicateMatchup(deals, a, b, detOpts);
+      const r = runner(deals, a, b, detOpts);
       results.push(r);
       printMatchupRow(r);
     }
@@ -540,15 +977,14 @@ function main() {
 
   let devRes, holdoutRes;
   if (benchSet === 'holdout') {
-    holdoutRes = runSet(`Holdout 留出集`, holdoutDeals);
+    holdoutRes = runSet('Holdout 留出集', holdoutDeals);
   } else if (benchSet === 'both') {
-    devRes = runSet(`Dev 调参集`, devDeals);
-    holdoutRes = runSet(`Holdout 留出集`, holdoutDeals);
+    devRes = runSet('Dev 调参集', devDeals);
+    holdoutRes = runSet('Holdout 留出集', holdoutDeals);
   } else {
-    devRes = runSet(`Dev 调参集`, devDeals);
+    devRes = runSet('Dev 调参集', devDeals);
   }
 
-  // 断言（仅对 Dev 集保持历史兼容）
   if (devRes) {
     for (const r of devRes.results) {
       assert(
@@ -572,5 +1008,7 @@ if (require.main === module) {
 module.exports = {
   generateDeals,
   playSingleDeal,
-  runDuplicateMatchup
+  playLockstepComparison,
+  runDuplicateMatchup,
+  runDuplicateMatchupLockstep
 };

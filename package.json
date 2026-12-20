@@ -17,6 +17,7 @@
     "test:db": "node app/scripts/test-db-unit.js",
     "test:security": "node app/scripts/test-security-unit.js",
     "test:ai-bench": "node app/scripts/benchmark-huolong-ai.js",
+    "test:quadrant": "node app/scripts/test-huolong-quadrant-reachability.js",
     "test:mobile": "node app/scripts/test-mobile-ui.js",
     "verify": "node app/scripts/verify-all.js",
     "ai:collect": "node app/scripts/collect-huolong-data.js",
