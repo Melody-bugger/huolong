@@ -1093,3 +1093,126 @@
 - **⚠️ 在册安全事件（仅登记，未处置，待 owner 授权）**：远端 `Melody-bugger/huolong` 实测 `visibility: PUBLIC`；`data/huolong.db` 出现在 **4 个已推送提交**中且与工作区文件同哈希（`35b2c7d5…`），库内 **10 个真实注册账号**（含 `role=superadmin` 的 `gml`）的 `email` 与 `password_hash` 公开可下载，其中 **4 条为无盐 SHA-256**、2 条同哈希且命中公开弱口令字典（兼容路径 `app/shared/index.js:235` / `:291`，属现役弱点而非历史脏数据）；`sessions` 表含 **7 个明文令牌**（`gml` 3 条，`last_seen` 落在 12-18~12-19），`app/shared/db.js:298` 按 `WHERE token = ?` 直查放行。**五步处置（转 private / 吊销令牌 / 重置口令 / 移出库跟踪 / 改写历史）全部未执行**，本轮零 git 历史改写、零线上凭据操作。
 - **验证结果**：本轮为纯文档改动，`app/` 下零改动；提交前复跑 `npm run lint` **0 报错**、`npm run test:rules` **103/103**（攉龙 72 + 棋类 14 + DB 10 + 安全 7）、`npm run verify` **233/233 通过、失败 0**；复跑后 `git status` 确认 `data/huolong.db` **未被改动**，未随本次提交入库。
 - **晋级状态**：**未变**，默认版本仍 `v5`，`v5-b` 系列不晋级；`d2c5e48` / `c3c37ae` / `8e3e8e3` 不改写。
+
+---
+
+## [阶段 77] 统一门禁口径 + 决策级首个分歧点 lockstep 归因 + 合成局可达性回归
+
+- **背景与定案**：阶段 76.1 的重叠多标签归因实证失效（q1/q2 各覆盖 128/128 副，两侧数字必然相同）；终裁统一：**唯一晋级判据 = 期望分均值 `avgDiff > 0` 且 Dev 与 Holdout 两集同号重现**（线上机器人 `8ms/10`、VIP `18ms/18` 两档也须为正），中位数/胜率/尾部指标（双侧 5% 截尾均值、P5/P95、单副最大贡献、大输局率 `diff <= -40`）**仅作诊断与否决项**；象限 4（`blowout`）**保留不删、不改 `hint-ai.js:504`**，属结构可达的实战零覆盖而非死分支；小样本熔断统一为**每桶非平局 `< 30` 标注「样本不足，不可归因」**；正式晋级四重门禁样本量统一为 **Dev 128 + Holdout 128 + 机器人 `8ms/10` + VIP `18ms/18`**（日常 `npm run test:ai-bench` 保持轻量默认）。
+- **改动文件**：
+  - `app/scripts/benchmark-huolong-ai.js`：
+    - 抽出状态机内核（`createDealState` / `playFromState` / `finalizeDeal`），`playSingleDeal` 行为保持 100% 等价（默认 `npm run test:ai-bench` 输出格式、断言链与历史结果保持不变）；
+    - 新增 `playLockstepComparison(deal, candidateAlgo, baselineAlgo, candidateIsBanker, hintOpts)`：同一副牌同 seed 在候选方决策点 lockstep 并行推进，**固定 `maxThinkMs: Number.MAX_SAFE_INTEGER`（关闭时间截断）与 `worldCount: hintOpts.worldCount ?? 8`**；`cardIds` 排序后比对，首次不同记为 `firstDivergence` 并深拷贝状态分叉出候选线（后续候选方用 candidateAlgo、基线方用 baselineAlgo）与基线线（全基线）打完残局；V5-B 候选出现缺失/非法 `quadrantLabel` 直接 `throw`（`|| 'q1'` 类静默兜底已彻底无存，仅非 V5-B 候选允许 `'none'`）；分歧点同时记录当时 `idleReach120Prob` / `keepBottomProb` / `bottomValueFactor` 等权衡快照；
+    - 新增 `runDuplicateMatchupLockstep`：覆盖**庄局 + 闲局**（修复原诊断层只读 `m1`、漏掉 `m2` 半数视角的缺陷）；互斥桶 `q1/q2/q3/specialGiveUp/blowout/none/noDivergence`，每桶输出 `n`（全部单向局）/非平局数/`avgDiff`/中位数/双侧 5% 截尾均值/`SE`/`t`/符号检验 `p`/胜·负/大输局数（`halfDiff <= -40`），非平局 `< 30` 自动标注 `[样本不足(<30), 不可归因]`；**移除失效的 `multiLabelBuckets` 重叠归因与末盘 5 墩分桶**；
+    - **硬断言自检（失败即抛错）**：断言 A——无分歧单向局 `halfDiff === 0`，且前 8 副 lockstep 的 `candPayoff` / `basePayoff` 与复式 `diff` 和直接调用 `playSingleDeal(deal, candAlgo, baseAlgo, { maxThinkMs: Number.MAX_SAFE_INTEGER })` 逐项 `assert.strictEqual`；断言 B——`noDivergenceCount + 各桶 n === deals.length * 2`；
+    - 新增整体 `P5`/`P95`/大输局数（`diff <= -40`）/大输局率；双侧 5% 截尾均值改为标准头尾各去 `floor(5%·n)`；
+    - 新增 **blowout 零覆盖语义拆分**（打印结构可达判定 + 闲家侧近触发 `bankerScore===0 且己方手分===0` 决策数、庄家侧近触发 `idleScore===0 && tricksLeft<=12` 决策数）与**大输局 Top-5 首个分歧点快照**（`dealId/庄闲/pos/trick/象限/idleScore/handLen/idleReach120Prob/keepBottomProb/bottomValueFactor/halfDiff`）；
+    - **总 diff 口径说明**：本次实现 `halfDiff = candPayoff - basePayoff`（两分支均从候选阵营视角计分）；对同一副牌的庄局与闲局两条单向局求和，基线线 `basePayoff` 相互抵消，精确等于历史复式 `diff`，即 `diff = halfDiff_banker + halfDiff_idle`（方案文字中写作 `/2` 与「总口径与历史基准 100% 一致」不自洽，按一致性实现并以断言 A 逐副校验）；总 `avgDiff/SE/t/胜率/中位数` 与历史基准逐项一致（Dev128 `-2.16`、Holdout128 `+2.39`）。
+  - `app/scripts/test-huolong-quadrant-reachability.js`（新增）+ `package.json`（新增 `"test:quadrant"`，独立运行，不混入 `test:ai-bench` / `test:rules`）：
+    - `assertZeroPeekInput(player, gs)` 机检零透视：`gs` 不得含 `hands`/`otherHands`/`deck` 字段；非庄家且 `bottomBigJokers===0` 时 `visibleBottomCards` 必须为 `null` 或空数组；
+    - 场景 A（闲家零封终局）：`bankerScore===0`、己方手分 0、场外剩余分补齐至 300 → `quadrantLabel='blowout'`、`dynamicScoreStakes=1.55`、`bottomProtectWeight>=1.35`，`computeVipHint` 的 `analysis.quadrantLabel` 同步命中 `blowout`；
+    - 场景 B（庄家零封末盘）：`amBankerTeam=true`、`idleScore=0`、`tricksLeft=8<=12` → `mode='banker_blowout_hunt'`、`quadrantLabel='blowout'`、`dynamicScoreStakes=1.55`；
+    - 场景 C（底牌公开含 1/2/3 张大王）：分别实际命中 `bottomValueFactor1/2/3 = 1.65 / 2.20 / 2.60`（q1 分支）；`bottomProtectWeight` 随大王数**单调不减**且 1→2 张严格上升（实测 `1.742 → 1.85 → 1.85`；2→3 受 `clamp` 上限 `1.85` 饱和，现有权重上限下 `bottomProtectWeight` 不可能严格 1<2<3，`bottomValueFactor` 本身严格递增）；
+    - 场景 C-2：16 副 `[SYNTHETIC]` 强制把 1/2/3 张大王循环放入 `deal.bottomCards`（手牌 4×39、底牌 6、全牌 162 张唯一，不改生产 `generateDeals`/`getAutoBuryCards`）对比 `v5-b vs v5`：`avgDiff=+58.75`、胜/平/负 `8/8/0`、`bigJokerCount=16`、`bigJokerAvgDiff=58.75`（仅供诊断，不计入晋级）。
+  - 规范同步：`docs/team-skills/huolong-tech-review/SKILL.md`、`docs/team-skills/huolong-dev-ai/SKILL.md`、`docs/skills/poker-ai.md`、`README.md` 统一上述 128/128 四重门禁与唯一晋级判据（历史 CHANGELOG 数据未改）；**`app/games/huolong/hint-ai.js` 零改动**（策略/象限阈值/`DEFAULT_V5_WEIGHTS` 全部冻结，默认仍 `v5`）。
+- **实测结果（8 世界 / lockstep 确定性 `maxThinkMs=∞`，`v5-b vs v5`，每副 2 局交换庄闲）**：
+  - **128 副（正式门禁样本量）整体**：
+
+    | 集合 | avgDiff | SE | t | 符号p | 胜率 | 中位数 | 5%截尾 | P5 | P95 | 大输(<=-40) | 胜/平/负 |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | Dev 128 | -2.16 | 1.673 | -1.29 | 0.423 | 55.4% | 0.00 | -2.21 | -38.00 | 28.20 | 5副(3.9%) | 31/72/25 |
+    | Holdout 128 | +2.39 | 1.662 | 1.44 | 0.001 | 70.5% | 0.00 | 2.64 | -38.00 | 38.00 | 5副(3.9%) | 43/67/18 |
+
+  - **互斥首分歧桶（128 副；`n`=全部单向局，效应统计基于非平局单向局）**：
+
+    | 集合 | 桶 | n | 非平局 | avgDiff | 中位数 | 5%截尾 | SE | t | 符号p | 胜/负 | 大输(<=-40) | 熔断 |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | Dev128 | 无分歧 | 48 | - | 0 | - | - | - | - | - | - | - | - |
+    | Dev128 | q1 | 69 | 34 | -10.06 | -10.00 | -10.69 | 4.665 | -2.16 | 0.303 | 14/20 | 4 | 样本足 |
+    | Dev128 | q2 | 139 | 57 | +1.16 | 10.00 | 1.06 | 3.664 | 0.32 | 0.145 | 34/23 | 1 | 样本足 |
+    | Dev128 | q3 / specialGiveUp / blowout | 0 | 0 | - | - | - | - | - | - | - | - | 样本不足(<30) |
+    | Holdout128 | 无分歧 | 48 | - | 0 | - | - | - | - | - | - | - | - |
+    | Holdout128 | q1 | 63 | 28 | -2.29 | 10.00 | -2.46 | 4.528 | -0.50 | 0.450 | 16/12 | 3 | **[样本不足(<30), 不可归因]** |
+    | Holdout128 | q2 | 145 | 59 | +6.27 | 10.00 | 6.73 | 3.304 | 1.90 | 0.006 | 40/19 | 3 | 样本足 |
+    | Holdout128 | q3 / specialGiveUp / blowout | 0 | 0 | - | - | - | - | - | - | - | - | 样本不足(<30) |
+
+  - **扩样至 512 副**（触发：Holdout128 的 q1 非平局 28 < 30）：
+    - Dev512 总 `avgDiff=+1.13`（SE=0.775 t=1.45 符号p=0.000 胜率62.3% 中位数0.00 截尾1.05 单副最大48.00 P5=-38.00 P95=38.00 大输9副1.8% 胜/平/负 134/297/81）；首分歧桶 q1 `n=270 非平局=115 avgDiff=+2.00 中位数=10.00 截尾=2.19 SE=2.611 t=0.77 符号p=0.162 胜/负=65/50 大输5`，q2 `n=586 非平局=223 avgDiff=+1.55 中位数=10.00 截尾=1.52 SE=1.766 t=0.88 符号p=0.052 胜/负=126/97 大输7`，无分歧 168；q3/specialGiveUp/blowout 首分歧桶均 0。
+    - Holdout512 总 `avgDiff=+1.40`（SE=0.795 t=1.76 符号p=0.000 胜率64.0% 中位数0.00 截尾1.29 单副最大48.00 P5=-38.00 P95=38.00 大输9副1.8% 胜/平/负 151/276/85）；首分歧桶 q1 `n=266 非平局=114 avgDiff=-0.67 中位数=10.00 截尾=-0.73 SE=2.453 t=-0.27 符号p=0.190 胜/负=64/50 大输9`，q2 `n=574 非平局=229 avgDiff=+3.46 中位数=10.00 截尾=3.83 SE=1.774 t=1.95 符号p=0.000 胜/负=144/85 大输12`，无分歧 184；q3/specialGiveUp/blowout 首分歧桶均 0。
+    - **判读**：**q1 两集均值反号（Dev +2.00 vs Holdout -0.67），按「Dev 与 Holdout 同号重现」硬条件判为噪声**（其桶中位数两集同为 +10.00、胜/负 65/50 与 64/50 同向偏正但符号检验均不显著，均值受尾部大输拖累）；q2 两集同为正（+1.55 / +3.46）且 512 副样本足够，但 128 副 Dev 符号检验 `p=0.145` 未达显著，且正式门禁 Dev128 总 `avgDiff=-2.16` 为负、线上 `8ms/10` 与 `18ms/18` 两档未测 → **本轮维持 `v5` 默认不动，`v5-b` 不晋级**。
+  - **可达性与零覆盖**：可达性频次确认真实样本有大量 `specialGiveUp`（Dev128 91 次/38 副；Dev512 466 次/184 副）与 `q3`（Dev128 47 次/15 副；Dev512 128 次/59 副）决策，但**首分歧桶在 128/512 两集均为 0**（首分歧点从未落在这些象限）；`blowout` 在全部 1024 副实战中 0 次触发，近触发决策数（闲家侧 `bankerScore===0 且己方手分===0`、庄家侧 `idleScore===0 && tricksLeft<=12`）两集均为 0 → 判定「**结构可达·实战零覆盖**」（合成局回归已验证分支可达）。
+  - **大输局 Top-5 首分歧快照（`halfDiff <= -40`，128/512 相同）**：
+    - Dev：`#12 庄 top trick14 q1 idleScore60 handLen18 0.31/0.80/1.00 -48.00`；`#13 闲 right trick9 q2 idleScore20 handLen27 0.00/0.91/1.00 -48.00`；`#70 庄 top trick13 q1 idleScore95 handLen20 0.53/0.78/1.00 -48.00`；`#108 庄 top trick11 q1 idleScore90 handLen24 0.63/0.95/1.00 -48.00`；`#109 庄 top trick20 q1 idleScore65 handLen15 0.26/0.59/1.00 -48.00`（4 条 q1 / 1 条 q2）。
+    - Holdout：`#7 庄 bottom trick4 q1 idleScore0 handLen34 0.17/0.79/1.00 -48.00`；`#62 庄 bottom trick10 q1 idleScore60 handLen22 0.17/0.40/1.00 -48.00`；`#66 闲 left trick23 q2 idleScore55 handLen12 0.00/0.70/1.00 -48.00`；`#72 庄 bottom trick15 q2 idleScore50 handLen18 0.00/0.59/1.00 -48.00`；`#112 庄 bottom trick10 q1 idleScore50 handLen24 0.27/0.41/1.00 -48.00`（3 条 q1 / 2 条 q2）。
+    - 注：三元组为 `idleReach120Prob / keepBottomProb / bottomValueFactor`，全部 `bottomValueFactor=1.00`、`halfDiff=-48.00`；完整字段见下方原样输出。
+- **硬断言结果**：断言 A（无分歧单向局 `halfDiff===0`；前 8 副 `candPayoff`/`basePayoff` 及复式 `diff` 与 `playSingleDeal` 直接复算逐项 `assert.strictEqual`）全部通过；断言 B（`无分歧桶 + 各桶 n === deals*2`：128 副=256 单向局、512 副=1024 单向局）全部通过；断言失败的 0 次。
+- **原样输出（Dev 128）**：
+
+```text
+
+=== 攉龙 AI 自定义消融对比（Dev 128 副牌 × 2 局交换庄闲，8 世界/∞ms(lockstep确定性)） ===
+  v5-b     vs v5       | 场均净胜分差:  -2.16 | 胜/平/负副数: 31/72/25 | 耗时: 46674ms
+    SE=1.673 t=-1.29 符号检验p=0.423 胜率=55.4%
+    稳健统计: 中位数=0.00 截尾均值=-2.21 单副最大贡献=48.00 P5=-38.00 P95=28.20 大输局(<=-40)=5副(3.9%)
+    庄家保底率=59.4% 闲家抠底率=40.6% 破120率=82.0%
+    [象限可达性频次]
+      blowout: 0次决策 (0副)
+      specialGiveUp: 91次决策 (38副)
+      q1: 6667次决策 (128副)
+      q2: 9397次决策 (128副)
+      q3: 47次决策 (15副)
+    [blowout 零覆盖语义拆分]
+      结构判定: 结构可达（非死分支；已由 npm run test:quadrant 合成局可达性回归验证）
+      实战证据: 闲家侧近触发(bankerScore===0 且己方手分===0) 决策数=0；庄家侧近触发(idleScore===0 且 tricksLeft<=12) 决策数=0
+      覆盖判定: 结构可达·实战零覆盖（非结构不可达）
+    [决策级首个分歧点互斥归因] (粒度=单向局 庄局+闲局；桶内效应统计基于非平局单向局；覆盖断言通过 256 局)
+      无分歧桶: n=48 (halfDiff 恒 0 断言通过)
+      q1: n=69 非平局=34 avgDiff=-10.06 中位数=-10.00 截尾=-10.69 SE=4.665 t=-2.16 符号检验p=0.303 胜/负=14/20 大输(<=-40)=4
+      q2: n=139 非平局=57 avgDiff=+1.16 中位数=10.00 截尾=1.06 SE=3.664 t=0.32 符号检验p=0.145 胜/负=34/23 大输(<=-40)=1
+      q3: n=0 非平局=0 [样本不足(<30), 不可归因]
+      specialGiveUp: n=0 非平局=0 [样本不足(<30), 不可归因]
+      blowout: n=0 非平局=0 [样本不足(<30), 不可归因]
+    [大输局 Top-5 首个分歧点快照 (halfDiff <= -40)]
+      1. deal#12 庄局 pos=top trick=14 象限=q1 idleScore=60 handLen=18 idleReach120Prob=0.31 keepBottomProb=0.80 bottomValueFactor=1.00 halfDiff=-48.00
+      2. deal#13 闲局 pos=right trick=9 象限=q2 idleScore=20 handLen=27 idleReach120Prob=0.00 keepBottomProb=0.91 bottomValueFactor=1.00 halfDiff=-48.00
+      3. deal#70 庄局 pos=top trick=13 象限=q1 idleScore=95 handLen=20 idleReach120Prob=0.53 keepBottomProb=0.78 bottomValueFactor=1.00 halfDiff=-48.00
+      4. deal#108 庄局 pos=top trick=11 象限=q1 idleScore=90 handLen=24 idleReach120Prob=0.63 keepBottomProb=0.95 bottomValueFactor=1.00 halfDiff=-48.00
+      5. deal#109 庄局 pos=top trick=20 象限=q1 idleScore=65 handLen=15 idleReach120Prob=0.26 keepBottomProb=0.59 bottomValueFactor=1.00 halfDiff=-48.00
+```
+
+- **原样输出（Holdout 128）**：
+
+```text
+
+=== 攉龙 AI 自定义消融对比（Holdout 128 副牌 × 2 局交换庄闲，8 世界/∞ms(lockstep确定性)） ===
+  v5-b     vs v5       | 场均净胜分差: +  2.39 | 胜/平/负副数: 43/67/18 | 耗时: 46261ms
+    SE=1.662 t=1.44 符号检验p=0.001 胜率=70.5%
+    稳健统计: 中位数=0.00 截尾均值=2.64 单副最大贡献=48.00 P5=-38.00 P95=38.00 大输局(<=-40)=5副(3.9%)
+    庄家保底率=50.0% 闲家抠底率=50.0% 破120率=79.7%
+    [象限可达性频次]
+      blowout: 0次决策 (0副)
+      specialGiveUp: 92次决策 (38副)
+      q1: 6576次决策 (128副)
+      q2: 9466次决策 (128副)
+      q3: 40次决策 (19副)
+    [blowout 零覆盖语义拆分]
+      结构判定: 结构可达（非死分支；已由 npm run test:quadrant 合成局可达性回归验证）
+      实战证据: 闲家侧近触发(bankerScore===0 且己方手分===0) 决策数=0；庄家侧近触发(idleScore===0 且 tricksLeft<=12) 决策数=0
+      覆盖判定: 结构可达·实战零覆盖（非结构不可达）
+    [决策级首个分歧点互斥归因] (粒度=单向局 庄局+闲局；桶内效应统计基于非平局单向局；覆盖断言通过 256 局)
+      无分歧桶: n=48 (halfDiff 恒 0 断言通过)
+      q1: n=63 非平局=28 avgDiff=-2.29 中位数=10.00 截尾=-2.46 SE=4.528 t=-0.50 符号检验p=0.450 胜/负=16/12 大输(<=-40)=3 [样本不足(<30), 不可归因]
+      q2: n=145 非平局=59 avgDiff=+6.27 中位数=10.00 截尾=6.73 SE=3.304 t=1.90 符号检验p=0.006 胜/负=40/19 大输(<=-40)=3
+      q3: n=0 非平局=0 [样本不足(<30), 不可归因]
+      specialGiveUp: n=0 非平局=0 [样本不足(<30), 不可归因]
+      blowout: n=0 非平局=0 [样本不足(<30), 不可归因]
+    [大输局 Top-5 首个分歧点快照 (halfDiff <= -40)]
+      1. deal#7 庄局 pos=bottom trick=4 象限=q1 idleScore=0 handLen=34 idleReach120Prob=0.17 keepBottomProb=0.79 bottomValueFactor=1.00 halfDiff=-48.00
+      2. deal#62 庄局 pos=bottom trick=10 象限=q1 idleScore=60 handLen=22 idleReach120Prob=0.17 keepBottomProb=0.40 bottomValueFactor=1.00 halfDiff=-48.00
+      3. deal#66 闲局 pos=left trick=23 象限=q2 idleScore=55 handLen=12 idleReach120Prob=0.00 keepBottomProb=0.70 bottomValueFactor=1.00 halfDiff=-48.00
+      4. deal#72 庄局 pos=bottom trick=15 象限=q2 idleScore=50 handLen=18 idleReach120Prob=0.00 keepBottomProb=0.59 bottomValueFactor=1.00 halfDiff=-48.00
+      5. deal#112 庄局 pos=bottom trick=10 象限=q1 idleScore=50 handLen=24 idleReach120Prob=0.27 keepBottomProb=0.41 bottomValueFactor=1.00 halfDiff=-48.00
+```
+
+- **验证结果**：`node --check`（`hint-ai.js` / `benchmark-huolong-ai.js` / `test-huolong-quadrant-reachability.js`）全部通过；`git diff app/games/huolong/hint-ai.js` 为空；`npm run lint` **0 报错**；`npm run test:rules` **103/103**（攉龙 72 + 棋类 14 + DB 10 + 安全 7，0 跳过）；`npm run test:quadrant` **4/4 通过**（含 16 副 `[SYNTHETIC]` 强制大王底牌局：`avgDiff=+58.75`、`bigJokerCount=16`、`bigJokerAvgDiff=58.75`）；`npm run test:ai-bench` **退出码 0**（64 副默认输出格式与断言链向后兼容）；`npm run test:mobile` **72/72**；`npm run verify` **233/233 通过、失败 0**；`BENCH_LOCKSTEP=1 BENCH_STATS=1` 的 Dev/Holdout 128 及扩样 512 全部退出码 0、硬断言通过。
+- **晋级状态**：**未变**，默认版本仍 `v5`，`v5-b` 系列不晋级；本轮未触碰 `app/games/huolong/hint-ai.js`、未调整任何象限阈值与 `DEFAULT_V5_WEIGHTS`。下一轮阶段 78 可依据大输局 Top-5 快照（q1 庄家位 `idleScore=60~95`、`keepBottomProb=0.59~0.95` 及 q2 特定点）出数值案定向收窄权重。
