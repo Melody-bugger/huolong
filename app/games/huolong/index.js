@@ -1,4 +1,5 @@
 const WebSocket = require('ws');
+const { monitorEventLoopDelay } = require('perf_hooks');
 const { createStaticOptions, checkWsRateLimit } = require('../../shared');
 const {
   countConnectedHumans,
@@ -58,6 +59,16 @@ const QUICK_CHAT_PHRASES = {
   '9': '合作愉快！🤝',
   '10': '哈哈哈哈 😂'
 };
+
+function getWsClientIp(req) {
+  if (!req) return 'unknown';
+  const trustProxy = process.env.TRUST_PROXY === '1' || process.env.NODE_ENV === 'production';
+  if (trustProxy && req.headers && req.headers['x-forwarded-for']) {
+    const first = String(req.headers['x-forwarded-for']).split(',')[0].trim();
+    if (first) return first;
+  }
+  return String((req.socket && req.socket.remoteAddress) || 'unknown');
+}
 
 function attach(app, server, deps) {
 const { auth, users: userStore, security } = deps;
@@ -397,6 +408,7 @@ function broadcastRoomList() {
 // ===================== WebSocket 连接处理 =====================
 wss.on('connection', (ws, req) => {
   ws._req = req;
+  ws._clientIp = getWsClientIp(req);
   ws.currentPage = 'home';
   ws.isAlive = true;
 
@@ -1104,6 +1116,10 @@ function handleSpectateRoom(ws, msg) {
   if (room.status !== 'playing' || !room.gameState) {
     return sendTo(ws, { type: 'error', message: '当前房间未在对局中，无法观战' });
   }
+  // 防作弊：禁止本房间局内真人玩家同号观战（防止借观战视角获取额外信息）
+  if (room.players.some(p => p && !p.isBot && p.name === sess.username)) {
+    return sendTo(ws, { type: 'error', message: '对局中的玩家不可观战本房间' });
+  }
   if (!Array.isArray(room.spectators)) room.spectators = [];
   const existing = room.spectators.find(s => s && (s.ws === ws || s.name === sess.username));
   if (!existing && room.spectators.length >= MAX_HUOLONG_SPECTATORS) {
@@ -1391,6 +1407,8 @@ function startGame(room, roomId) {
   room.status = 'playing';
   const deck = shuffle(createDeck());
   const per = room.persistent;
+  const humanCount = room.players.filter(p => p && p.name && !p.isBot).length;
+  const isFormalMatch = humanCount === 4;
 
   room.players.forEach(p => {
     p.hand = [];
@@ -1400,6 +1418,8 @@ function startGame(room, roomId) {
     } else {
       bindPlayerAccount(p, p.ws);
     }
+    // 4 真人正式积分局强制全员发牌权重为 1；仅含 AI 补位的练习局允许自定义权重
+    if (isFormalMatch) p.dealWeight = 1;
     // 机器人：保持“已准备 + 托管”，便于用户只需少量操作即可直接对局。
     if (p.isBot) {
       p.ready = true;
@@ -1409,6 +1429,29 @@ function startGame(room, roomId) {
       p.autoPlay = false;
     }
   });
+
+  // 4 真人开局同 IP 同桌告警（留痕不强踢，避免误杀同住家庭玩家）
+  if (isFormalMatch) {
+    const ipToUsers = new Map();
+    room.players.forEach(p => {
+      if (!p || p.isBot || !p.name || !p.ws) return;
+      const rawIp = p.ws._clientIp ? String(p.ws._clientIp).trim() : '';
+      const ip = rawIp.startsWith('::ffff:') ? rawIp.slice(7) : rawIp;
+      if (!ip || ip === 'unknown' || ip === '127.0.0.1' || ip === '::1') return;
+      if (!ipToUsers.has(ip)) ipToUsers.set(ip, []);
+      ipToUsers.get(ip).push(p.name);
+    });
+    ipToUsers.forEach((dupUsers) => {
+      if (dupUsers.length >= 2) {
+        antiCheat?.recordViolation({
+          username: dupUsers.join(','),
+          game: GAME,
+          type: 'huolong_same_ip_table',
+          detail: `房间 ${roomId} 存在同 IP 多人同桌`
+        });
+      }
+    });
+  }
 
   // 确定本局级牌：庄家所在队伍的级别
   let currentLevel;
@@ -2612,6 +2655,45 @@ function addServerLog(room, roomId, message) {
   broadcastToRoom(roomId, { type: 'chat', playerName: '系统', message });
 }
 
+// ===================== AI 全局事件循环监控与两级降级阀 =====================
+const eventLoopHistogram = monitorEventLoopDelay({ resolution: 20 });
+eventLoopHistogram.enable();
+let aiLoadLevel = 0; // 0=正常 1=轻度降级 2=重度降级
+let aiLoadLowStreak = 0;
+
+function getEffectiveAiBudget(role) {
+  const level = aiLoadLevel;
+  if (role === 'bot') {
+    if (level >= 2) return { isVip: false, worldCount: 0, maxThinkMs: 0 };
+    if (level === 1) return { isVip: true, worldCount: 4, maxThinkMs: 4 };
+    return { isVip: true, worldCount: 10, maxThinkMs: 8 };
+  }
+  if (level >= 2) return { isVip: true, worldCount: 4, maxThinkMs: 4 };
+  if (level === 1) return { isVip: true, worldCount: 8, maxThinkMs: 8 };
+  return { isVip: true, worldCount: 18, maxThinkMs: 18 };
+}
+
+const aiLoadTimer = setInterval(() => {
+  const elLagMs = eventLoopHistogram.percentile(95) / 1e6;
+  eventLoopHistogram.reset();
+  if (elLagMs >= 80) {
+    aiLoadLevel = 2;
+    aiLoadLowStreak = 0;
+  } else if (elLagMs >= 40) {
+    aiLoadLevel = Math.max(aiLoadLevel, 1);
+    aiLoadLowStreak = 0;
+  } else if (elLagMs < 25) {
+    aiLoadLowStreak++;
+    if (aiLoadLowStreak >= 3 && aiLoadLevel > 0) {
+      aiLoadLevel--;
+      aiLoadLowStreak = 0;
+    }
+  } else {
+    aiLoadLowStreak = 0;
+  }
+}, 1000);
+aiLoadTimer.unref?.();
+
 function executeAutoPlay(room, roomId, playerIdx) {
   const gs = room.gameState;
   if (!gs || gs.phase !== 'playing' || gs.currentTurn !== playerIdx) return;
@@ -2621,7 +2703,7 @@ function executeAutoPlay(room, roomId, playerIdx) {
   if (!player || player.hand.length === 0) return;
 
   const hintGs = buildPublicHintGs(room, gs, playerIdx);
-  let cardIds = getHintCards(player, hintGs, { isVip: true, maxThinkMs: 8, worldCount: 10 }).cardIds;
+  let cardIds = getHintCards(player, hintGs, getEffectiveAiBudget('bot')).cardIds;
   if (!Array.isArray(cardIds) || cardIds.length === 0) {
     cardIds = getAutoPlayCards(player, gs);
   }
@@ -2804,7 +2886,12 @@ function handleRequestHint(ws) {
   const isVip = !!(found && found.user && found.user.vip);
 
   const hintGs = buildPublicHintGs(room, gs, playerIdx);
-  const { cardIds, strategy, analysis } = getHintCards(player, hintGs, { isVip, maxThinkMs: 18, worldCount: 18 });
+  const hintBudget = getEffectiveAiBudget('vip');
+  const { cardIds, strategy, analysis } = getHintCards(player, hintGs, {
+    isVip: isVip && hintBudget.isVip,
+    maxThinkMs: hintBudget.maxThinkMs,
+    worldCount: hintBudget.worldCount
+  });
   sendTo(ws, {
     type: 'playHint',
     cardIds,
