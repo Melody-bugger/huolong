@@ -2238,4 +2238,88 @@ test('防作弊：4 真人局发牌权重强制锁 1，同 IP 同桌触发 huolo
   }
 });
 
+test('v5-e5 残局 Alpha-Beta 扩深：注册字段完整，4 张残局求解生效，5 张残局合法出牌不超时', () => {
+  const entry = hintAi.ALGO_REGISTRY['v5-e5'];
+  assert.ok(entry, 'ALGO_REGISTRY 应注册 v5-e5');
+  assert.strictEqual(entry.endgameMaxHand, 5, 'v5-e5 endgameMaxHand 应为 5');
+  assert.strictEqual(entry.endgameUnknownCap, 15, 'v5-e5 endgameUnknownCap 应为 15');
+  assert.strictEqual(entry.useC, true, 'v5-e5 应复制 v5 标志');
+
+  const fullDeck = rules.createDeck();
+  // 4 张残局（前 4 张主牌、底牌公开、unknown=12）：v5-e5 在节点预算内完成 Alpha-Beta 求解
+  const hand4 = fullDeck.slice(0, 4);
+  const visibleBottom4 = fullDeck.slice(4, 10);
+  const rest4 = fullDeck.slice(10);
+  const gs4 = {
+    trumpSuit: 'spade', currentLevel: '3', idleScore: 110, bankerPosition: 'right',
+    handCounts: { top: 4, left: 4, bottom: 4, right: 4 },
+    visibleBottomCards: visibleBottom4,
+    playedHistory: [{ position: 'right', leadSuit: 'club', leadIsMain: false, cards: rest4.slice(12) }],
+    roundPlays: []
+  };
+  const player4 = { hand: hand4, position: 'bottom' };
+  const mem4 = hintAi.buildPublicMemory(player4, gs4);
+  const sit4 = hintAi.analyzeScoreSituation(player4, gs4, mem4);
+  const cands4 = hand4.map(c => ({ cand: { cards: [c], kind: 'lead_single' }, utility: 10 }));
+  const t4 = Date.now();
+  const sol4 = hintAi.solveEndgame(cands4, player4, gs4, mem4, sit4, ['left', 'top', 'right'], { algoVersion: 'v5-e5', maxThinkMs: 18 });
+  const sol4Ms = Date.now() - t4;
+  assert.ok(sol4 && sol4.best && sol4.worldsUsed > 0, 'v5-e5 4 张残局应完成 Alpha-Beta 求解');
+  assert.ok(sol4Ms < 40, `v5-e5 4 张残局耗时应受硬超时约束 (${sol4Ms}ms)`);
+
+  // 5 张残局：unknown=15，v5-e5 触发扩深但必须受 8ms 硬超时/节点预算约束（未完成世界则回退 PIMC）
+  const others4 = [
+    { id: '0heart7', suit: 'heart', value: '7', isJoker: false },
+    { id: '0heart8', suit: 'heart', value: '8', isJoker: false },
+    { id: '0heart9', suit: 'heart', value: '9', isJoker: false },
+    { id: '0heart10', suit: 'heart', value: '10', isJoker: false },
+    { id: '0heartJ', suit: 'heart', value: 'J', isJoker: false },
+    { id: '0heartQ', suit: 'heart', value: 'Q', isJoker: false },
+    { id: '0heartK', suit: 'heart', value: 'K', isJoker: false },
+    { id: '0heartA', suit: 'heart', value: 'A', isJoker: false },
+    { id: '0club4', suit: 'club', value: '4', isJoker: false },
+    { id: '0club6', suit: 'club', value: '6', isJoker: false },
+    { id: '0club7', suit: 'club', value: '7', isJoker: false },
+    { id: '0club8', suit: 'club', value: '8', isJoker: false }
+  ];
+  const hand5 = [
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0heart4', suit: 'heart', value: '4', isJoker: false },
+    { id: '0heart5', suit: 'heart', value: '5', isJoker: false },
+    { id: '0heart6', suit: 'heart', value: '6', isJoker: false },
+    { id: '0heart7', suit: 'heart', value: '7', isJoker: false }
+  ];
+  const others5 = [
+    ...others4,
+    { id: '0club9', suit: 'club', value: '9', isJoker: false },
+    { id: '0club10', suit: 'club', value: '10', isJoker: false },
+    { id: '0clubJ', suit: 'club', value: 'J', isJoker: false }
+  ];
+  const used5 = new Set([...hand5, ...others5, ...visibleBottom4].map(c => c.id));
+  const playedRest5 = fullDeck.filter(c => !used5.has(c.id));
+  const gs5 = {
+    trumpSuit: 'spade', currentLevel: '3', idleScore: 110, bankerPosition: 'right',
+    handCounts: { top: 5, left: 5, bottom: 5, right: 5 },
+    visibleBottomCards: visibleBottom4,
+    playedHistory: [{ position: 'right', leadSuit: 'club', leadIsMain: false, cards: playedRest5 }],
+    roundPlays: []
+  };
+  const player5 = { hand: hand5, position: 'bottom' };
+  const mem5 = hintAi.buildPublicMemory(player5, gs5);
+  const sit5 = hintAi.analyzeScoreSituation(player5, gs5, mem5);
+  const cands5 = hand5.map(c => ({ cand: { cards: [c], kind: 'lead_single' }, utility: 10 }));
+  const solV5 = hintAi.solveEndgame(cands5, player5, gs5, mem5, sit5, ['left', 'top', 'right'], { algoVersion: 'v5', maxThinkMs: 18 });
+  assert.strictEqual(solV5, null, 'v5 不应触发 5 张残局求解');
+  const t0 = Date.now();
+  const solE5 = hintAi.solveEndgame(cands5, player5, gs5, mem5, sit5, ['left', 'top', 'right'], { algoVersion: 'v5-e5', maxThinkMs: 18 });
+  const solMs = Date.now() - t0;
+  assert.ok(solE5 === null || (solE5.best && solE5.worldsUsed > 0), 'v5-e5 5 张残局结果形态合法');
+  assert.ok(solMs < 40, `v5-e5 5 张残局求解受硬超时约束 (${solMs}ms)`);
+  const t1 = Date.now();
+  const hint = bot.getHintCards(player5, gs5, { isVip: true, algoVersion: 'v5-e5', maxThinkMs: 18, worldCount: 8 });
+  const hintMs = Date.now() - t1;
+  assert.ok(hintMs < 100, `v5-e5 5 张残局出牌耗时应受控 (${hintMs}ms)`);
+  assertLegalPlay(hand5, hint.cardIds, gs5);
+});
+
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);
