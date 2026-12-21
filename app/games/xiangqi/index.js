@@ -5,7 +5,7 @@
 
 const path = require('path');
 const pikafish = require('../../engines/pikafish');
-const { createInitialBoard, getLegalMoves, isKingInCheck, evaluateBoard, findBestMove } = require('./ai');
+const { createInitialBoard, getLegalMoves, isKingInCheck, findBestMove } = require('./ai');
 const {
   clearDisconnectPending,
   parseTurnTimeoutEnv,
@@ -22,13 +22,6 @@ const DISCONNECT_GRACE_MS = 60000;
 const FAST_DISCONNECT_GRACE_MS = 5000;
 const GAME = 'xiangqi';
 const DEFAULT_TURN_TIMEOUT_SEC = parseTurnTimeoutEnv('XIANGQI_TURN_TIMEOUT_SEC', 90);
-
-function scoreToWinratePct(score, scale) {
-  if (!Number.isFinite(score)) return 50;
-  const clamped = Math.max(-20, Math.min(20, score / scale));
-  const pct = Math.round(100 / (1 + Math.exp(-clamped)));
-  return Math.max(1, Math.min(99, pct));
-}
 
 function attach(app, server, deps) {
   const { auth, users: userStore, security } = deps;
@@ -124,19 +117,6 @@ function attach(app, server, deps) {
     return Math.max(0, Math.min(100, Math.round(pct)));
   }
 
-  function computeBuiltinWinrate(gs) {
-    if (!gs || !Array.isArray(gs.board)) return 50;
-    const raw = evaluateBoard(gs.board, 1);
-    return scoreToWinratePct(raw, 300);
-  }
-
-  function roomNeedsEval(room) {
-    if (!room) return false;
-    const hasBot = Array.isArray(room.players) && room.players.some(p => p && p.isBot);
-    const hasSpectator = Array.isArray(room.spectators) && room.spectators.length > 0;
-    return hasBot || hasSpectator;
-  }
-
   function setEvalFromEngine(gs, evalWinrate) {
     if (!gs || evalWinrate === null) return;
     const len = Array.isArray(gs.moveHistory) ? gs.moveHistory.length : 0;
@@ -144,18 +124,23 @@ function attach(app, server, deps) {
     gs._engineEvalMove = len;
   }
 
-  function applyEvalFallback(room) {
-    const gs = room && room.gameState;
+  function clearStaleEvalAfterMove(gs) {
     if (!gs) return;
     const len = Array.isArray(gs.moveHistory) ? gs.moveHistory.length : 0;
-    if (gs._engineEvalMove === len - 1 && gs.lastEval) {
-      gs.lastEval = { firstSideWinrate: gs.lastEval.firstSideWinrate, moveCount: len };
-      gs._engineEvalMove = null;
+    if (gs._engineEvalMove !== len) {
+      gs.lastEval = null;
+    }
+  }
+
+  function applyMoveEvalAfterMove(gs, pendingEval) {
+    if (!gs) return;
+    if (typeof pendingEval === 'number' && Number.isFinite(pendingEval)) {
+      const len = Array.isArray(gs.moveHistory) ? gs.moveHistory.length : 0;
+      gs.lastEval = { firstSideWinrate: pendingEval, moveCount: len };
+      gs._engineEvalMove = len;
       return;
     }
-    gs._engineEvalMove = null;
-    if (!roomNeedsEval(room)) return;
-    gs.lastEval = { firstSideWinrate: computeBuiltinWinrate(gs), moveCount: len };
+    clearStaleEvalAfterMove(gs);
   }
 
   function stoneColorOfPlayer(player) {
@@ -198,9 +183,6 @@ function attach(app, server, deps) {
       turnDeadlineAt: null,
       lastEval: null
     };
-    if (roomNeedsEval(room)) {
-      room.gameState.lastEval = { firstSideWinrate: computeBuiltinWinrate(room.gameState), moveCount: 0 };
-    }
 
     broadcastToRoom(roomId, {
       type: 'gameStarted',
@@ -251,7 +233,7 @@ function attach(app, server, deps) {
     }
   }
 
-  function handleMove(ws, msg) {
+  function handleMove(ws, msg, pendingEval = null) {
     if (!ws.roomId) return sendTo(ws, { type: 'error', message: '未进入房间' });
     const room = rooms[ws.roomId];
     if (!room || room.status !== 'playing' || !room.gameState) {
@@ -310,7 +292,7 @@ function attach(app, server, deps) {
     if (!gs.moveHistory) gs.moveHistory = [];
     gs.moveHistory.push({ fromRow, fromCol, toRow, toCol, color, piece, captured });
     dismissPendingDrawOnMove(room, idx);
-    applyEvalFallback(room);
+    applyMoveEvalAfterMove(gs, pendingEval);
 
     // 检查游戏结束
     const endResult = checkGameEnd(room);
@@ -411,14 +393,20 @@ function attach(app, server, deps) {
     player._hintInFlight = true;
 
     const color = stoneColorOfPlayer(player);
+    const expectedGs = gs;
+    const expectedMoves = Array.isArray(expectedGs.moveHistory) ? expectedGs.moveHistory.length : 0;
+    const expectedColor = expectedGs.currentColor;
 
-    // 优先使用 Pikafish 引擎，不可用时回退内置轻量 AI
+    // 优先使用 Pikafish 引擎，不可用时回退内置轻量 AI（不伪造胜率）
     (async () => {
       try {
         let evalWinrate = null;
         let rawMove = await pikafish.findBestMove(gs.board, color);
-        if (!room || room.status !== 'playing' || !room.gameState) return;
-        const curGs = room.gameState;
+        const cur = rooms[ws.roomId];
+        if (!cur || cur.status !== 'playing' || !cur.gameState) return;
+        const curGs = cur.gameState;
+        const curMoves = Array.isArray(curGs.moveHistory) ? curGs.moveHistory.length : 0;
+        if (curGs !== expectedGs || curMoves !== expectedMoves || curGs.currentColor !== expectedColor || curGs.winner) return;
         if (rawMove && typeof rawMove.winratePct === 'number') {
           evalWinrate = firstSideWinrate(rawMove.winratePct, color);
           if (evalWinrate !== null) {
@@ -427,10 +415,6 @@ function attach(app, server, deps) {
         }
         if (!rawMove) {
           rawMove = findBestMove(curGs.board, color, { timeLimitMs: 1500, maxDepth: 2 });
-        }
-        if (evalWinrate === null) {
-          evalWinrate = computeBuiltinWinrate(curGs);
-          curGs.lastEval = { firstSideWinrate: evalWinrate, moveCount: curGs.moveHistory.length };
         }
         const norm = normalizeXiangqiMove(rawMove);
         if (norm) {
@@ -539,11 +523,9 @@ function attach(app, server, deps) {
           const cur = rooms[roomId];
           if (isStale(cur)) return;
           const gs = cur.gameState;
+          let pendingEval = null;
           if (move && typeof move.winratePct === 'number') {
-            const evalWinrate = firstSideWinrate(move.winratePct, gs.currentColor);
-            if (evalWinrate !== null) {
-              setEvalFromEngine(gs, evalWinrate);
-            }
+            pendingEval = firstSideWinrate(move.winratePct, gs.currentColor);
           }
           if (!move) {
             move = findBestMove(gs.board, gs.currentColor, {
@@ -554,7 +536,7 @@ function attach(app, server, deps) {
 
           const norm = normalizeXiangqiMove(move);
           if (!norm) return;
-          handleMove(player.ws, norm);
+          handleMove(player.ws, norm, pendingEval);
         } catch (e) {
           const cur = rooms[roomId];
           if (isStale(cur)) return;

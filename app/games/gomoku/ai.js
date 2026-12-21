@@ -464,6 +464,5 @@ function findBestMove(board, color, opts = {}) {
 module.exports = {
   BOARD_SIZE,
   checkWin,
-  evaluateBoard,
   findBestMove
 };

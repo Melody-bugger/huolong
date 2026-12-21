@@ -1,5 +1,5 @@
 const path = require('path');
-const { checkWin, evaluateBoard, findBestMove } = require('./ai');
+const { checkWin, findBestMove } = require('./ai');
 const rapfi = require('../../engines/rapfi');
 const { createLogger } = require('../../shared/logger');
 const log = createLogger('gomoku');
@@ -18,13 +18,6 @@ const DISCONNECT_GRACE_MS = 60000;
 const FAST_DISCONNECT_GRACE_MS = 5000;
 const GAME = 'gomoku';
 const DEFAULT_TURN_TIMEOUT_SEC = parseTurnTimeoutEnv('GOMOKU_TURN_TIMEOUT_SEC', 45);
-
-function scoreToWinratePct(score, scale) {
-  if (!Number.isFinite(score)) return 50;
-  const clamped = Math.max(-20, Math.min(20, score / scale));
-  const pct = Math.round(100 / (1 + Math.exp(-clamped)));
-  return Math.max(1, Math.min(99, pct));
-}
 
 function attach(app, server, deps) {
   const { auth, users: userStore, security } = deps;
@@ -130,9 +123,6 @@ function attach(app, server, deps) {
       turnDeadlineAt: null,
       lastEval: null
     };
-    if (roomNeedsEval(room)) {
-      room.gameState.lastEval = { firstSideWinrate: computeBuiltinWinrate(room.gameState), moveCount: 0 };
-    }
 
     broadcastToRoom(roomId, {
       type: 'gameStarted',
@@ -172,19 +162,6 @@ function attach(app, server, deps) {
     return Math.max(0, Math.min(100, Math.round(pct)));
   }
 
-  function computeBuiltinWinrate(gs) {
-    if (!gs || !Array.isArray(gs.board)) return 50;
-    const raw = evaluateBoard(gs.board, 1, false);
-    return scoreToWinratePct(raw, 4000);
-  }
-
-  function roomNeedsEval(room) {
-    if (!room) return false;
-    const hasBot = Array.isArray(room.players) && room.players.some(p => p && p.isBot);
-    const hasSpectator = Array.isArray(room.spectators) && room.spectators.length > 0;
-    return hasBot || hasSpectator;
-  }
-
   function setEvalFromEngine(gs, evalWinrate) {
     if (!gs || evalWinrate === null) return;
     const len = Array.isArray(gs.moveHistory) ? gs.moveHistory.length : 0;
@@ -192,18 +169,23 @@ function attach(app, server, deps) {
     gs._engineEvalMove = len;
   }
 
-  function applyEvalFallback(room) {
-    const gs = room && room.gameState;
+  function clearStaleEvalAfterMove(gs) {
     if (!gs) return;
     const len = Array.isArray(gs.moveHistory) ? gs.moveHistory.length : 0;
-    if (gs._engineEvalMove === len - 1 && gs.lastEval) {
-      gs.lastEval = { firstSideWinrate: gs.lastEval.firstSideWinrate, moveCount: len };
-      gs._engineEvalMove = null;
+    if (gs._engineEvalMove !== len) {
+      gs.lastEval = null;
+    }
+  }
+
+  function applyMoveEvalAfterMove(gs, pendingEval) {
+    if (!gs) return;
+    if (typeof pendingEval === 'number' && Number.isFinite(pendingEval)) {
+      const len = Array.isArray(gs.moveHistory) ? gs.moveHistory.length : 0;
+      gs.lastEval = { firstSideWinrate: pendingEval, moveCount: len };
+      gs._engineEvalMove = len;
       return;
     }
-    gs._engineEvalMove = null;
-    if (!roomNeedsEval(room)) return;
-    gs.lastEval = { firstSideWinrate: computeBuiltinWinrate(gs), moveCount: len };
+    clearStaleEvalAfterMove(gs);
   }
 
   function stoneColorOfPlayer(player) {
@@ -270,7 +252,7 @@ function attach(app, server, deps) {
     return count;
   }
 
-  function handlePlaceStone(ws, msg) {
+  function handlePlaceStone(ws, msg, pendingEval = null) {
     if (!ws.roomId) return sendTo(ws, { type: 'error', message: '未进入房间' });
     const room = rooms[ws.roomId];
     if (!room || room.status !== 'playing' || !room.gameState) {
@@ -309,7 +291,7 @@ function attach(app, server, deps) {
     if (!gs.moveHistory) gs.moveHistory = [];
     gs.moveHistory.push({ row, col, color });
     dismissPendingDrawOnMove(room, idx);
-    applyEvalFallback(room);
+    applyMoveEvalAfterMove(gs, pendingEval);
 
     if (checkWin(gs.board, row, col, color)) {
       gs.winner = color;
@@ -445,19 +427,24 @@ function attach(app, server, deps) {
       const color = stoneColorOfPlayer(player);
       const rapfiStatus = rapfi.getStatus();
       log.debug('Rapfi 引擎状态:', rapfiStatus);
+      const expectedGs = gs;
+      const expectedMoves = Array.isArray(expectedGs.moveHistory) ? expectedGs.moveHistory.length : 0;
+      const expectedColor = expectedGs.currentColor;
 
       if (rapfiStatus.ok) {
-        const result = await rapfi.findBestMove(gs.moveHistory || []);
-        if (!room || room.status !== 'playing' || !room.gameState) return;
-        const curGs = room.gameState;
+        const result = await rapfi.findBestMove(expectedGs.moveHistory || []);
+        const cur = rooms[ws.roomId];
+        if (!cur || cur.status !== 'playing' || !cur.gameState) return;
+        const curGs = cur.gameState;
+        const curMoves = Array.isArray(curGs.moveHistory) ? curGs.moveHistory.length : 0;
+        if (curGs !== expectedGs || curMoves !== expectedMoves || curGs.currentColor !== expectedColor || curGs.winner) return;
         log.debug('Rapfi 返回:', result);
         if (result) {
           let evalWinrate = firstSideWinrate(result.winratePct, color);
           if (evalWinrate !== null) {
             setEvalFromEngine(curGs, evalWinrate);
           } else {
-            evalWinrate = computeBuiltinWinrate(curGs);
-            curGs.lastEval = { firstSideWinrate: evalWinrate, moveCount: curGs.moveHistory.length };
+            evalWinrate = null;
           }
           return sendTo(ws, {
             type: 'aiHint',
@@ -470,19 +457,17 @@ function attach(app, server, deps) {
         }
       }
 
-      // Rapfi 不可用，使用内置 AI
+      // Rapfi 不可用，使用内置 AI（不伪造胜率）
       log.debug('回退到内置 AI...');
       const curGs = room.gameState;
       const fallbackMove = findBestMove(curGs.board, color);
       if (fallbackMove) {
-        const evalWinrate = computeBuiltinWinrate(curGs);
-        curGs.lastEval = { firstSideWinrate: evalWinrate, moveCount: curGs.moveHistory.length };
         return sendTo(ws, {
           type: 'aiHint',
           row: fallbackMove.row,
           col: fallbackMove.col,
           winRate: null,
-          evalWinrate,
+          evalWinrate: null,
           source: 'builtin'
         });
       }
@@ -503,7 +488,7 @@ function attach(app, server, deps) {
     if (undoCount <= 0) {
       return sendTo(requester && requester.ws, { type: 'error', message: '无法悔棋' });
     }
-    applyEvalFallback(room);
+    clearStaleEvalAfterMove(room.gameState);
     broadcastToRoom(roomId, {
       type: 'undoDone',
       requesterName,
@@ -630,11 +615,9 @@ function attach(app, server, deps) {
           let move = await rapfi.findBestMove(expectedGs.moveHistory);
           const cur = rooms[roomId];
           if (isStale(cur)) return;
+          let pendingEval = null;
           if (move) {
-            const evalWinrate = firstSideWinrate(move.winratePct, cur.gameState.currentColor);
-            if (evalWinrate !== null) {
-              setEvalFromEngine(cur.gameState, evalWinrate);
-            }
+            pendingEval = firstSideWinrate(move.winratePct, cur.gameState.currentColor);
             log.debug('机器人落子: Rapfi', move);
           } else {
             move = findBestMove(cur.gameState.board, cur.gameState.currentColor, {
@@ -647,7 +630,7 @@ function attach(app, server, deps) {
             log.error('机器人无法落子（move 为 null）');
             return;
           }
-          handlePlaceStone(player.ws, move);
+          handlePlaceStone(player.ws, move, pendingEval);
         } catch (e) {
           const cur = rooms[roomId];
           if (isStale(cur)) return;

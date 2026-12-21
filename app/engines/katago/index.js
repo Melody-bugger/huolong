@@ -382,110 +382,120 @@ class KataGoProcess {
    * @returns {Promise<{row:number, col:number}|null>}
    */
   async bestMove(board, color, moveHistory) {
-    await this._boot;
-    if (!this.ready) {
-      console.error('[KataGo] 引擎未就绪，无法计算');
-      throw new Error('KataGo 引擎未就绪');
-    }
-
-    const startTime = Date.now();
-    // 精简日志：只打印开始和结果
-
-    // 清空棋盘并重放历史
-    this.send('clear_board');
-    this.send(`boardsize ${BOARD_SIZE}`);
-
-    for (const m of moveHistory) {
-      const c = m.color === 1 ? 'black' : 'white';
-      const gtpCoord = coordToGtp(m.row, m.col);
-      this.send(`play ${c} ${gtpCoord}`);
-    }
-
-    // 生成走法
-    const side = color === 1 ? 'black' : 'white';
-    this._lastWinratePct = null;
-    this.send(`genmove ${side}`);
-
-    return new Promise((resolve) => {
-      const deadline = TIMEOUT_MS > 0 ? Date.now() + TIMEOUT_MS : Infinity;
-      const origWaiting = this._waiting;
-      let settled = false;
-      let waitingForMove = false; // 标记是否在等待下一行的落子位置
-      let responseReceived = false; // 标记是否收到过响应
-
-      this._waiting = (line) => {
-        if (settled) return;
-        const wr = extractWinratePct(line);
-        if (wr != null) this._lastWinratePct = wr;
-        
-        // 跳过空行和 = 开头的空响应
-        const trimmed = line.trim();
-        if (!trimmed) return;
-        
-        // 精简日志：只在收到结果时打印
-        const isResponse = line.startsWith('=') || (trimmed && !line.startsWith('?'));
-        
-        if (line.startsWith('=')) {
-          responseReceived = true;
-          const move = line.slice(1).trim();
-          if (move === 'resign' || move === 'pass') {
-            settled = true;
-            this._waiting = origWaiting;
-            resolve(null);
-          } else if (move) {
-            // 落子位置在同一行
-            settled = true;
-            this._waiting = origWaiting;
-            const coord = gtpToCoord(move);
-            if (isResponse) console.log(`[KataGo] 结果: ${move}`);
-            resolve(coord ? { ...coord, score: null, winratePct: this._lastWinratePct } : null);
-          } else {
-            // 落子位置在下一行，继续等待
-            waitingForMove = true;
-          }
-        } else if (waitingForMove && trimmed) {
-          // 这是落子位置
-          responseReceived = true;
-          settled = true;
-          this._waiting = origWaiting;
-          if (trimmed === 'resign' || trimmed === 'pass') {
-            resolve(null);
-          } else {
-            const coord = gtpToCoord(trimmed);
-            resolve(coord ? { ...coord, score: null, winratePct: this._lastWinratePct } : null);
-          }
-        } else if (line.startsWith('?')) {
-          settled = true;
-          responseReceived = true;
-          this._waiting = origWaiting;
-          console.error(`[KataGo] GTP 错误`);
-          resolve(null);
-        } else if (TIMEOUT_MS > 0 && Date.now() > deadline) {
-          settled = true;
-          this._waiting = origWaiting;
-          console.error(`[KataGo] 思考超时`);
-          resolve(null);
-        }
-      };
-
-      // 超时检查
-      setTimeout(() => {
-        if (!settled && !responseReceived) {
-          settled = true;
-          this._waiting = origWaiting;
-          console.error(`[KataGo] 响应超时`);
-          resolve(null);
-        }
-      }, TIMEOUT_MS);
-    }).then(result => {
-      const elapsed = Date.now() - startTime;
-      if (result) {
-        console.log(`[KataGo] 结果: ${coordToGtp(result.row, result.col)} (${elapsed}ms)`);
-      } else {
-        console.log(`[KataGo] 计算失败`);
+    const run = async () => {
+      await this._boot;
+      if (!this.ready) {
+        console.error('[KataGo] 引擎未就绪，无法计算');
+        throw new Error('KataGo 引擎未就绪');
       }
-      return result;
-    });
+
+      const startTime = Date.now();
+      // 精简日志：只打印开始和结果
+
+      // 清空棋盘并重放历史
+      this.send('clear_board');
+      this.send(`boardsize ${BOARD_SIZE}`);
+
+      for (const m of moveHistory) {
+        const c = m.color === 1 ? 'black' : 'white';
+        const gtpCoord = coordToGtp(m.row, m.col);
+        this.send(`play ${c} ${gtpCoord}`);
+      }
+
+      // 生成走法
+      const side = color === 1 ? 'black' : 'white';
+      this._lastWinratePct = null;
+      const origWaiting = this._waiting;
+      let timeoutTimer = null;
+
+      try {
+        this.send(`genmove ${side}`);
+
+        const result = await new Promise((resolve) => {
+          const deadline = TIMEOUT_MS > 0 ? Date.now() + TIMEOUT_MS : Infinity;
+          let settled = false;
+          let waitingForMove = false; // 标记是否在等待下一行的落子位置
+
+          const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            if (timeoutTimer) {
+              clearTimeout(timeoutTimer);
+              timeoutTimer = null;
+            }
+            resolve(value);
+          };
+
+          this._waiting = (line) => {
+            if (settled) return;
+            const wr = extractWinratePct(line);
+            if (wr != null) this._lastWinratePct = wr;
+
+            // 跳过空行和 = 开头的空响应
+            const trimmed = line.trim();
+            if (!trimmed) return;
+
+            // 精简日志：只在收到结果时打印
+            const isResponse = line.startsWith('=') || (trimmed && !line.startsWith('?'));
+
+            if (line.startsWith('=')) {
+              const move = line.slice(1).trim();
+              if (move === 'resign' || move === 'pass') {
+                finish(null);
+              } else if (move) {
+                // 落子位置在同一行
+                const coord = gtpToCoord(move);
+                if (isResponse) console.log(`[KataGo] 结果: ${move}`);
+                finish(coord ? { ...coord, score: null, winratePct: this._lastWinratePct } : null);
+              } else {
+                // 落子位置在下一行，继续等待
+                waitingForMove = true;
+              }
+            } else if (waitingForMove && trimmed) {
+              // 这是落子位置
+              if (trimmed === 'resign' || trimmed === 'pass') {
+                finish(null);
+              } else {
+                const coord = gtpToCoord(trimmed);
+                finish(coord ? { ...coord, score: null, winratePct: this._lastWinratePct } : null);
+              }
+            } else if (line.startsWith('?')) {
+              console.error(`[KataGo] GTP 错误`);
+              finish(null);
+            } else if (TIMEOUT_MS > 0 && Date.now() > deadline) {
+              console.error(`[KataGo] 思考超时`);
+              finish(null);
+            }
+          };
+
+          // 超时检查：即使收到空 = 后等待下一行，超时也必须结束请求
+          timeoutTimer = setTimeout(() => {
+            if (!settled) {
+              console.error(`[KataGo] 响应超时`);
+              finish(null);
+            }
+          }, TIMEOUT_MS);
+        });
+
+        const elapsed = Date.now() - startTime;
+        if (result) {
+          console.log(`[KataGo] 结果: ${coordToGtp(result.row, result.col)} (${elapsed}ms)`);
+        } else {
+          console.log(`[KataGo] 计算失败`);
+        }
+        return result;
+      } finally {
+        if (timeoutTimer) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = null;
+        }
+        this._waiting = origWaiting;
+      }
+    };
+
+    const next = (this._queue || Promise.resolve()).then(run, run);
+    this._queue = next.catch(() => {});
+    return next;
   }
 }
 
@@ -673,5 +683,6 @@ module.exports = {
   getConfig,
   updateConfig,
   findBestMove,
-  extractWinratePct
+  extractWinratePct,
+  KataGoProcess
 };

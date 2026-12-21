@@ -168,6 +168,7 @@
       var lastSendAt = 0;
       var previewIdx = -1;
       var hintEvalMoveCount = null;
+      var hintEvalStateRef = null;
       var tickLastSec = null;
       var timerId = null;
       var destroyed = false;
@@ -484,6 +485,8 @@
       function hideEvalBar() {
         statusCard.evalWrap.classList.add('hidden');
         statusCard.evalWrap.setAttribute('aria-hidden', 'true');
+        statusCard.evalText.textContent = '';
+        statusCard.evalFill.style.width = '0%';
         if (miniEval) {
           miniEval.textContent = '';
           miniEval.classList.add('hidden');
@@ -495,10 +498,12 @@
         var ok = visible === true && typeof firstSideWinrate === 'number' && Number.isFinite(firstSideWinrate);
         if (!ok) {
           hintEvalMoveCount = null;
+          hintEvalStateRef = null;
           hideEvalBar();
           return;
         }
         hintEvalMoveCount = state ? seqMoveCount() : null;
+        hintEvalStateRef = state || null;
         showEvalBar(firstSideWinrate);
       }
 
@@ -671,14 +676,23 @@
         }
         var hasBot = !!(state && Array.isArray(state.players) && state.players.some(function (p) { return p && (p.isBot || p.is_bot); }));
         var moveCount = seqMoveCount();
-        if (hintEvalMoveCount !== null && hintEvalMoveCount !== moveCount) hintEvalMoveCount = null;
-        if (hintEvalMoveCount === null) {
-          var lastEval = state && state.lastEval;
-          var hasResidentEval = !!(lastEval && typeof lastEval.firstSideWinrate === 'number' && Number.isFinite(lastEval.firstSideWinrate));
-          if ((meta.isSpectator || hasBot) && hasResidentEval) {
-            updateEval(lastEval.firstSideWinrate, true);
-          } else {
-            hideEvalBar();
+        if (!state || state.winner) {
+          hintEvalMoveCount = null;
+          hintEvalStateRef = null;
+          hideEvalBar();
+        } else {
+          if (hintEvalMoveCount !== null && (hintEvalMoveCount !== moveCount || (hintEvalMoveCount === 0 && hintEvalStateRef !== state))) {
+            hintEvalMoveCount = null;
+            hintEvalStateRef = null;
+          }
+          if (hintEvalMoveCount === null) {
+            var lastEval = state && state.lastEval;
+            var hasResidentEval = !!(lastEval && typeof lastEval.firstSideWinrate === 'number' && Number.isFinite(lastEval.firstSideWinrate));
+            if ((meta.isSpectator || hasBot) && hasResidentEval) {
+              showEvalBar(lastEval.firstSideWinrate);
+            } else {
+              hideEvalBar();
+            }
           }
         }
         renderClocks();

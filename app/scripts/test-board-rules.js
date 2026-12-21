@@ -418,33 +418,36 @@ test('引擎胜率：pikafish score cp 300 换算在 70~76，mate 3 为 99', () 
   );
 });
 
-// ===================== 7. 阶段 84.1 回归：内置胜率兜底与异步竞态 =====================
-console.log('\n=== 阶段 84.1 棋类内置胜率兜底与异步竞态单元测试 ===');
-
-function scoreToWinratePct(score, scale) {
-  if (!Number.isFinite(score)) return 50;
-  const clamped = Math.max(-20, Math.min(20, score / scale));
-  const pct = Math.round(100 / (1 + Math.exp(-clamped)));
-  return Math.max(1, Math.min(99, pct));
-}
-
-test('内置 evaluateBoard 兜底胜率：空盘/初始盘面为 40~60 的 1~99 整数', () => {
-  const cases = [
-    ['五子棋', gomoku.evaluateBoard(createGomokuBoard(), 1, false), 4000],
-    ['象棋', xiangqi.evaluateBoard(xiangqi.createInitialBoard(), 1), 300],
-    ['围棋', go.evaluateBoard(go.createEmptyBoard(19), 1), 12]
-  ];
-  for (const [name, raw, scale] of cases) {
-    const pct = scoreToWinratePct(raw, scale);
-    assert.ok(Number.isInteger(pct), `${name} 胜率应为整数，实际 ${pct}`);
-    assert.ok(pct >= 1 && pct <= 99, `${name} 胜率应在 1~99，实际 ${pct}`);
-    assert.ok(pct >= 40 && pct <= 60, `${name} 空盘/初始盘面胜率应在 40~60，实际 ${pct}`);
-  }
-});
+// ===================== 7. 阶段 84.1/84.2 回归：异步竞态、无引擎不造假、陈旧提示与引擎并发 =====================
+console.log('\n=== 阶段 84.1/84.2 棋类异步竞态与引擎胜率回归单元测试 ===');
 
 const { EventEmitter } = require('events');
 
 (async () => {
+  const waitFor = (cond, timeoutMs, label) => new Promise((res, rej) => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (cond()) {
+        clearInterval(timer);
+        res();
+      } else if (Date.now() - started > timeoutMs) {
+        clearInterval(timer);
+        rej(new Error(`等待超时: ${label}`));
+      }
+    }, 20);
+  });
+
+  const runAsyncTest = async (name, fn) => {
+    try {
+      await fn();
+      passed++;
+      console.log(`  [PASS] ${name}`);
+    } catch (err) {
+      console.error(`  [FAIL] ${name}:`, err && err.message ? err.message : err);
+      process.exitCode = 1;
+    }
+  };
+
   try {
     const gomokuIndexPath = require.resolve('../games/gomoku/index.js');
     const rapfiModulePath = require.resolve('../engines/rapfi');
@@ -505,19 +508,6 @@ const { EventEmitter } = require('events');
     const onUnhandled = (reason) => { unhandled = reason; };
     process.on('unhandledRejection', onUnhandled);
 
-    const waitFor = (cond, timeoutMs, label) => new Promise((res, rej) => {
-      const started = Date.now();
-      const timer = setInterval(() => {
-        if (cond()) {
-          clearInterval(timer);
-          res();
-        } else if (Date.now() - started > timeoutMs) {
-          clearInterval(timer);
-          rej(new Error(`等待超时: ${label}`));
-        }
-      }, 20);
-    });
-
     try {
       game.wss.emit('connection', ws, {});
       ws.emit('message', JSON.stringify({ type: 'joinRoom', roomId: 1, position: 'black', playerId: 'p_test_1' }));
@@ -541,9 +531,438 @@ const { EventEmitter } = require('events');
   } catch (err) {
     console.error('  [FAIL] 五子棋机器人异步竞态测试:', err && err.message ? err.message : err);
     process.exitCode = 1;
-  } finally {
-    try { require('../shared').users.closeStore(); } catch (_) {}
-    try { fs.rmSync(tmpBoardChatDbDir, { recursive: true, force: true }); } catch (_) {}
-    console.log(`\n棋类规则单元测试完成: 通过 ${passed} 项\n`);
   }
+
+  const fakeBoardApp = { use() {}, get() {}, post() {} };
+  const fakeBoardAuth = {
+    requireWsSession: (w) => ({ username: (w && w._username) || 'tester' }),
+    getSession: (w) => ({ username: (w && w._username) || 'tester' }),
+    validateRoomAccess: () => true,
+    touchWsSession: () => {}
+  };
+  const fakeBoardUsers = {
+    userIsVip: () => true,
+    adjustUserScore: () => {},
+    recordMatch: () => 1
+  };
+
+  const makeBoardWs = (username, playerId) => {
+    const sent = [];
+    const boardWs = new EventEmitter();
+    Object.assign(boardWs, {
+      readyState: WebSocket.OPEN,
+      _username: username,
+      sent,
+      send(raw) {
+        try { sent.push(JSON.parse(raw)); } catch (_) { sent.push(raw); }
+      },
+      ping() {},
+      terminate() {},
+      roomId: null,
+      playerId,
+      playerName: null,
+      currentPage: 'room'
+    });
+    return boardWs;
+  };
+
+  const attachMockedGame = (gameRelPath, engineRelPath, engineMock) => {
+    const gamePath = require.resolve(gameRelPath);
+    const enginePath = require.resolve(engineRelPath);
+    const realGameCache = require.cache[gamePath];
+    const realEngineCache = require.cache[enginePath];
+    require.cache[enginePath] = { id: enginePath, filename: enginePath, loaded: true, exports: engineMock };
+    delete require.cache[gamePath];
+    try {
+      return require(gamePath).attach;
+    } finally {
+      if (realGameCache) require.cache[gamePath] = realGameCache;
+      else delete require.cache[gamePath];
+      if (realEngineCache) require.cache[enginePath] = realEngineCache;
+      else delete require.cache[enginePath];
+    }
+  };
+
+  const cleanupGame = (attachedGame, attachedRoom) => {
+    try {
+      if (attachedRoom && attachedRoom._turnTimer) {
+        clearTimeout(attachedRoom._turnTimer);
+        attachedRoom._turnTimer = null;
+      }
+    } catch (_) {}
+    try { attachedGame.wss.close(); } catch (_) {}
+  };
+
+  const startTwoPlayerGame = async (attach, positions, label) => {
+    const attachedGame = attach(fakeBoardApp, null, { auth: fakeBoardAuth, users: fakeBoardUsers, security: null });
+    const attachedRoom = attachedGame.rooms[1];
+    const ws1 = makeBoardWs('测试甲', `p_${label}_a`);
+    const ws2 = makeBoardWs('测试乙', `p_${label}_b`);
+    try {
+      attachedGame.wss.emit('connection', ws1, {});
+      attachedGame.wss.emit('connection', ws2, {});
+      ws1.emit('message', JSON.stringify({ type: 'joinRoom', roomId: 1, position: positions[0] }));
+      ws2.emit('message', JSON.stringify({ type: 'joinRoom', roomId: 1, position: positions[1] }));
+      ws1.emit('message', JSON.stringify({ type: 'ready' }));
+      ws2.emit('message', JSON.stringify({ type: 'ready' }));
+      await waitFor(
+        () => attachedRoom.status === 'playing' && attachedRoom.gameState && attachedRoom.gameState.moveHistory.length === 0,
+        3000,
+        `${label} 开局`
+      );
+      return { game: attachedGame, room: attachedRoom, ws1, ws2 };
+    } catch (e) {
+      cleanupGame(attachedGame, attachedRoom);
+      throw e;
+    }
+  };
+
+  const startHumanVsBotGame = async (attach, humanPosition, botPosition, label) => {
+    const attachedGame = attach(fakeBoardApp, null, { auth: fakeBoardAuth, users: fakeBoardUsers, security: null });
+    const attachedRoom = attachedGame.rooms[1];
+    const ws = makeBoardWs('测试甲', `p_${label}`);
+    try {
+      attachedGame.wss.emit('connection', ws, {});
+      ws.emit('message', JSON.stringify({ type: 'joinRoom', roomId: 1, position: humanPosition }));
+      ws.emit('message', JSON.stringify({ type: 'ready' }));
+      ws.emit('message', JSON.stringify({ type: 'addBotToSeat', position: botPosition }));
+      await waitFor(
+        () => attachedRoom.status === 'playing' && attachedRoom.gameState && attachedRoom.players.length === 2,
+        4000,
+        `${label} 人机开局`
+      );
+      return { game: attachedGame, room: attachedRoom, ws };
+    } catch (e) {
+      cleanupGame(attachedGame, attachedRoom);
+      throw e;
+    }
+  };
+
+  await runAsyncTest('无引擎不造假：三款开局/落子后 lastEval 为 null 且 AI 提示 evalWinrate 为 null', async () => {
+    const noEngine = () => ({
+      getStatus: () => ({ ok: false, reason: 'mock' }),
+      isReady: () => false,
+      getAvailableModels: () => [],
+      getCurrentModel: () => null,
+      setCurrentModel: () => false,
+      getConfig: () => ({}),
+      updateConfig: () => false,
+      findBestMove: () => Promise.resolve(null)
+    });
+
+    {
+      const attach = attachMockedGame('../games/gomoku/index.js', '../engines/rapfi', noEngine());
+      const { game, room, ws1, ws2 } = await startTwoPlayerGame(attach, ['black', 'white'], 'gomoku-noengine');
+      try {
+        const started = ws1.sent.find(m => m.type === 'gameStarted');
+        assert.ok(started && started.gameState.lastEval === null, '五子棋开局 lastEval 应为 null');
+        ws1.emit('message', JSON.stringify({ type: 'placeStone', row: 7, col: 7 }));
+        await waitFor(() => room.gameState && room.gameState.moveHistory.length === 1, 1500, '五子棋落子');
+        const placed = ws1.sent.filter(m => m.type === 'stonePlaced').pop();
+        assert.ok(placed && placed.gameState.lastEval === null, '五子棋落子后 lastEval 应为 null');
+        ws2.emit('message', JSON.stringify({ type: 'requestAiHint' }));
+        await waitFor(() => ws2.sent.some(m => m.type === 'aiHint' || m.type === 'error'), 2500, '五子棋 AI 提示');
+        const hint = ws2.sent.find(m => m.type === 'aiHint');
+        assert.ok(hint, '五子棋提示应返回 aiHint');
+        assert.strictEqual(hint.evalWinrate, null, '五子棋无引擎提示 evalWinrate 应为 null');
+        assert.strictEqual(room.gameState.lastEval, null, '五子棋提示后 lastEval 仍应为 null');
+      } finally {
+        cleanupGame(game, room);
+      }
+    }
+
+    {
+      const attach = attachMockedGame('../games/xiangqi/index.js', '../engines/pikafish', noEngine());
+      const { game, room, ws1, ws2 } = await startTwoPlayerGame(attach, ['red', 'black'], 'xiangqi-noengine');
+      try {
+        const started = ws1.sent.find(m => m.type === 'gameStarted');
+        assert.ok(started && started.gameState.lastEval === null, '象棋开局 lastEval 应为 null');
+        const legal = xiangqi.getLegalMoves(room.gameState.board, 1)[0];
+        assert.ok(legal, '象棋初始应有合法走法');
+        ws1.emit('message', JSON.stringify({
+          type: 'makeMove',
+          fromRow: legal.fromRow,
+          fromCol: legal.fromCol,
+          toRow: legal.toRow,
+          toCol: legal.toCol
+        }));
+        await waitFor(() => room.gameState && room.gameState.moveHistory.length === 1, 1500, '象棋走子');
+        const moved = ws1.sent.filter(m => m.type === 'moveMade').pop();
+        assert.ok(moved && moved.gameState.lastEval === null, '象棋走子后 lastEval 应为 null');
+        ws2.emit('message', JSON.stringify({ type: 'requestHint' }));
+        await waitFor(() => ws2.sent.some(m => m.type === 'hint' || m.type === 'error'), 3000, '象棋 AI 提示');
+        const hint = ws2.sent.find(m => m.type === 'hint');
+        assert.ok(hint, '象棋提示应返回 hint');
+        assert.strictEqual(hint.evalWinrate, null, '象棋无引擎提示 evalWinrate 应为 null');
+        assert.strictEqual(room.gameState.lastEval, null, '象棋提示后 lastEval 仍应为 null');
+      } finally {
+        cleanupGame(game, room);
+      }
+    }
+
+    {
+      const attach = attachMockedGame('../games/go/index.js', '../engines/katago', noEngine());
+      const { game, room, ws1, ws2 } = await startTwoPlayerGame(attach, ['black', 'white'], 'go-noengine');
+      try {
+        const started = ws1.sent.find(m => m.type === 'gameStarted');
+        assert.ok(started && started.gameState.lastEval === null, '围棋开局 lastEval 应为 null');
+        ws1.emit('message', JSON.stringify({ type: 'placeStone', row: 3, col: 3 }));
+        await waitFor(() => room.gameState && room.gameState.moveHistory.length === 1, 1500, '围棋落子');
+        const placed = ws1.sent.filter(m => m.type === 'stonePlaced').pop();
+        assert.ok(placed && placed.gameState.lastEval === null, '围棋落子后 lastEval 应为 null');
+        ws2.emit('message', JSON.stringify({ type: 'requestAiHint' }));
+        await waitFor(() => ws2.sent.some(m => m.type === 'aiHint' || m.type === 'error'), 3000, '围棋 AI 提示');
+        const hint = ws2.sent.find(m => m.type === 'aiHint');
+        assert.ok(hint, '围棋提示应返回 aiHint');
+        assert.strictEqual(hint.evalWinrate, null, '围棋无引擎提示 evalWinrate 应为 null');
+        assert.strictEqual(room.gameState.lastEval, null, '围棋提示后 lastEval 仍应为 null');
+      } finally {
+        cleanupGame(game, room);
+      }
+    }
+  });
+
+  await runAsyncTest('陈旧提示丢弃：五子棋请求提示后抢先落子，延迟引擎返回不推送 aiHint 且不覆盖 lastEval', async () => {
+    let resolveEngine;
+    let engineCalled = 0;
+    const delayedEngine = new Promise(resolve => { resolveEngine = resolve; });
+    const rapfiMock = {
+      getStatus: () => ({ ok: true, path: 'mock-rapfi' }),
+      getConfig: () => ({}),
+      updateConfig: () => false,
+      findBestMove: () => {
+        engineCalled++;
+        return delayedEngine;
+      }
+    };
+    const attach = attachMockedGame('../games/gomoku/index.js', '../engines/rapfi', rapfiMock);
+    const { game, room, ws1 } = await startTwoPlayerGame(attach, ['black', 'white'], 'gomoku-stale');
+    try {
+      ws1.emit('message', JSON.stringify({ type: 'requestAiHint' }));
+      await waitFor(() => engineCalled === 1, 1500, '五子棋延迟引擎被调用');
+      ws1.emit('message', JSON.stringify({ type: 'placeStone', row: 7, col: 7 }));
+      await waitFor(() => room.gameState && room.gameState.moveHistory.length === 1, 1500, '五子棋抢先落子');
+      const sentBeforeResponse = ws1.sent.length;
+      resolveEngine({ row: 0, col: 0, winratePct: 88 });
+      await waitFor(() => !room.players[0]._hintInFlight, 1500, '陈旧提示处理完成');
+      await new Promise(r => setTimeout(r, 60));
+      assert.strictEqual(
+        ws1.sent.slice(sentBeforeResponse).filter(m => m.type === 'aiHint').length,
+        0,
+        '陈旧提示返回后不得再推送 aiHint'
+      );
+      assert.strictEqual(ws1.sent.filter(m => m.type === 'aiHint').length, 0, 'ws1 不应收到任何 aiHint');
+      assert.strictEqual(room.gameState.lastEval, null, '陈旧引擎评分不得覆盖新局面的 lastEval');
+      assert.strictEqual(room.gameState.moveHistory.length, 1, '局面应保持在玩家落子后');
+    } finally {
+      cleanupGame(game, room);
+    }
+  });
+
+  await runAsyncTest('KataGo 并发排队：同一 worker 连续两次 bestMove 各自收到正确响应且不互相覆盖回调', async () => {
+    const katagoEngine = require('../engines/katago');
+    assert.strictEqual(typeof katagoEngine.KataGoProcess, 'function', '应导出 KataGoProcess 以便单测 worker');
+    const worker = Object.create(katagoEngine.KataGoProcess.prototype);
+    worker._boot = Promise.resolve();
+    worker.ready = true;
+    worker._waiting = null;
+    worker._lastWinratePct = null;
+    worker._queue = undefined;
+    const sentCmds = [];
+    worker.send = (cmd) => { sentCmds.push(cmd); };
+    const emptyBoard = Array.from({ length: 19 }, () => Array(19).fill(0));
+    const p1 = worker.bestMove(emptyBoard, 1, []);
+    const p2 = worker.bestMove(emptyBoard, 2, []);
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(
+      sentCmds.filter(c => c.startsWith('genmove')).length,
+      1,
+      '第一次请求未返回前第二次 genmove 必须排队'
+    );
+    assert.strictEqual(typeof worker._waiting, 'function', '第一次请求应注册等待回调');
+    worker._handleLine('winrate 60%');
+    worker._handleLine('= D4');
+    const r1 = await p1;
+    assert.deepStrictEqual(r1, { row: 15, col: 3, score: null, winratePct: 60 }, '第一次应收到 D4 与 60% 胜率');
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(
+      sentCmds.filter(c => c.startsWith('genmove')).length,
+      2,
+      '第一次完成后第二次 genmove 才发送'
+    );
+    assert.strictEqual(typeof worker._waiting, 'function', '第二次请求应注册新的等待回调');
+    worker._handleLine('= Q16');
+    const r2 = await p2;
+    assert.deepStrictEqual(r2, { row: 3, col: 15, score: null, winratePct: null }, '第二次应收到 Q16 且不被第一次胜率污染');
+    assert.notDeepStrictEqual(r1, r2, '两次响应必须各自独立');
+  });
+
+  await runAsyncTest('机器人引擎胜率保留：三款机器人落子广播 lastEval 且 moveCount 为新 len，人类下一手后清空', async () => {
+    {
+      const attach = attachMockedGame('../games/gomoku/index.js', '../engines/rapfi', {
+        getStatus: () => ({ ok: true, path: 'mock-rapfi' }),
+        getConfig: () => ({}),
+        updateConfig: () => false,
+        findBestMove: () => Promise.resolve({ row: 7, col: 8, winratePct: 80 })
+      });
+      const { game, room, ws } = await startHumanVsBotGame(attach, 'black', 'white', 'gomoku-boteval');
+      try {
+        ws.emit('message', JSON.stringify({ type: 'placeStone', row: 7, col: 7 }));
+        await waitFor(
+          () => room.gameState && room.gameState.moveHistory.length === 2 && room.gameState.currentColor === 1,
+          3000,
+          '五子棋机器人落子'
+        );
+        const botMsg = ws.sent.filter(m => m.type === 'stonePlaced' && m.gameState.moveHistory.length === 2).pop();
+        assert.ok(botMsg, '五子棋机器人落子应广播 stonePlaced');
+        assert.deepStrictEqual(
+          botMsg.gameState.lastEval,
+          { firstSideWinrate: 20, moveCount: 2 },
+          '五子棋机器人落子应保留引擎胜率且 moveCount===新 len'
+        );
+        const beforeHuman = ws.sent.length;
+        ws.emit('message', JSON.stringify({ type: 'placeStone', row: 0, col: 0 }));
+        const humanMsg = ws.sent.slice(beforeHuman).filter(m => m.type === 'stonePlaced')[0];
+        assert.ok(humanMsg, '五子棋人类下一手应广播 stonePlaced');
+        assert.strictEqual(humanMsg.gameState.lastEval, null, '五子棋人类下一手后 lastEval 应清空');
+        assert.strictEqual(room.gameState.lastEval, null, '五子棋局面 lastEval 应为 null');
+      } finally {
+        room.status = 'waiting';
+        cleanupGame(game, room);
+      }
+    }
+
+    {
+      const attach = attachMockedGame('../games/go/index.js', '../engines/katago', {
+        getStatus: () => ({ ok: true, path: 'mock-katago' }),
+        isReady: () => true,
+        getAvailableModels: () => [],
+        getCurrentModel: () => null,
+        setCurrentModel: () => false,
+        getConfig: () => ({}),
+        updateConfig: () => false,
+        findBestMove: () => Promise.resolve({ row: 3, col: 4, score: null, winratePct: 70 })
+      });
+      const { game, room, ws } = await startHumanVsBotGame(attach, 'black', 'white', 'go-boteval');
+      try {
+        ws.emit('message', JSON.stringify({ type: 'placeStone', row: 3, col: 3 }));
+        await waitFor(
+          () => room.gameState && room.gameState.moveHistory.length === 2 && room.gameState.currentColor === 1,
+          3000,
+          '围棋机器人落子'
+        );
+        const botMsg = ws.sent.filter(
+          m => m.type === 'stonePlaced' && !m.pass && m.gameState.moveHistory.length === 2
+        ).pop();
+        assert.ok(botMsg, '围棋机器人落子应广播 stonePlaced');
+        assert.deepStrictEqual(
+          botMsg.gameState.lastEval,
+          { firstSideWinrate: 30, moveCount: 2 },
+          '围棋机器人落子应保留引擎胜率且 moveCount===新 len'
+        );
+        const beforeHuman = ws.sent.length;
+        ws.emit('message', JSON.stringify({ type: 'placeStone', row: 3, col: 5 }));
+        const humanMsg = ws.sent.slice(beforeHuman).filter(m => m.type === 'stonePlaced')[0];
+        assert.ok(humanMsg, '围棋人类下一手应广播 stonePlaced');
+        assert.strictEqual(humanMsg.gameState.lastEval, null, '围棋人类下一手后 lastEval 应清空');
+        assert.strictEqual(room.gameState.lastEval, null, '围棋局面 lastEval 应为 null');
+      } finally {
+        room.status = 'waiting';
+        cleanupGame(game, room);
+      }
+    }
+
+    {
+      const attach = attachMockedGame('../games/xiangqi/index.js', '../engines/pikafish', {
+        getStatus: () => ({ ok: true, path: 'mock-pikafish' }),
+        getConfig: () => ({}),
+        updateConfig: () => false,
+        findBestMove: (board, color) => {
+          const legal = xiangqi.getLegalMoves(board, color)[0];
+          return Promise.resolve(legal ? { ...legal, winratePct: 60 } : null);
+        }
+      });
+      const { game, room, ws } = await startHumanVsBotGame(attach, 'red', 'black', 'xiangqi-boteval');
+      try {
+        const firstRed = xiangqi.getLegalMoves(room.gameState.board, 1)[0];
+        assert.ok(firstRed, '象棋红方应有合法走法');
+        ws.emit('message', JSON.stringify({ type: 'makeMove', ...firstRed }));
+        await waitFor(
+          () => room.gameState && room.gameState.moveHistory.length === 2 && room.gameState.currentColor === 1,
+          3000,
+          '象棋机器人走子'
+        );
+        const botMsg = ws.sent.filter(m => m.type === 'moveMade' && m.gameState.moveHistory.length === 2).pop();
+        assert.ok(botMsg, '象棋机器人走子应广播 moveMade');
+        assert.deepStrictEqual(
+          botMsg.gameState.lastEval,
+          { firstSideWinrate: 40, moveCount: 2 },
+          '象棋机器人走子应保留引擎胜率且 moveCount===新 len'
+        );
+        const nextRed = xiangqi.getLegalMoves(room.gameState.board, 1)[0];
+        assert.ok(nextRed, '象棋红方下一手应有合法走法');
+        const beforeHuman = ws.sent.length;
+        ws.emit('message', JSON.stringify({ type: 'makeMove', ...nextRed }));
+        const humanMsg = ws.sent.slice(beforeHuman).filter(m => m.type === 'moveMade')[0];
+        assert.ok(humanMsg, '象棋人类下一手应广播 moveMade');
+        assert.strictEqual(humanMsg.gameState.lastEval, null, '象棋人类下一手后 lastEval 应清空');
+        assert.strictEqual(room.gameState.lastEval, null, '象棋局面 lastEval 应为 null');
+      } finally {
+        room.status = 'waiting';
+        cleanupGame(game, room);
+      }
+    }
+  });
+
+  await runAsyncTest('KataGo 空 = 响应超时：返回 null 且排队第二次请求正常完成', async () => {
+    const katagoEngine = require('../engines/katago');
+    const originalTimeoutSec = katagoEngine.getConfig().timeoutSec;
+    katagoEngine.updateConfig({ timeoutSec: 1 });
+    try {
+      const worker = Object.create(katagoEngine.KataGoProcess.prototype);
+      worker._boot = Promise.resolve();
+      worker.ready = true;
+      worker._waiting = null;
+      worker._lastWinratePct = null;
+      worker._queue = undefined;
+      const sentCmds = [];
+      worker.send = (cmd) => { sentCmds.push(cmd); };
+      const emptyBoard = Array.from({ length: 19 }, () => Array(19).fill(0));
+      const p1 = worker.bestMove(emptyBoard, 1, []);
+      const p2 = worker.bestMove(emptyBoard, 2, []);
+      await new Promise(r => setImmediate(r));
+      assert.strictEqual(sentCmds.filter(c => c.startsWith('genmove')).length, 1, '第一次 genmove 应已发送');
+      worker._handleLine('= ');
+      let guardTimer;
+      let r1;
+      try {
+        r1 = await Promise.race([
+          p1,
+          new Promise((_, rej) => {
+            guardTimer = setTimeout(() => rej(new Error('空 = 响应后超时未返回，队列卡死')), 3000);
+          })
+        ]);
+      } finally {
+        clearTimeout(guardTimer);
+      }
+      assert.strictEqual(r1, null, '空 = 后超时应返回 null');
+      await new Promise(r => setImmediate(r));
+      assert.strictEqual(
+        sentCmds.filter(c => c.startsWith('genmove')).length,
+        2,
+        '第一次超时结束后第二次 genmove 应发送'
+      );
+      assert.strictEqual(typeof worker._waiting, 'function', '第二次请求应注册新的等待回调');
+      worker._handleLine('= Q16');
+      const r2 = await p2;
+      assert.deepStrictEqual(r2, { row: 3, col: 15, score: null, winratePct: null }, '排队的第二次请求应正常收到 Q16');
+      assert.strictEqual(worker._waiting, null, '结束后 _waiting 应恢复为 null');
+    } finally {
+      katagoEngine.updateConfig({ timeoutSec: originalTimeoutSec });
+    }
+  });
+
+  try { require('../shared').users.closeStore(); } catch (_) {}
+  try { fs.rmSync(tmpBoardChatDbDir, { recursive: true, force: true }); } catch (_) {}
+  console.log(`\n棋类规则单元测试完成: 通过 ${passed} 项\n`);
 })();
