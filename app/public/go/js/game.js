@@ -7,6 +7,8 @@ const roomId = parseInt(params.get('roomId')) || parseInt(sessionStorage.getItem
 
 const BOARD_SIZE = 19;
 const CELL_SIZE = 36;
+const LOGICAL_SIZE = CELL_SIZE * (BOARD_SIZE + 1);
+const GO_COORD_COLS = 'ABCDEFGHJKLMNOPQRST';
 
 let socket;
 let gameState = null;
@@ -22,15 +24,55 @@ let turnTimerInterval = null;
 let turnTimerLastTickSec = -1;
 let drawOfferPending = false;
 let drawOfferBarTimer = null;
+let hoverCell = null;
+let boardPrefs = null;
+
+function getBoardPrefs() {
+  if (typeof BoardVisuals === 'undefined' || !BoardVisuals) {
+    return { theme: 'kaya', showCoords: true, showHover: true, pieceStyle: 'wood' };
+  }
+  return BoardVisuals.getPrefs('go');
+}
+
+function currentBoardTheme() {
+  const prefs = boardPrefs || getBoardPrefs();
+  if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.getTheme === 'function') {
+    return BoardVisuals.getTheme(prefs.theme);
+  }
+  return { id: 'kaya', from: '#e6c882', to: '#d8b263', line: '#3e2f1c', coord: '#5a452a', wood: true, grain: 0.045, grainColor: '#7a5a2c' };
+}
 
 window.addEventListener('DOMContentLoaded', () => {
   sessionStorage.removeItem('go_navigating_to_game');
   applyGoTheme();
   canvas = document.getElementById('board');
   ctx = canvas.getContext('2d');
-  canvas.width = CELL_SIZE * (BOARD_SIZE + 1);
-  canvas.height = CELL_SIZE * (BOARD_SIZE + 1);
+  boardPrefs = getBoardPrefs();
+  if (typeof BoardVisuals !== 'undefined' && BoardVisuals) {
+    BoardVisuals.setupHiDpiCanvas(canvas, ctx, LOGICAL_SIZE, LOGICAL_SIZE);
+  } else {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(LOGICAL_SIZE * dpr);
+    canvas.height = Math.round(LOGICAL_SIZE * dpr);
+    canvas.style.width = LOGICAL_SIZE + 'px';
+    canvas.style.height = LOGICAL_SIZE + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
   canvas.addEventListener('click', onBoardClick);
+  canvas.addEventListener('mousemove', onBoardMouseMove);
+  canvas.addEventListener('mouseleave', onBoardMouseLeave);
+  if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.mountSettingsControl === 'function') {
+    const styleHost = document.getElementById('boardStyleHost');
+    if (styleHost) {
+      BoardVisuals.mountSettingsControl(styleHost, {
+        game: 'go',
+        onChange: () => {
+          boardPrefs = getBoardPrefs();
+          drawBoard();
+        }
+      });
+    }
+  }
 
   drawBoard();
 
@@ -471,10 +513,19 @@ function updateStatus() {
 }
 
 function drawBoard() {
-  ctx.fillStyle = '#dcb35c';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const theme = currentBoardTheme();
+  const prefs = boardPrefs || getBoardPrefs();
+  if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.drawBoardBackground === 'function') {
+    BoardVisuals.drawBoardBackground(ctx, LOGICAL_SIZE, LOGICAL_SIZE, theme);
+  } else {
+    const bg = ctx.createLinearGradient(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
+    bg.addColorStop(0, theme.from);
+    bg.addColorStop(1, theme.to);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
+  }
 
-  ctx.strokeStyle = '#333';
+  ctx.strokeStyle = theme.line;
   ctx.lineWidth = 1;
 
   // 横线
@@ -501,13 +552,30 @@ function drawBoard() {
     [9, 3], [9, 9], [9, 15],
     [15, 3], [15, 9], [15, 15]
   ];
-  ctx.fillStyle = '#333';
+  ctx.fillStyle = theme.line;
   for (const [r, c] of starPoints) {
     const x = CELL_SIZE + c * CELL_SIZE;
     const y = CELL_SIZE + r * CELL_SIZE;
     ctx.beginPath();
     ctx.arc(x, y, 4, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  // 坐标刻度（A-T 跳过 I；行 19-1）
+  if (prefs.showCoords) {
+    ctx.fillStyle = theme.coord;
+    ctx.font = '11px "Microsoft YaHei", "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const pad = CELL_SIZE * 0.46;
+    for (let i = 0; i < BOARD_SIZE; i++) {
+      const p = CELL_SIZE + i * CELL_SIZE;
+      ctx.fillText(GO_COORD_COLS[i], p, pad);
+      ctx.fillText(GO_COORD_COLS[i], p, LOGICAL_SIZE - pad);
+      const num = String(BOARD_SIZE - i);
+      ctx.fillText(num, pad, p);
+      ctx.fillText(num, LOGICAL_SIZE - pad, p);
+    }
   }
 
   // 绘制棋子
@@ -521,6 +589,9 @@ function drawBoard() {
       }
     }
   }
+
+  // 悬停幽灵子
+  drawGhostStone();
 
   // 绘制最后一手
   if (gameState && gameState.lastMove && !gameState.lastMove.pass) {
@@ -538,11 +609,13 @@ function drawBoard() {
   }
 }
 
-function drawStone(row, col, color) {
+function drawStone(row, col, color, alpha) {
   const x = CELL_SIZE + col * CELL_SIZE;
   const y = CELL_SIZE + row * CELL_SIZE;
   const radius = CELL_SIZE * 0.42;
 
+  ctx.save();
+  if (alpha !== undefined) ctx.globalAlpha = alpha;
   // 阴影
   ctx.fillStyle = 'rgba(0,0,0,0.3)';
   ctx.beginPath();
@@ -550,32 +623,82 @@ function drawStone(row, col, color) {
   ctx.fill();
 
   // 棋子
-  const grad = ctx.createRadialGradient(x - 4, y - 4, 2, x, y, radius);
+  const grad = ctx.createRadialGradient(x - radius * 0.36, y - radius * 0.4, radius * 0.1, x, y, radius);
   if (color === 1) {
-    grad.addColorStop(0, '#666');
-    grad.addColorStop(1, '#000');
+    grad.addColorStop(0, '#5c6066');
+    grad.addColorStop(0.55, '#23262b');
+    grad.addColorStop(1, '#0a0b0d');
   } else {
-    grad.addColorStop(0, '#fff');
-    grad.addColorStop(1, '#ccc');
+    grad.addColorStop(0, '#ffffff');
+    grad.addColorStop(0.6, '#f2f2ef');
+    grad.addColorStop(1, '#cfcfca');
   }
   ctx.fillStyle = grad;
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = '#333';
+  ctx.strokeStyle = color === 1 ? 'rgba(0, 0, 0, 0.55)' : 'rgba(70, 62, 50, 0.38)';
   ctx.lineWidth = 1;
   ctx.stroke();
+  ctx.restore();
+}
+
+function drawGhostStone() {
+  const prefs = boardPrefs || getBoardPrefs();
+  if (!prefs.showHover || !gameState || gameState.winner) return;
+  if (!myColor || gameState.currentColor !== myColor || !hoverCell) return;
+  if (!gameState.board || !gameState.board[hoverCell.row]) return;
+  if (gameState.board[hoverCell.row][hoverCell.col] !== 0) return;
+  drawStone(hoverCell.row, hoverCell.col, myColor, 0.35);
+}
+
+function eventToCell(e) {
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const x = (e.clientX - rect.left) * (LOGICAL_SIZE / rect.width);
+  const y = (e.clientY - rect.top) * (LOGICAL_SIZE / rect.height);
+  const col = Math.round((x - CELL_SIZE) / CELL_SIZE);
+  const row = Math.round((y - CELL_SIZE) / CELL_SIZE);
+  if (row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) return null;
+  return { row, col };
+}
+
+function onBoardMouseMove(e) {
+  const prefs = boardPrefs || getBoardPrefs();
+  if (!prefs.showHover) return;
+  const cell = eventToCell(e);
+  const prev = hoverCell;
+  if (cell ? (prev && prev.row === cell.row && prev.col === cell.col) : !prev) return;
+  hoverCell = cell;
+  drawBoard();
+}
+
+function onBoardMouseLeave() {
+  if (!hoverCell) return;
+  hoverCell = null;
+  drawBoard();
 }
 
 function drawLastMoveIndicator(move) {
   const x = CELL_SIZE + move.col * CELL_SIZE;
   const y = CELL_SIZE + move.row * CELL_SIZE;
-  ctx.strokeStyle = '#f00';
+  const theme = currentBoardTheme();
+  const onWhite = !!(gameState && gameState.board && gameState.board[move.row] && gameState.board[move.row][move.col] === 2);
+  // 墨玉深色盘且标记在白子上用深色环，其余用亮色环，保证清晰
+  const color = (theme.id === 'ink' && onWhite) ? '#1e242b' : (theme.id === 'ink' ? '#f0f3f6' : '#c62828');
+  ctx.strokeStyle = color;
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.arc(x, y, CELL_SIZE * 0.25, 0, Math.PI * 2);
   ctx.stroke();
+  if (theme.id === 'ink') {
+    // 中心小圆点补强对比：白子用深色、黑子用亮色
+    ctx.fillStyle = onWhite ? '#1e242b' : '#f0f3f6';
+    ctx.beginPath();
+    ctx.arc(x, y, CELL_SIZE * 0.08, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 function onBoardClick(e) {
@@ -588,17 +711,10 @@ function onBoardClick(e) {
     return;
   }
 
-  const rect = canvas.getBoundingClientRect();
-  const scaleX = canvas.width / rect.width;
-  const scaleY = canvas.height / rect.height;
-  const x = (e.clientX - rect.left) * scaleX;
-  const y = (e.clientY - rect.top) * scaleY;
-  const col = Math.round((x - CELL_SIZE) / CELL_SIZE);
-  const row = Math.round((y - CELL_SIZE) / CELL_SIZE);
+  const cell = eventToCell(e);
+  if (!cell) return;
 
-  if (row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) return;
-
-  socket.send('placeStone', { row, col });
+  socket.send('placeStone', { row: cell.row, col: cell.col });
 }
 
 function requestAiHint() {

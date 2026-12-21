@@ -296,7 +296,7 @@ main { padding-bottom: 36px; }
 }
 .actions button:hover:not(:disabled) { filter: brightness(1.1); border-color: var(--board-accent); transform: translateY(-1px); }
 .actions button:disabled { opacity: 0.45; cursor: not-allowed; }
-#reconnectOverlay {
+body:not(.board-game-page) #reconnectOverlay {
   display: none;
   position: fixed;
   inset: 0;
@@ -478,9 +478,9 @@ html[data-theme="yellow"] .actions button {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
 }
 
-html[data-theme="light"] #reconnectOverlay,
-html[data-theme="eye"] #reconnectOverlay,
-html[data-theme="yellow"] #reconnectOverlay {
+html[data-theme="light"] body:not(.board-game-page) #reconnectOverlay,
+html[data-theme="eye"] body:not(.board-game-page) #reconnectOverlay,
+html[data-theme="yellow"] body:not(.board-game-page) #reconnectOverlay {
   background: rgba(0, 0, 0, 0.45);
   color: #ffffff;
 }

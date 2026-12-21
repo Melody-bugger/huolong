@@ -3,6 +3,8 @@ const roomId = parseInt(params.get('roomId')) || parseInt(sessionStorage.getItem
 const myName = getGkPlayerName();
 const BOARD_SIZE = 15;
 const CELL = 32;
+const LOGICAL_SIZE = CELL * (BOARD_SIZE + 1);
+const COORD_LABELS = 'ABCDEFGHIJKLMNO';
 
 let socket;
 let gameState = null;
@@ -20,14 +22,55 @@ let turnTimerInterval = null;
 let turnTimerLastTickSec = -1;
 let drawOfferPending = false;
 let drawOfferBarTimer = null;
+let hoverCell = null;
+let boardPrefs = null;
+
+function getBoardPrefs() {
+  if (typeof BoardVisuals === 'undefined' || !BoardVisuals) {
+    return { theme: 'kaya', showCoords: false, showHover: true, pieceStyle: 'wood' };
+  }
+  return BoardVisuals.getPrefs('gomoku');
+}
+
+function currentBoardTheme() {
+  const prefs = boardPrefs || getBoardPrefs();
+  if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.getTheme === 'function') {
+    return BoardVisuals.getTheme(prefs.theme);
+  }
+  return { id: 'kaya', from: '#e6c882', to: '#d8b263', line: '#3e2f1c', coord: '#5a452a', wood: true, grain: 0.045, grainColor: '#7a5a2c' };
+}
+
 window.addEventListener('DOMContentLoaded', () => {
   sessionStorage.removeItem('gk_navigating_to_game');
   applyGkTheme();
   canvas = document.getElementById('board');
   ctx = canvas.getContext('2d');
-  canvas.width = CELL * (BOARD_SIZE + 1);
-  canvas.height = CELL * (BOARD_SIZE + 1);
+  boardPrefs = getBoardPrefs();
+  if (typeof BoardVisuals !== 'undefined' && BoardVisuals) {
+    BoardVisuals.setupHiDpiCanvas(canvas, ctx, LOGICAL_SIZE, LOGICAL_SIZE);
+  } else {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(LOGICAL_SIZE * dpr);
+    canvas.height = Math.round(LOGICAL_SIZE * dpr);
+    canvas.style.width = LOGICAL_SIZE + 'px';
+    canvas.style.height = LOGICAL_SIZE + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
   canvas.addEventListener('click', onBoardClick);
+  canvas.addEventListener('mousemove', onBoardMouseMove);
+  canvas.addEventListener('mouseleave', onBoardMouseLeave);
+  if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.mountSettingsControl === 'function') {
+    const styleHost = document.getElementById('boardStyleHost');
+    if (styleHost) {
+      BoardVisuals.mountSettingsControl(styleHost, {
+        game: 'gomoku',
+        onChange: () => {
+          boardPrefs = getBoardPrefs();
+          drawBoard();
+        }
+      });
+    }
+  }
   drawGrid();
 
   document.getElementById('backBtn').addEventListener('click', () => {
@@ -560,14 +603,47 @@ function updateStatus() {
 }
 
 function drawGrid() {
-  ctx.fillStyle = '#dcb35c';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = '#333';
+  const theme = currentBoardTheme();
+  const prefs = boardPrefs || getBoardPrefs();
+  if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.drawBoardBackground === 'function') {
+    BoardVisuals.drawBoardBackground(ctx, LOGICAL_SIZE, LOGICAL_SIZE, theme);
+  } else {
+    const grad = ctx.createLinearGradient(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
+    grad.addColorStop(0, theme.from);
+    grad.addColorStop(1, theme.to);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
+  }
+  ctx.strokeStyle = theme.line;
   ctx.lineWidth = 1;
   for (let i = 0; i < BOARD_SIZE; i++) {
     const p = CELL + i * CELL;
     ctx.beginPath(); ctx.moveTo(CELL, p); ctx.lineTo(CELL + (BOARD_SIZE - 1) * CELL, p); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(p, CELL); ctx.lineTo(p, CELL + (BOARD_SIZE - 1) * CELL); ctx.stroke();
+  }
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(CELL, CELL, (BOARD_SIZE - 1) * CELL, (BOARD_SIZE - 1) * CELL);
+  ctx.lineWidth = 1;
+  const stars = [[3, 3], [3, 11], [7, 7], [11, 3], [11, 11]];
+  ctx.fillStyle = theme.line;
+  for (const [r, c] of stars) {
+    ctx.beginPath();
+    ctx.arc(CELL + c * CELL, CELL + r * CELL, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (prefs.showCoords) {
+    ctx.fillStyle = theme.coord;
+    ctx.font = '10px "Microsoft YaHei", "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < BOARD_SIZE; i++) {
+      const p = CELL + i * CELL;
+      ctx.fillText(COORD_LABELS[i], p, CELL * 0.48);
+      ctx.fillText(COORD_LABELS[i], p, LOGICAL_SIZE - CELL * 0.48);
+      const num = String(BOARD_SIZE - i);
+      ctx.fillText(num, CELL * 0.48, p);
+      ctx.fillText(num, LOGICAL_SIZE - CELL * 0.48, p);
+    }
   }
 }
 
@@ -584,11 +660,12 @@ function drawBoard() {
       drawStone(r, c, v);
     }
   }
+  drawGhostStone();
   if (gameState.lastMove) {
     const { row, col } = gameState.lastMove;
     const x = CELL + col * CELL;
     const y = CELL + row * CELL;
-    ctx.strokeStyle = '#f00';
+    ctx.strokeStyle = currentBoardTheme().id === 'ink' ? '#e6edf3' : '#c62828';
     ctx.lineWidth = 2;
     ctx.strokeRect(x - 8, y - 8, 16, 16);
   }
@@ -604,35 +681,82 @@ function drawBoard() {
   }
 }
 
-function drawStone(row, col, color) {
+function drawStone(row, col, color, alpha) {
   const x = CELL + col * CELL;
   const y = CELL + row * CELL;
-  const grad = ctx.createRadialGradient(x - 4, y - 4, 2, x, y, CELL * 0.42);
+  const radius = CELL * 0.4;
+  ctx.save();
+  if (alpha !== undefined) ctx.globalAlpha = alpha;
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+  ctx.beginPath();
+  ctx.arc(x + 1.5, y + 2.5, radius + 0.5, 0, Math.PI * 2);
+  ctx.fill();
+  const grad = ctx.createRadialGradient(x - radius * 0.35, y - radius * 0.4, radius * 0.1, x, y, radius);
   if (color === 1) {
-    grad.addColorStop(0, '#666'); grad.addColorStop(1, '#000');
+    grad.addColorStop(0, '#5c6066');
+    grad.addColorStop(0.55, '#23262b');
+    grad.addColorStop(1, '#0a0b0d');
   } else {
-    grad.addColorStop(0, '#fff'); grad.addColorStop(1, '#ccc');
+    grad.addColorStop(0, '#ffffff');
+    grad.addColorStop(0.6, '#f1f1ee');
+    grad.addColorStop(1, '#cfcfca');
   }
   ctx.fillStyle = grad;
   ctx.beginPath();
-  ctx.arc(x, y, CELL * 0.4, 0, Math.PI * 2);
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = '#333';
+  ctx.strokeStyle = color === 1 ? 'rgba(0, 0, 0, 0.55)' : 'rgba(70, 62, 50, 0.38)';
   ctx.lineWidth = 1;
   ctx.stroke();
+  ctx.restore();
+}
+
+function drawGhostStone() {
+  const prefs = boardPrefs || getBoardPrefs();
+  if (!prefs.showHover || !gameState || gameState.winner || gameEnded) return;
+  if (!myColor || gameState.currentColor !== myColor || !hoverCell) return;
+  if (!gameState.board || !gameState.board[hoverCell.row]) return;
+  if (gameState.board[hoverCell.row][hoverCell.col] !== 0) return;
+  drawStone(hoverCell.row, hoverCell.col, myColor, 0.35);
+}
+
+function eventToCell(e) {
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const x = (e.clientX - rect.left) * (LOGICAL_SIZE / rect.width);
+  const y = (e.clientY - rect.top) * (LOGICAL_SIZE / rect.height);
+  const col = Math.round((x - CELL) / CELL);
+  const row = Math.round((y - CELL) / CELL);
+  if (row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) return null;
+  return { row, col };
+}
+
+function onBoardMouseMove(e) {
+  const prefs = boardPrefs || getBoardPrefs();
+  if (!prefs.showHover) return;
+  const cell = eventToCell(e);
+  const prev = hoverCell;
+  if (cell ? (prev && prev.row === cell.row && prev.col === cell.col) : !prev) return;
+  hoverCell = cell;
+  drawBoard();
+}
+
+function onBoardMouseLeave() {
+  if (!hoverCell) return;
+  hoverCell = null;
+  drawBoard();
 }
 
 function onBoardClick(e) {
   if (!gameState || gameState.winner) return;
-  const rect = canvas.getBoundingClientRect();
-  const scaleX = canvas.width / rect.width;
-  const scaleY = canvas.height / rect.height;
-  const x = (e.clientX - rect.left) * scaleX;
-  const y = (e.clientY - rect.top) * scaleY;
-  const col = Math.round((x - CELL) / CELL);
-  const row = Math.round((y - CELL) / CELL);
-  if (row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) return;
-  socket.send('placeStone', { row, col });
+  const cell = eventToCell(e);
+  if (!cell) return;
+  const clearHover = !!(hoverCell && hoverCell.row === cell.row && hoverCell.col === cell.col);
+  socket.send('placeStone', { row: cell.row, col: cell.col });
+  if (clearHover) {
+    hoverCell = null;
+    setTimeout(drawBoard, 0);
+  }
 }
 
 function requestAiHint() {

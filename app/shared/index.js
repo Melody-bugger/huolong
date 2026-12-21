@@ -232,10 +232,6 @@ function isBcryptHash(hash) {
   return typeof hash === 'string' && /^\$2[aby]\$/.test(hash);
 }
 
-function isLegacySha256Hash(hash) {
-  return typeof hash === 'string' && /^[a-f0-9]{64}$/i.test(hash);
-}
-
 function findUserByName(username) {
   const uname = String(username || '').trim();
   try {
@@ -288,22 +284,7 @@ function verifyUserPassword(username, password) {
     }
     return { ok: true, users, user, uname };
   }
-  if (isLegacySha256Hash(user.passwordHash)) {
-    const legacy = crypto.createHash('sha256').update(pwd).digest('hex');
-    if (legacy !== user.passwordHash) return { ok: false, users, user: null, uname };
-    return { ok: true, users, user, uname, needsPasswordUpgrade: true };
-  }
   return { ok: false, users, user: null, uname };
-}
-
-function upgradePasswordHashIfNeeded(vr, password) {
-  if (!vr || !vr.ok || !vr.needsPasswordUpgrade || !vr.user) return;
-  try {
-    vr.user.passwordHash = hashPassword(password);
-    updateUserFields(vr.user.username, { passwordHash: vr.user.passwordHash });
-  } catch (e) {
-    console.error('密码哈希升级失败', { error: e.message });
-  }
 }
 
 function ensureUserPrefs(user) {
@@ -622,7 +603,6 @@ const users = {
   updateUserFields,
   isValidUsername,
   verifyUserPassword,
-  upgradePasswordHashIfNeeded,
   ensureUserPrefs,
   hashPassword,
   adjustUserScore,
@@ -1037,7 +1017,6 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     if (vr.user.banned) {
       return res.status(403).json({ ok: false, message: '该账号已被封禁，请联系管理员' });
     }
-    users.upgradePasswordHashIfNeeded(vr, password);
     users.ensureUserPrefs(vr.user, vr.users);
     const token = auth.createSession(vr.user.username);
     // 多标签多账号：登录态以响应体 token + 各标签页 sessionStorage 为准，不写共享 Cookie
@@ -1167,7 +1146,6 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     if (!vr.ok || !vr.user) {
       return res.status(401).json({ ok: false, message: '用户名或原密码错误' });
     }
-    users.upgradePasswordHashIfNeeded(vr, oldPassword);
     const patch = {};
     if (email) {
       const mail = String(email).trim().toLowerCase();
@@ -1241,7 +1219,6 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     if (vr.user.banned) {
       return res.status(403).json({ ok: false, message: '该账号已被封禁，请联系管理员' });
     }
-    users.upgradePasswordHashIfNeeded(vr, password);
     auth.clearSessionsByUsername(vr.user.username);
     auth.revokeUserRoomAccessTokens(vr.user.username);
     if (hooks.onResetSession) hooks.onResetSession(vr.user.username);

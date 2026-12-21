@@ -1,0 +1,396 @@
+/* 棋类公共视觉模块（五子棋 / 围棋 / 象棋共用）：主题配色、HiDPI、偏好存储、样式浮层。零依赖，挂到 window.BoardVisuals */
+(function (global) {
+  'use strict';
+
+  var STORAGE_KEY = 'boardVisualPrefs';
+
+  var DEFAULT_PREFS = {
+    theme: 'kaya',
+    showCoords: null,
+    showHover: true,
+    pieceStyle: 'wood'
+  };
+
+  var THEMES = {
+    kaya: {
+      id: 'kaya', name: '经典榧木',
+      from: '#e6c882', to: '#d8b263',
+      line: '#3e2f1c', coord: '#5a452a',
+      grain: 0.045, grainColor: '#7a5a2c',
+      wood: true
+    },
+    paper: {
+      id: 'paper', name: '宣纸雅白',
+      from: '#f6f1e4', to: '#ece5d5',
+      line: '#524b40', coord: '#746c5f',
+      grain: 0, grainColor: '#8a8170',
+      wood: false
+    },
+    jade: {
+      id: 'jade', name: '青竹护眼',
+      from: '#d7e5d2', to: '#c4d8be',
+      line: '#354836', coord: '#4f6650',
+      grain: 0, grainColor: '#4f6650',
+      wood: false
+    },
+    ink: {
+      id: 'ink', name: '墨玉深色',
+      from: '#2d333b', to: '#22272e',
+      line: '#7b8591', coord: '#9aa4b0',
+      grain: 0, grainColor: '#9aa4b0',
+      wood: false
+    }
+  };
+  var THEME_ORDER = ['kaya', 'paper', 'jade', 'ink'];
+
+  function safeGetStorage() {
+    try { return global.localStorage; } catch (_) { return null; }
+  }
+
+  function normalizePrefs(raw) {
+    var out = {
+      theme: DEFAULT_PREFS.theme,
+      showCoords: DEFAULT_PREFS.showCoords,
+      showHover: DEFAULT_PREFS.showHover,
+      pieceStyle: DEFAULT_PREFS.pieceStyle
+    };
+    if (!raw || typeof raw !== 'object') return out;
+    if (typeof raw.theme === 'string' && THEMES[raw.theme]) out.theme = raw.theme;
+    if (raw.showCoords === true || raw.showCoords === false || raw.showCoords === null) out.showCoords = raw.showCoords;
+    if (typeof raw.showHover === 'boolean') out.showHover = raw.showHover;
+    if (raw.pieceStyle === 'wood' || raw.pieceStyle === 'contrast') out.pieceStyle = raw.pieceStyle;
+    return out;
+  }
+
+  function readRaw() {
+    var ls = safeGetStorage();
+    if (!ls) return null;
+    try {
+      var txt = ls.getItem(STORAGE_KEY);
+      if (!txt) return null;
+      return JSON.parse(txt);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeRaw(prefs) {
+    var ls = safeGetStorage();
+    if (!ls) return false;
+    try {
+      ls.setItem(STORAGE_KEY, JSON.stringify(prefs));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function getPrefs(game) {
+    var prefs = normalizePrefs(readRaw());
+    if (prefs.showCoords === null) {
+      prefs.showCoords = (game === 'go');
+    }
+    return prefs;
+  }
+
+  function savePrefs(patch) {
+    var cur = normalizePrefs(readRaw());
+    if (patch && typeof patch === 'object') {
+      if (typeof patch.theme === 'string' && THEMES[patch.theme]) cur.theme = patch.theme;
+      if (patch.showCoords === true || patch.showCoords === false || patch.showCoords === null) cur.showCoords = patch.showCoords;
+      if (typeof patch.showHover === 'boolean') cur.showHover = patch.showHover;
+      if (patch.pieceStyle === 'wood' || patch.pieceStyle === 'contrast') cur.pieceStyle = patch.pieceStyle;
+    }
+    writeRaw(cur);
+    return cur;
+  }
+
+  function resetPrefs() {
+    var ls = safeGetStorage();
+    if (ls) {
+      try { ls.removeItem(STORAGE_KEY); } catch (_) {}
+    }
+    return normalizePrefs(null);
+  }
+
+  function getTheme(id) {
+    return THEMES[id] || THEMES[DEFAULT_PREFS.theme];
+  }
+
+  function setupHiDpiCanvas(canvas, ctx, logicalWidth, logicalHeight) {
+    var dpr = Math.min(global.devicePixelRatio || 1, 2);
+    if (!(dpr > 0)) dpr = 1;
+    canvas.width = Math.round(logicalWidth * dpr);
+    canvas.height = Math.round(logicalHeight * dpr);
+    canvas.style.width = logicalWidth + 'px';
+    canvas.style.height = logicalHeight + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return dpr;
+  }
+
+  function drawBoardBackground(ctx, logicalWidth, logicalHeight, theme) {
+    var t = (typeof theme === 'string') ? getTheme(theme) : (theme || getTheme(null));
+    ctx.save();
+
+    var grad = ctx.createLinearGradient(0, 0, logicalWidth, logicalHeight);
+    grad.addColorStop(0, t.from);
+    grad.addColorStop(1, t.to);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, logicalWidth, logicalHeight);
+
+    if (t.wood && t.grain > 0) {
+      ctx.save();
+      ctx.strokeStyle = t.grainColor;
+      ctx.lineWidth = 1;
+      ctx.globalAlpha = t.grain;
+      var rows = Math.max(6, Math.round(logicalHeight / 26));
+      for (var i = 0; i < rows; i++) {
+        var y0 = (i + 0.5) * (logicalHeight / rows);
+        var amp = 2.2 + (i % 3) * 1.1;
+        ctx.beginPath();
+        ctx.moveTo(0, y0);
+        ctx.bezierCurveTo(logicalWidth * 0.3, y0 - amp, logicalWidth * 0.42, y0 + amp * 1.4, logicalWidth * 0.6, y0 + amp * 0.3);
+        ctx.bezierCurveTo(logicalWidth * 0.76, y0 - amp * 0.9, logicalWidth * 0.88, y0 + amp, logicalWidth, y0 - amp * 0.4);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.18)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0.5, 0.5, logicalWidth - 1, logicalHeight - 1);
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  var activeOverlayCloser = null;
+
+  function mountSettingsControl(containerEl, options) {
+    if (!containerEl) return null;
+    var opts = options || {};
+    var game = opts.game || '';
+    var onChange = typeof opts.onChange === 'function' ? opts.onChange : function () {};
+
+    var old = containerEl.querySelector('.board-style-wrap');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+
+    var wrap = document.createElement('div');
+    wrap.className = 'board-style-wrap';
+
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'board-style-btn';
+    btn.setAttribute('aria-haspopup', 'true');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.textContent = '样式';
+    wrap.appendChild(btn);
+
+    var panel = document.createElement('div');
+    panel.className = 'board-style-panel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', '棋盘样式');
+    wrap.appendChild(panel);
+
+    var title = document.createElement('div');
+    title.className = 'bsp-title';
+    title.textContent = '棋盘样式';
+    panel.appendChild(title);
+
+    var swatchRow = document.createElement('div');
+    swatchRow.className = 'bsp-swatches';
+    panel.appendChild(swatchRow);
+
+    var checks = document.createElement('div');
+    checks.className = 'bsp-checks';
+    panel.appendChild(checks);
+
+    function currentGamePrefs() {
+      return getPrefs(game);
+    }
+
+    function isOpen() {
+      return panel.classList.contains('open');
+    }
+
+    function close() {
+      if (!isOpen()) return;
+      panel.classList.remove('open');
+      btn.setAttribute('aria-expanded', 'false');
+      document.removeEventListener('pointerdown', onDocDown, true);
+      document.removeEventListener('keydown', onKey, true);
+      if (activeOverlayCloser === close) activeOverlayCloser = null;
+    }
+
+    function placePanel() {
+      if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 600px)').matches) {
+        panel.classList.remove('above', 'align-left');
+        return;
+      }
+      panel.classList.remove('above', 'align-left');
+      var br = btn.getBoundingClientRect();
+      var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+      var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      var panelH = panel.offsetHeight || 220;
+      var panelW = panel.offsetWidth || 228;
+      if (br.right - panelW < 8) panel.classList.add('align-left');
+      var belowSpace = vh - br.bottom;
+      if (belowSpace < panelH + 16 && br.top > panelH + 16) panel.classList.add('above');
+    }
+
+    function open() {
+      if (activeOverlayCloser && activeOverlayCloser !== close) activeOverlayCloser();
+      panel.classList.add('open');
+      placePanel();
+      btn.setAttribute('aria-expanded', 'true');
+      activeOverlayCloser = close;
+      setTimeout(function () {
+        document.addEventListener('pointerdown', onDocDown, true);
+        document.addEventListener('keydown', onKey, true);
+      }, 0);
+    }
+
+    function onDocDown(e) {
+      if (!wrap.contains(e.target)) close();
+    }
+
+    function onKey(e) {
+      if (e.key === 'Escape' || e.key === 'Esc') {
+        close();
+        try { btn.focus(); } catch (_) {}
+      }
+    }
+
+    function renderState() {
+      var p = currentGamePrefs();
+      var swatches = swatchRow.querySelectorAll('.bsp-swatch');
+      for (var i = 0; i < swatches.length; i++) {
+        var sw = swatches[i];
+        var on = sw.getAttribute('data-theme') === p.theme;
+        sw.classList.toggle('active', on);
+        sw.setAttribute('aria-checked', on ? 'true' : 'false');
+      }
+      var cbCoords = panel.querySelector('input[data-pref="showCoords"]');
+      if (cbCoords) cbCoords.checked = !!p.showCoords;
+      var cbHover = panel.querySelector('input[data-pref="showHover"]');
+      if (cbHover) cbHover.checked = !!p.showHover;
+      var styleInputs = panel.querySelectorAll('input[name="bsp-piece-style"]');
+      for (var j = 0; j < styleInputs.length; j++) {
+        styleInputs[j].checked = styleInputs[j].value === p.pieceStyle;
+      }
+    }
+
+    function emit() {
+      renderState();
+      try { onChange(currentGamePrefs()); } catch (_) {}
+    }
+
+    THEME_ORDER.forEach(function (id) {
+      var t = THEMES[id];
+      var sw = document.createElement('button');
+      sw.type = 'button';
+      sw.className = 'bsp-swatch';
+      sw.setAttribute('role', 'radio');
+      sw.setAttribute('aria-checked', 'false');
+      sw.setAttribute('data-theme', id);
+      sw.title = t.name;
+      var chip = document.createElement('span');
+      chip.className = 'bsp-chip';
+      chip.style.background = 'linear-gradient(135deg, ' + t.from + ', ' + t.to + ')';
+      var lineChip = document.createElement('span');
+      lineChip.className = 'bsp-chip-line';
+      lineChip.style.background = t.line;
+      chip.appendChild(lineChip);
+      sw.appendChild(chip);
+      var lb = document.createElement('span');
+      lb.className = 'bsp-swatch-label';
+      lb.textContent = t.name;
+      sw.appendChild(lb);
+      sw.addEventListener('click', function () {
+        savePrefs({ theme: id });
+        emit();
+      });
+      swatchRow.appendChild(sw);
+    });
+
+    function addCheck(key, label) {
+      var lab = document.createElement('label');
+      lab.className = 'bsp-check';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.setAttribute('data-pref', key);
+      cb.addEventListener('change', function () {
+        var patch = {};
+        patch[key] = cb.checked;
+        savePrefs(patch);
+        emit();
+      });
+      lab.appendChild(cb);
+      var sp = document.createElement('span');
+      sp.textContent = label;
+      lab.appendChild(sp);
+      checks.appendChild(lab);
+    }
+
+    addCheck('showCoords', '显示坐标刻度');
+    addCheck('showHover', '落子悬停预览');
+
+    if (game === 'xiangqi') {
+      var styleRow = document.createElement('div');
+      styleRow.className = 'bsp-styles';
+      var styleTitle = document.createElement('div');
+      styleTitle.className = 'bsp-subtitle';
+      styleTitle.textContent = '棋子风格';
+      styleRow.appendChild(styleTitle);
+      var options2 = [
+        { value: 'wood', label: '经典木刻' },
+        { value: 'contrast', label: '高对比大字' }
+      ];
+      options2.forEach(function (o) {
+        var lab = document.createElement('label');
+        lab.className = 'bsp-check bsp-radio';
+        var r = document.createElement('input');
+        r.type = 'radio';
+        r.name = 'bsp-piece-style';
+        r.value = o.value;
+        r.addEventListener('change', function () {
+          if (r.checked) {
+            savePrefs({ pieceStyle: o.value });
+            emit();
+          }
+        });
+        lab.appendChild(r);
+        var sp = document.createElement('span');
+        sp.textContent = o.label;
+        lab.appendChild(sp);
+        styleRow.appendChild(lab);
+      });
+      panel.appendChild(styleRow);
+    }
+
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (isOpen()) close(); else open();
+    });
+
+    renderState();
+    containerEl.appendChild(wrap);
+
+    return { close: close, refresh: renderState, element: wrap };
+  }
+
+  global.BoardVisuals = {
+    STORAGE_KEY: STORAGE_KEY,
+    DEFAULT_PREFS: DEFAULT_PREFS,
+    THEMES: THEMES,
+    THEME_ORDER: THEME_ORDER,
+    getPrefs: getPrefs,
+    savePrefs: savePrefs,
+    resetPrefs: resetPrefs,
+    getTheme: getTheme,
+    setupHiDpiCanvas: setupHiDpiCanvas,
+    drawBoardBackground: drawBoardBackground,
+    mountSettingsControl: mountSettingsControl
+  };
+})(typeof window !== 'undefined' ? window : this);

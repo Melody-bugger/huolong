@@ -183,7 +183,7 @@
       border: 1px solid var(--glass-border);
       border-radius: 18px;
       padding: 28px 24px 24px;
-      max-width: 460px;
+      max-width: 600px;
       width: 100%;
       max-height: 92dvh;
       overflow-y: auto;
@@ -208,7 +208,7 @@
     .picker-box p { color: var(--text-dim); font-size: 13px; margin-bottom: 20px; }
     .picker-cards {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 14px;
     }
     .picker-card {
@@ -221,7 +221,29 @@
       box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
       transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.22s, box-shadow 0.22s;
       overflow: hidden;
+      min-width: 0;
     }
+    /* 卡片右下角：单色极淡矢量角标（内联 SVG，零外链） */
+    .picker-card .picker-mark {
+      position: absolute;
+      right: 10px;
+      bottom: 8px;
+      width: 48px;
+      height: 48px;
+      pointer-events: none;
+      color: var(--gold-light);
+      opacity: 0.14;
+      transition: opacity 0.22s ease;
+    }
+    .picker-card:hover .picker-mark { opacity: 0.24; }
+    .picker-card.gomoku .picker-mark { color: #a8d8ea; }
+    .picker-card.go .picker-mark { color: #a8e8a8; }
+    .picker-card.xiangqi .picker-mark { color: #f2b4a8; }
+    .picker-card > h3,
+    .picker-card > span { position: relative; z-index: 1; }
+    .picker-card.gomoku > span,
+    .picker-card.go > span,
+    .picker-card.xiangqi > span { display: block; padding-right: 30px; }
     .picker-card:hover {
       transform: translateY(-4px);
       border-color: var(--gold-light);
@@ -265,13 +287,24 @@
     }
     .picker-card.go:hover { border-color: #a8e8a8; box-shadow: 0 12px 24px rgba(0,0,0,0.4), 0 0 16px rgba(110,200,120,0.22); }
     .picker-card.go h3 { color: #a8e8a8; }
+    .picker-card.gomoku,
+    .picker-card.go,
+    .picker-card.xiangqi { padding: 20px 12px 22px; }
     .picker-card.xiangqi {
-      grid-column: 1 / -1;
       border-color: rgba(224, 118, 110, 0.42);
       background: linear-gradient(155deg, rgba(68, 28, 28, 0.65), rgba(38, 16, 16, 0.75));
     }
     .picker-card.xiangqi:hover { border-color: #f0b2a8; box-shadow: 0 12px 24px rgba(0,0,0,0.4), 0 0 16px rgba(224,118,110,0.22); }
     .picker-card.xiangqi h3 { color: #f2b4a8; }
+    .picker-card.huolong > span { display: block; padding-right: 48px; }
+    .picker-actions {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+      flex-wrap: wrap;
+      margin-top: 18px;
+    }
+    .picker-actions .picker-logout { margin-top: 0; }
     .picker-logout {
       margin-top: 18px;
       background: var(--badge-fill);
@@ -283,6 +316,21 @@
       font-size: 12px;
       box-shadow: inset 0 0 0 1px var(--badge-hairline), 0 2px 8px var(--badge-shadow);
       transition: all 0.2s ease;
+    }
+    .picker-btn-accent { color: var(--gold-light); }
+    .picker-btn-secondary {
+      background: transparent;
+      border: 1px solid var(--badge-ring);
+      color: var(--text-dim);
+      box-shadow: none;
+      opacity: 0.85;
+    }
+    .picker-btn-secondary:hover {
+      background: transparent;
+      border-color: var(--badge-ring);
+      color: var(--text-dim);
+      box-shadow: none;
+      opacity: 1;
     }
     .picker-logout:hover {
       background: rgba(207, 169, 78, 0.22);
@@ -446,13 +494,69 @@
     html[data-theme="yellow"] .picker-card.xiangqi h3 { color: #881b1b; }
     html[data-theme="light"] .picker-logout,
     html[data-theme="eye"] .picker-logout,
-    html[data-theme="yellow"] .picker-logout,
+    html[data-theme="yellow"] .picker-logout {
+      color: #33312c;
+    }
+    html[data-theme="light"] .picker-btn-accent,
+    html[data-theme="eye"] .picker-btn-accent,
+    html[data-theme="yellow"] .picker-btn-accent {
+      color: #7a4f00;
+    }
+    html[data-theme="light"] .picker-btn-secondary,
+    html[data-theme="eye"] .picker-btn-secondary,
+    html[data-theme="yellow"] .picker-btn-secondary {
+      background: transparent;
+      border-color: rgba(0, 0, 0, 0.16);
+      color: #5b574e;
+      box-shadow: none;
+      opacity: 0.9;
+    }
+    html[data-theme="light"] .picker-card.gomoku .picker-mark,
+    html[data-theme="eye"] .picker-card.gomoku .picker-mark,
+    html[data-theme="yellow"] .picker-card.gomoku .picker-mark { color: #0c4a6e; }
+    html[data-theme="light"] .picker-card.go .picker-mark,
+    html[data-theme="eye"] .picker-card.go .picker-mark,
+    html[data-theme="yellow"] .picker-card.go .picker-mark { color: #14532d; }
+    html[data-theme="light"] .picker-card.xiangqi .picker-mark,
+    html[data-theme="eye"] .picker-card.xiangqi .picker-mark,
+    html[data-theme="yellow"] .picker-card.xiangqi .picker-mark { color: #881b1b; }
+    html[data-theme="light"] .picker-card.huolong .picker-mark,
+    html[data-theme="eye"] .picker-card.huolong .picker-mark,
+    html[data-theme="yellow"] .picker-card.huolong .picker-mark { color: #7a4f00; }
     html[data-theme="light"] .btn-ghost,
     html[data-theme="eye"] .btn-ghost,
     html[data-theme="yellow"] .btn-ghost {
       background: rgba(0, 0, 0, 0.05);
       border-color: rgba(0, 0, 0, 0.2);
       color: #222222;
+    }
+    /* <= 640px：2 列 + 攉龙占满 + 三棋单列横条紧凑卡 */
+    @media (max-width: 640px) {
+      .picker-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .picker-card.huolong { grid-column: 1 / -1; }
+      .picker-card.gomoku,
+      .picker-card.go,
+      .picker-card.xiangqi {
+        grid-column: 1 / -1;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        text-align: left;
+        padding: 11px 74px 11px 14px;
+      }
+      .picker-card.gomoku h3,
+      .picker-card.go h3,
+      .picker-card.xiangqi h3 { margin: 0; flex: 0 0 auto; font-size: 16px; letter-spacing: 2px; }
+      .picker-card.gomoku > span,
+      .picker-card.go > span,
+      .picker-card.xiangqi > span { padding-right: 0; text-align: left; }
+      .picker-card.gomoku > span br,
+      .picker-card.go > span br,
+      .picker-card.xiangqi > span br { display: none; }
+      .picker-card.gomoku > span::before,
+      .picker-card.go > span::before,
+      .picker-card.xiangqi > span::before { content: '· '; }
+      .picker-card .picker-mark { width: 40px; height: 40px; right: 12px; bottom: 50%; transform: translateY(50%); }
     }
     @media (max-width: 480px) {
       .auth-page { padding: 14px 12px; }
@@ -464,8 +568,23 @@
       .picker-cards { gap: 10px; }
       .picker-card { padding: 14px 10px; }
       .picker-card.huolong { padding: 16px 12px; }
+      .picker-cards .picker-card.gomoku,
+      .picker-cards .picker-card.go,
+      .picker-cards .picker-card.xiangqi { padding: 9px 66px 9px 12px; }
       .picker-card h3 { font-size: 16px; letter-spacing: 2px; }
       .picker-card.huolong h3 { font-size: 19px; letter-spacing: 4px; }
+      .picker-card.gomoku,
+      .picker-card.go,
+      .picker-card.xiangqi { padding: 9px 66px 9px 12px; }
+      .picker-card.gomoku h3,
+      .picker-card.go h3,
+      .picker-card.xiangqi h3 { font-size: 15px; }
+      .picker-card.gomoku > span,
+      .picker-card.go > span,
+      .picker-card.xiangqi > span { font-size: 11px; }
+      .picker-card .picker-mark { width: 38px; height: 38px; }
+      .picker-actions { gap: 8px; margin-top: 14px; }
+      .picker-actions .picker-logout { padding: 6px 13px; }
     }
   </style>
 </head>
@@ -506,26 +625,48 @@
         <div class="picker-card huolong" data-game="huolong" onclick="enterGame('huolong')">
           <h3>攉　龙</h3>
           <span>四人升级牌<br>三副牌 · 162张</span>
+          <svg class="picker-mark" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <rect x="9" y="6" width="20" height="28" rx="3" transform="rotate(-10 19 20)"/>
+            <rect x="19" y="12" width="20" height="28" rx="3" transform="rotate(8 29 26)"/>
+            <path d="M29 20l5 5-5 5-5-5z" stroke-width="1.4"/>
+          </svg>
         </div>
         <div class="picker-card gomoku" data-game="gomoku" onclick="enterGame('gomoku')">
           <h3>五子棋</h3>
           <span>双人对弈<br>15×15 棋盘</span>
+          <svg class="picker-mark" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false">
+            <path d="M6 24h36M24 6v36M12 12l24 24M36 12L12 36"/>
+            <circle cx="24" cy="24" r="7" fill="currentColor" stroke="none"/>
+            <circle cx="38" cy="11" r="5.5" stroke-width="1.6"/>
+            <circle cx="10" cy="38" r="5.5" stroke-width="1.6"/>
+          </svg>
         </div>
         <div class="picker-card go" data-game="go" onclick="enterGame('go')">
           <h3>围　棋</h3>
           <span>双人对弈<br>19×19 棋盘</span>
+          <svg class="picker-mark" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false">
+            <path d="M8 8h32v32H8zM8 18.67h32M8 29.33h32M18.67 8v32M29.33 8v32"/>
+            <circle cx="18.67" cy="18.67" r="5" fill="currentColor" stroke="none"/>
+            <circle cx="29.33" cy="29.33" r="5" stroke-width="1.6"/>
+            <circle cx="29.33" cy="8" r="3.4" stroke-width="1.4"/>
+          </svg>
         </div>
         <div class="picker-card xiangqi" data-game="xiangqi" onclick="enterGame('xiangqi')">
           <h3>象　棋</h3>
           <span>双人对弈<br>中国象棋</span>
+          <svg class="picker-mark" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="19"/>
+            <circle cx="24" cy="24" r="15.5" stroke-width="1.2"/>
+            <text x="24" y="25" text-anchor="middle" dominant-baseline="central" fill="currentColor" stroke="none" font-size="21" font-family="KaiTi, STKaiti, serif">帥</text>
+          </svg>
         </div>
       </div>
-      <div style="margin-top:18px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
-        <button type="button" id="dailyCheckinBtn" class="picker-logout checkin-entry-btn" style="margin-top:0;color:var(--gold-light);" onclick="openCheckinModal()">📅 每日签到</button>
-        <button type="button" class="picker-logout" style="margin-top:0;color:var(--gold-light);" onclick="openRecordsModal()">我的战绩</button>
-        <button type="button" class="picker-logout" style="margin-top:0;color:var(--gold-light);" onclick="openLeaderboardModal()">积分榜</button>
-        <button type="button" class="picker-logout" style="margin-top:0;color:var(--gold-light);" onclick="openThemeModal()">🎨 背景设置</button>
-        <button type="button" class="picker-logout" style="margin-top:0;" onclick="siteLogout()">退出登录</button>
+      <div class="picker-actions">
+        <button type="button" id="dailyCheckinBtn" class="picker-logout checkin-entry-btn picker-btn-accent" onclick="openCheckinModal()">📅 每日签到</button>
+        <button type="button" class="picker-logout picker-btn-accent" onclick="openRecordsModal()">我的战绩</button>
+        <button type="button" class="picker-logout picker-btn-accent" onclick="openLeaderboardModal()">积分榜</button>
+        <button type="button" class="picker-logout picker-btn-accent" onclick="openThemeModal()">🎨 背景设置</button>
+        <button type="button" class="picker-logout picker-btn-secondary" onclick="siteLogout()">退出登录</button>
       </div>
     </div>
   </div>

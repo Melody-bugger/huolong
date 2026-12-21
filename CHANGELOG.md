@@ -333,3 +333,26 @@
 
 [report-only] 共 4 项：通过 3，红项 0，历史缺口 1（只读扫描，退出码 0）
 ```
+
+---
+
+## [阶段 81] 安全加固 + 反外挂 + AI v5-e5 残局扩深 + 文档归档
+
+- **Session 令牌 SHA-256 哈希入库**（`app/shared/db.js`、`app/shared/index.js`）：`sessions.token` 统一存原始 token 的 SHA-256（64 位 hex），建表后一次性清理历史 48-hex 明文旧会话；查询/续期/删除均按哈希匹配，`getSession` 回填原始明文 token。
+- **安全响应头与房票封禁联动**（`app/server.js`、`app/shared/index.js`）：新增 `Referrer-Policy: no-referrer` 与 `Permissions-Policy: geolocation=(), microphone=(), camera=()`；房票记录绑定用户，新增 `revokeUserRoomAccessTokens` 并在登出、改密、重置密码、重置会话时主动吊销，封禁账号持房票访问大厅/房间时直接作废并拒绝。
+- **反外挂与过载保护**（`app/games/huolong/index.js`）：禁止局内同账号观战本房间（局外观众正常）；4 真人局强制锁 `dealWeight=1`；同桌同 IP 触发 `huolong_same_ip_table` 告警（不限 4 真人局，2 真人 + 2 机器人同样告警）；新增 AI 事件循环两级降级阀 `aiLoadLevel`，按事件循环延迟自动降低 AI 计算开销。
+- **AI 残局扩深**（`app/games/huolong/hint-ai.js`）：新增 `v5-e5` 残局 Alpha-Beta 扩深（`hand<=5` / `unknown<=15`）；门禁 `t=1.17` 未达标，默认维持 `v5`。
+- **文档归档与清理**：阶段 1~69 的 CHANGELOG 归档至 `docs/archive/CHANGELOG-stage1-69.md`（根 `CHANGELOG.md` 仅保留阶段 70 起）；`AGENTS.md` 精简；`docs/skills` 合并入 `docs/team-skills`；删除零引用 `app/scripts/orca-stream.js`。
+- **改动文件**：`app/shared/index.js`、`app/shared/db.js`、`app/server.js`、`app/games/huolong/index.js`、`app/games/huolong/hint-ai.js`、`app/scripts/test-security-unit.js`、`app/scripts/test-huolong-rules.js`、`CHANGELOG.md`、`AGENTS.md`、`docs/team-skills/**`、`docs/archive/CHANGELOG-stage1-69.md`。
+- **验证结果**：`npm run lint` 0 errors（55 既有 warnings）；`npm run test:security` 11/11；`npm run test:rules` 全过（攉龙 79 + 棋类 14 + SQLite 10 + 安全 11）；`npm run verify` 233 通过 / 0 失败。
+
+---
+
+## [阶段 82] 安全回归修复 + 大厅与三棋体验升级 + Skill/文档精简
+
+- **Task 1 安全回归修复（后端）**：`app/shared/index.js` 删除 `isLegacySha256Hash` 函数与 `verifyUserPassword` 的 legacy SHA-256 分支，并移除 `upgradePasswordHashIfNeeded` 死代码（含导出与调用），仅保留 bcrypt 校验；`app/scripts/test-security-unit.js` 用例改回「verifyUserPassword：64 位 hex 无盐 SHA-256 旧哈希必须被拒绝（ok === false）」，断言 `ok===false`、`user===null`、`needsPasswordUpgrade===undefined`。验证：`grep` 0 命中、`npm run lint` 0 errors、`npm run test:security` 11/11、`npm run test:rules` 114 项、`npm run verify` 233/0。
+- **Task 2 大厅布局（`app/public/login.html`）**：桌面端 1 张攉龙宽卡 + 下方五子棋/围棋/象棋 3 列等宽（`xiangqi` 移除 `grid-column:1/-1`）；`<=640px` 为 2 列、攉龙占满、三棋单列横条紧凑卡；4 张卡各加内联 SVG 单色角标 `.picker-mark`（opacity `.14` → hover `.24`）；底部 5 按钮内联样式收口为 `.picker-actions` / `.picker-btn-accent`，退出登录用 `.picker-btn-secondary` 次要样式；`id`/`onclick`/表单字段未改。
+- **Task 3 新增 `app/public/js/board-visuals.js`**（零依赖，`window.BoardVisuals`）：`boardVisualPrefs` 偏好（`theme` kaya|paper|jade|ink、`showCoords`、`showHover`、`pieceStyle` wood|contrast）及 `getPrefs/savePrefs/resetPrefs`；`THEMES` 4 套色表；`setupHiDpiCanvas`（dpr≤2，`setTransform`）；`drawBoardBackground`；`mountSettingsControl` 浮层（4 主题色块/坐标/悬停/仅象棋双风格，点外部与 Esc 关闭）。
+- **Task 4 三棋升级（`gomoku` / `go` / `xiangqi` 的 `game.html` 与 `js/game.js`、`app/public/css/board-common.css`）**：三棋 `game.html` 引入 `/css/board-common.css` 与 `/js/board-visuals.js`；五子棋操作按钮栏移到棋盘上方统一顶栏；三棋 HiDPI（逻辑坐标 `LOGICAL_SIZE 512 / 720 / LOGICAL_W 500×LOGICAL_H 550`）+ 点击反算一律逻辑尺寸/rect；坐标刻度（五子棋 A–O/15–1 默认关、围棋 A–T 跳过 I 默认开、象棋上 1–9 下 九…一）；悬停幽灵子 alpha 0.35；五子棋棋子接触阴影+径向高光+白子细描边；围棋最后一手 ink 主题自适应标记；象棋 4 炮位+10 兵卒位折角花标、木刻（朱砂红 `#b82e24` / 墨 `#1e242b`）与高对比大字双风格、悬停/选中角框；`board-common.css` 追加样式浮层 CSS 适配 4 套全站主题（`<=600px` fixed 顶部居中）。
+- **Task 5 Skill 精简与文档**：`docs/team-skills` 由 10 套精简为 4 套（`huolong-rules` / `huolong-frontend-ui` / `huolong-dev-ai` / `huolong-tech-review`），吸收 art-assets、product-ux、security、qa、diagrams 核心条目并删除 6 个旧目录；`AGENTS.md` 更新为 3 角色分工（前端/后端/技术经理，「工作一点没少，只是 bot 少了」）与 4 套 Skill 索引表，并新增「外部 Skill 发现参考」（vercel-labs/skills 只读查询，严禁 Agent 自动安装）。
+- **验证结果**：`npm run lint` 0 errors（55 既有 warnings）；`npm run test:mobile` 72/72；`npm run verify` 233/0；`npm run test:security` 11/11；`npm run test:rules` 114 项（最终以技术经理统一验收为准）。

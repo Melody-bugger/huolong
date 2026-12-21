@@ -5,6 +5,9 @@
 const BOARD_ROWS = 10;
 const BOARD_COLS = 9;
 const CELL_SIZE = 50;
+const LOGICAL_W = CELL_SIZE * (BOARD_COLS + 1);
+const LOGICAL_H = CELL_SIZE * (BOARD_ROWS + 1);
+const CN_NUMS_BOTTOM = ['九', '八', '七', '六', '五', '四', '三', '二', '一'];
 
 const params = new URLSearchParams(window.location.search);
 const roomId = parseInt(params.get('roomId')) || parseInt(sessionStorage.getItem('xq_room_id'));
@@ -24,6 +27,23 @@ let turnTimerInterval = null;
 let turnTimerLastTickSec = -1;
 let drawOfferPending = false;
 let drawOfferBarTimer = null;
+let hoverCell = null;
+let boardPrefs = null;
+
+function getBoardPrefs() {
+  if (typeof BoardVisuals === 'undefined' || !BoardVisuals) {
+    return { theme: 'kaya', showCoords: false, showHover: true, pieceStyle: 'wood' };
+  }
+  return BoardVisuals.getPrefs('xiangqi');
+}
+
+function currentBoardTheme() {
+  const prefs = boardPrefs || getBoardPrefs();
+  if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.getTheme === 'function') {
+    return BoardVisuals.getTheme(prefs.theme);
+  }
+  return { id: 'kaya', from: '#e6c882', to: '#d8b263', line: '#3e2f1c', coord: '#5a452a', wood: true, grain: 0.045, grainColor: '#7a5a2c' };
+}
 
 window.addEventListener('DOMContentLoaded', () => {
   if (!roomId) {
@@ -36,9 +56,32 @@ window.addEventListener('DOMContentLoaded', () => {
   applyXqTheme();
   canvas = document.getElementById('board');
   ctx = canvas.getContext('2d');
-  canvas.width = CELL_SIZE * (BOARD_COLS + 1);
-  canvas.height = CELL_SIZE * (BOARD_ROWS + 1);
+  boardPrefs = getBoardPrefs();
+  if (typeof BoardVisuals !== 'undefined' && BoardVisuals) {
+    BoardVisuals.setupHiDpiCanvas(canvas, ctx, LOGICAL_W, LOGICAL_H);
+  } else {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(LOGICAL_W * dpr);
+    canvas.height = Math.round(LOGICAL_H * dpr);
+    canvas.style.width = LOGICAL_W + 'px';
+    canvas.style.height = LOGICAL_H + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
   canvas.addEventListener('click', onBoardClick);
+  canvas.addEventListener('mousemove', onBoardMouseMove);
+  canvas.addEventListener('mouseleave', onBoardMouseLeave);
+  if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.mountSettingsControl === 'function') {
+    const styleHost = document.getElementById('boardStyleHost');
+    if (styleHost) {
+      BoardVisuals.mountSettingsControl(styleHost, {
+        game: 'xiangqi',
+        onChange: () => {
+          boardPrefs = getBoardPrefs();
+          drawBoard();
+        }
+      });
+    }
+  }
 
   drawBoard();
 
@@ -471,10 +514,19 @@ function updateStatus() {
 }
 
 function drawBoard() {
-  ctx.fillStyle = '#e8c872';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const theme = currentBoardTheme();
+  const prefs = boardPrefs || getBoardPrefs();
+  if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.drawBoardBackground === 'function') {
+    BoardVisuals.drawBoardBackground(ctx, LOGICAL_W, LOGICAL_H, theme);
+  } else {
+    const bg = ctx.createLinearGradient(0, 0, LOGICAL_W, LOGICAL_H);
+    bg.addColorStop(0, theme.from);
+    bg.addColorStop(1, theme.to);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+  }
 
-  ctx.strokeStyle = '#333';
+  ctx.strokeStyle = theme.line;
   ctx.lineWidth = 1;
 
   // 横线
@@ -495,12 +547,10 @@ function drawBoard() {
       ctx.lineTo(x, CELL_SIZE + (BOARD_ROWS - 1) * CELL_SIZE);
       ctx.stroke();
     } else {
-      // 上半部分（红方）
       ctx.beginPath();
       ctx.moveTo(x, CELL_SIZE);
       ctx.lineTo(x, CELL_SIZE * 5);
       ctx.stroke();
-      // 下半部分（黑方）
       ctx.beginPath();
       ctx.moveTo(x, CELL_SIZE * 6);
       ctx.lineTo(x, CELL_SIZE + (BOARD_ROWS - 1) * CELL_SIZE);
@@ -508,25 +558,10 @@ function drawBoard() {
     }
   }
 
-  // 绘制楚河汉界
-  const riverY = CELL_SIZE * 5.5;
-  ctx.save();
-  ctx.font = `${CELL_SIZE * 0.6}px "KaiTi", "STKaiti", serif`;
-  ctx.fillStyle = '#8B4513';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  
-  // 楚河
-  const chuX = CELL_SIZE + CELL_SIZE * 2.5;
-  ctx.fillText('楚', chuX - CELL_SIZE * 0.7, riverY);
-  ctx.fillText('河', chuX + CELL_SIZE * 0.7, riverY);
-  
-  // 汉界
-  const hanX = CELL_SIZE + CELL_SIZE * 5.5;
-  ctx.fillText('汉', hanX - CELL_SIZE * 0.7, riverY);
-  ctx.fillText('界', hanX + CELL_SIZE * 0.7, riverY);
-  
-  ctx.restore();
+  // 外框加粗
+  ctx.lineWidth = 2;
+  ctx.strokeRect(CELL_SIZE, CELL_SIZE, (BOARD_COLS - 1) * CELL_SIZE, (BOARD_ROWS - 1) * CELL_SIZE);
+  ctx.lineWidth = 1;
 
   // 九宫格
   ctx.beginPath();
@@ -534,14 +569,45 @@ function drawBoard() {
   ctx.lineTo(CELL_SIZE + 5 * CELL_SIZE, CELL_SIZE + 2 * CELL_SIZE);
   ctx.moveTo(CELL_SIZE + 5 * CELL_SIZE, CELL_SIZE);
   ctx.lineTo(CELL_SIZE + 3 * CELL_SIZE, CELL_SIZE + 2 * CELL_SIZE);
-  ctx.stroke();
-
-  ctx.beginPath();
   ctx.moveTo(CELL_SIZE + 3 * CELL_SIZE, CELL_SIZE + (BOARD_ROWS - 1) * CELL_SIZE);
   ctx.lineTo(CELL_SIZE + 5 * CELL_SIZE, CELL_SIZE + (BOARD_ROWS - 3) * CELL_SIZE);
   ctx.moveTo(CELL_SIZE + 5 * CELL_SIZE, CELL_SIZE + (BOARD_ROWS - 1) * CELL_SIZE);
   ctx.lineTo(CELL_SIZE + 3 * CELL_SIZE, CELL_SIZE + (BOARD_ROWS - 3) * CELL_SIZE);
   ctx.stroke();
+
+  // 传统折角花标：4 个炮位 + 10 个兵/卒位
+  drawPositionMarks(theme);
+
+  // 绘制楚河汉界
+  const riverY = CELL_SIZE * 5.5;
+  ctx.save();
+  ctx.font = `${CELL_SIZE * 0.6}px "KaiTi", "STKaiti", "SimSun", serif`;
+  ctx.fillStyle = theme.id === 'ink' ? '#a9b3bf' : (theme.id === 'kaya' ? '#7a4a1e' : theme.coord);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.globalAlpha = 0.88;
+  const chuX = CELL_SIZE + CELL_SIZE * 2;
+  ctx.fillText('楚', chuX - CELL_SIZE * 0.5, riverY);
+  ctx.fillText('河', chuX + CELL_SIZE * 0.5, riverY);
+  const hanX = CELL_SIZE + CELL_SIZE * 6;
+  ctx.fillText('汉', hanX - CELL_SIZE * 0.5, riverY);
+  ctx.fillText('界', hanX + CELL_SIZE * 0.5, riverY);
+  ctx.restore();
+
+  // 坐标刻度：上方阿拉伯数字 1-9，下方中文 九-一
+  if (prefs.showCoords) {
+    ctx.fillStyle = theme.coord;
+    ctx.font = '11px "Microsoft YaHei", "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const padTop = CELL_SIZE * 0.45;
+    const padBottom = LOGICAL_H - CELL_SIZE * 0.45;
+    for (let c = 0; c < BOARD_COLS; c++) {
+      const x = CELL_SIZE + c * CELL_SIZE;
+      ctx.fillText(String(c + 1), x, padTop);
+      ctx.fillText(CN_NUMS_BOTTOM[c], x, padBottom);
+    }
+  }
 
   // 绘制棋子
   if (gameState && gameState.board) {
@@ -558,15 +624,59 @@ function drawBoard() {
     drawLastMoveIndicator(gameState.lastMove);
   }
 
-  // 绘制选中标记
+  // 绘制选中标记 + 合法落点提示
   if (selectedPiece) {
     drawSelectionIndicator(selectedPiece.row, selectedPiece.col);
+    drawSelectedTargets(true);
   }
-  
+
+  // 悬停高亮（己方棋子 / 选中后的合法落点）
+  drawHoverHighlight();
+
   // 绘制 AI 提示
   if (hintMove) {
     drawHintIndicator(hintMove.from, hintMove.to);
   }
+}
+
+function drawPositionMarks(theme) {
+  const col0 = CELL_SIZE;
+  const row0 = CELL_SIZE;
+  const points = [];
+  // 4 个炮位（黑/红各二）
+  const cannons = [[2, 1], [2, 7], [7, 1], [7, 7]];
+  // 10 个兵/卒位（黑 5 + 红 5）
+  const soldiers = [[3, 0], [3, 2], [3, 4], [3, 6], [3, 8], [6, 0], [6, 2], [6, 4], [6, 6], [6, 8]];
+  for (const [r, c] of cannons) points.push([r, c]);
+  for (const [r, c] of soldiers) points.push([r, c]);
+
+  const gap = 3;
+  const len = 5;
+  ctx.save();
+  ctx.strokeStyle = theme.line;
+  ctx.lineWidth = 1;
+  ctx.lineCap = 'butt';
+  for (const [r, c] of points) {
+    const x = col0 + c * CELL_SIZE;
+    const y = row0 + r * CELL_SIZE;
+    const sx = c === 0 ? [1] : (c === BOARD_COLS - 1 ? [-1] : [-1, 1]);
+    const sy = [1, -1];
+    for (const dx of sx) {
+      for (const dy of sy) {
+        // 横向短线
+        ctx.beginPath();
+        ctx.moveTo(x + dx * gap, y + dy * gap);
+        ctx.lineTo(x + dx * (gap + len), y + dy * gap);
+        ctx.stroke();
+        // 竖向短线
+        ctx.beginPath();
+        ctx.moveTo(x + dx * gap, y + dy * gap);
+        ctx.lineTo(x + dx * gap, y + dy * (gap + len));
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.restore();
 }
 
 function drawPiece(row, col, piece) {
@@ -574,24 +684,65 @@ function drawPiece(row, col, piece) {
   const y = CELL_SIZE + row * CELL_SIZE;
   const radius = CELL_SIZE * 0.42;
   const isRed = piece <= 7;
+  const prefs = boardPrefs || getBoardPrefs();
+  const contrast = prefs.pieceStyle === 'contrast';
+  const RED = '#b82e24';
+  const INK = '#1e242b';
 
-  // 棋子背景
-  ctx.fillStyle = '#fff8dc';
+  ctx.save();
+  // 柔和投影
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.26)';
   ctx.beginPath();
-  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.arc(x + 1.5, y + 2.5, radius, 0, Math.PI * 2);
   ctx.fill();
 
-  // 边框
-  ctx.strokeStyle = isRed ? '#cc0000' : '#333';
-  ctx.lineWidth = 2;
-  ctx.stroke();
+  if (contrast) {
+    // 高对比大字：纯白微暖底 + 粗深色边框 + 更大加粗字
+    const g = ctx.createRadialGradient(x - radius * 0.3, y - radius * 0.35, radius * 0.1, x, y, radius);
+    g.addColorStop(0, '#ffffff');
+    g.addColorStop(1, '#f4f1ea');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = isRed ? RED : INK;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, radius - 1.2, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = isRed ? RED : INK;
+    ctx.font = `900 ${CELL_SIZE * 0.6}px "Microsoft YaHei", "PingFang SC", "SimHei", sans-serif`;
+  } else {
+    // 经典木刻：暖米木面径向渐变 + 外圈立体边 + 内细圆圈
+    const g = ctx.createRadialGradient(x - radius * 0.35, y - radius * 0.4, radius * 0.1, x, y, radius);
+    g.addColorStop(0, '#fdf1d2');
+    g.addColorStop(0.55, '#f0dcae');
+    g.addColorStop(1, '#d6b57a');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+    // 外圈立体边
+    ctx.strokeStyle = 'rgba(92, 66, 34, 0.62)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    // 内细圆圈
+    ctx.strokeStyle = isRed ? 'rgba(184, 46, 36, 0.72)' : 'rgba(30, 36, 43, 0.62)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(x, y, radius * 0.8, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = isRed ? RED : INK;
+    ctx.font = `bold ${CELL_SIZE * 0.52}px "KaiTi", "STKaiti", "Microsoft YaHei", serif`;
+  }
 
   // 棋子文字
-  ctx.fillStyle = isRed ? '#cc0000' : '#333';
-  ctx.font = `bold ${CELL_SIZE * 0.55}px "Microsoft YaHei", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(getPieceChar(piece), x, y + 2);
+  ctx.fillText(getPieceChar(piece), x, y + 1);
+  ctx.restore();
 }
 
 function getPieceChar(piece) {
@@ -605,7 +756,8 @@ function getPieceChar(piece) {
 function drawLastMoveIndicator(move) {
   const x = CELL_SIZE + move.toCol * CELL_SIZE;
   const y = CELL_SIZE + move.toRow * CELL_SIZE;
-  ctx.strokeStyle = '#f00';
+  const ink = currentBoardTheme().id === 'ink';
+  ctx.strokeStyle = ink ? '#f0f3f6' : '#c62828';
   ctx.lineWidth = 2;
   ctx.strokeRect(x - 10, y - 10, 20, 20);
 }
@@ -613,10 +765,10 @@ function drawLastMoveIndicator(move) {
 function drawSelectionIndicator(row, col) {
   const x = CELL_SIZE + col * CELL_SIZE;
   const y = CELL_SIZE + row * CELL_SIZE;
-  ctx.strokeStyle = '#00f';
+  ctx.strokeStyle = currentBoardTheme().id === 'ink' ? '#f0f3f6' : '#1d4ed8';
   ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.arc(x, y, CELL_SIZE * 0.42, 0, Math.PI * 2);
+  ctx.arc(x, y, CELL_SIZE * 0.44, 0, Math.PI * 2);
   ctx.stroke();
 }
 
@@ -658,19 +810,113 @@ function highlightHint(from, to) {
   }, 3000);
 }
 
+function onBoardMouseMove(e) {
+  const prefs = boardPrefs || getBoardPrefs();
+  if (!prefs.showHover) return;
+  const cell = eventToCell(e);
+  const prev = hoverCell;
+  if (cell ? (prev && prev.row === cell.row && prev.col === cell.col) : !prev) return;
+  hoverCell = cell;
+  drawBoard();
+}
+
+function onBoardMouseLeave() {
+  if (!hoverCell) return;
+  hoverCell = null;
+  drawBoard();
+}
+
+function eventToCell(e) {
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const x = (e.clientX - rect.left) * (LOGICAL_W / rect.width);
+  const y = (e.clientY - rect.top) * (LOGICAL_H / rect.height);
+  const col = Math.round((x - CELL_SIZE) / CELL_SIZE);
+  const row = Math.round((y - CELL_SIZE) / CELL_SIZE);
+  if (row < 0 || row >= BOARD_ROWS || col < 0 || col >= BOARD_COLS) return null;
+  return { row, col };
+}
+
+function drawSelectedTargets(includeHover) {
+  if (!selectedPiece || !gameState || !gameState.board) return;
+  const theme = currentBoardTheme();
+  const ringColor = theme.id === 'ink' ? '#f0f3f6' : '#1d4ed8';
+  ctx.save();
+  ctx.strokeStyle = ringColor;
+  ctx.lineWidth = 2;
+  ctx.globalAlpha = 0.85;
+  ctx.beginPath();
+  ctx.arc(CELL_SIZE + selectedPiece.col * CELL_SIZE, CELL_SIZE + selectedPiece.row * CELL_SIZE, CELL_SIZE * 0.44, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.globalAlpha = 0.55;
+  ctx.setLineDash([4, 4]);
+  ctx.lineWidth = 1.6;
+  for (let r = 0; r < BOARD_ROWS; r++) {
+    for (let c = 0; c < BOARD_COLS; c++) {
+      const v = gameState.board[r][c];
+      if (r === selectedPiece.row && c === selectedPiece.col) continue;
+      if (includeHover && hoverCell && hoverCell.row === r && hoverCell.col === c) continue;
+      if (v !== 0 && !(myColor === 1 ? v > 7 : v <= 7)) continue;
+      const x = CELL_SIZE + c * CELL_SIZE;
+      const y = CELL_SIZE + r * CELL_SIZE;
+      const k = CELL_SIZE * 0.13;
+      ctx.beginPath();
+      ctx.moveTo(x - k, y - k); ctx.lineTo(x + k, y - k); ctx.lineTo(x + k, y + k); ctx.lineTo(x - k, y + k); ctx.closePath();
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawHoverHighlight() {
+  const prefs = boardPrefs || getBoardPrefs();
+  if (!prefs.showHover || !hoverCell || !gameState || gameState.winner || !gameState.board) return;
+  if (!myColor || gameState.currentColor !== myColor) return;
+  const { row, col } = hoverCell;
+  const cellVal = gameState.board[row] && gameState.board[row][col];
+  if (cellVal === undefined) return;
+  const isMine = (myColor === 1 ? cellVal <= 7 : cellVal > 7);
+  const isMyTurn = myColor === gameState.currentColor;
+  if (!selectedPiece && isMyTurn && cellVal !== 0 && isMine) {
+    // 悬停己方棋子：柔和圆环
+    const theme = currentBoardTheme();
+    ctx.save();
+    ctx.strokeStyle = theme.id === 'ink' ? 'rgba(240, 243, 246, 0.75)' : 'rgba(29, 78, 216, 0.6)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(CELL_SIZE + col * CELL_SIZE, CELL_SIZE + row * CELL_SIZE, CELL_SIZE * 0.44, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+  if (selectedPiece && isMyTurn && !(selectedPiece.row === row && selectedPiece.col === col)) {
+    // 选中后悬停在可落点：柔和角框
+    const allowed = cellVal === 0 || (myColor === 1 ? cellVal > 7 : cellVal <= 7);
+    if (!allowed) return;
+    ctx.save();
+    ctx.strokeStyle = currentBoardTheme().id === 'ink' ? 'rgba(240, 243, 246, 0.85)' : 'rgba(29, 78, 216, 0.8)';
+    ctx.lineWidth = 2;
+    const x = CELL_SIZE + col * CELL_SIZE;
+    const y = CELL_SIZE + row * CELL_SIZE;
+    const rad = CELL_SIZE * 0.46;
+    const arm = CELL_SIZE * 0.18;
+    ctx.beginPath();
+    ctx.moveTo(x - rad, y - rad + arm); ctx.lineTo(x - rad, y - rad); ctx.lineTo(x - rad + arm, y - rad);
+    ctx.moveTo(x + rad - arm, y - rad); ctx.lineTo(x + rad, y - rad); ctx.lineTo(x + rad, y - rad + arm);
+    ctx.moveTo(x + rad, y + rad - arm); ctx.lineTo(x + rad, y + rad); ctx.lineTo(x + rad - arm, y + rad);
+    ctx.moveTo(x - rad + arm, y + rad); ctx.lineTo(x - rad, y + rad); ctx.lineTo(x - rad, y + rad - arm);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
 function onBoardClick(e) {
   if (!gameState || gameState.winner) return;
   if (myColor !== gameState.currentColor) return;
 
-  const rect = canvas.getBoundingClientRect();
-  const scaleX = canvas.width / rect.width;
-  const scaleY = canvas.height / rect.height;
-  const x = (e.clientX - rect.left) * scaleX;
-  const y = (e.clientY - rect.top) * scaleY;
-  const col = Math.round((x - CELL_SIZE) / CELL_SIZE);
-  const row = Math.round((y - CELL_SIZE) / CELL_SIZE);
-
-  if (row < 0 || row >= BOARD_ROWS || col < 0 || col >= BOARD_COLS) return;
+  const cell = eventToCell(e);
+  if (!cell) return;
+  const { row, col } = cell;
 
   const clickedPiece = gameState.board[row][col];
 
