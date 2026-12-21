@@ -350,7 +350,7 @@ function isSpectatingNow() {
 }
 
 function clearPlayerHintEval() {
-  if (!isSpectatingNow() && boardPanels && typeof boardPanels.updateEval === 'function') {
+  if (!isSpectatingNow() && !hasBotInGame() && boardPanels && typeof boardPanels.updateEval === 'function') {
     boardPanels.updateEval(null, false);
   }
 }
@@ -899,6 +899,9 @@ function handleAiHint(msg) {
     message += ' [Rapfi]';
   } else if (msg.source === 'builtin') {
     message += ' [内置AI]';
+  }
+  if (typeof msg.evalWinrate === 'number' && Number.isFinite(msg.evalWinrate)) {
+    message += ' · AI 评估：黑 ' + Math.round(Math.max(0, Math.min(100, msg.evalWinrate))) + '%';
   }
   
   gkShowNotification(message, 'success', 8000);

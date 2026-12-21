@@ -167,6 +167,7 @@
       var chatUnread = false;
       var lastSendAt = 0;
       var previewIdx = -1;
+      var hintEvalMoveCount = null;
       var tickLastSec = null;
       var timerId = null;
       var destroyed = false;
@@ -278,8 +279,10 @@
       var miniOpp = el('span', 'bp-mini-name bp-mini-opp', '等待中…');
       var miniMe = el('span', 'bp-mini-name bp-mini-me', '等待中…');
       var miniClock = el('span', 'bp-mini-clock', '00:00');
+      var miniEval = el('span', 'bp-mini-info bp-mini-eval hidden', '');
+      miniEval.style.marginLeft = '0';
       var miniInfo = el('span', 'bp-mini-info', '第 0 手');
-      mini.appendChild(miniOpp); mini.appendChild(miniMe); mini.appendChild(miniClock); mini.appendChild(miniInfo);
+      mini.appendChild(miniOpp); mini.appendChild(miniMe); mini.appendChild(miniClock); mini.appendChild(miniEval); mini.appendChild(miniInfo);
       if (mobileBarEl) { clear(mobileBarEl); mobileBarEl.appendChild(mini); }
 
       var drawerBtn = null;
@@ -457,14 +460,11 @@
         }
       }
 
-      function updateEval(firstSideWinrate, visible) {
-        if (destroyed || !statusCard || !statusCard.evalWrap) return;
-        var ok = visible === true && typeof firstSideWinrate === 'number' && Number.isFinite(firstSideWinrate);
-        if (!ok) {
-          statusCard.evalWrap.classList.add('hidden');
-          statusCard.evalWrap.setAttribute('aria-hidden', 'true');
-          return;
-        }
+      function seqMoveCount() {
+        return state && Array.isArray(state.moveHistory) ? state.moveHistory.length : 0;
+      }
+
+      function showEvalBar(firstSideWinrate) {
         var pct = Math.max(0, Math.min(100, firstSideWinrate));
         var firstRounded = Math.round(pct);
         var secondRounded = 100 - firstRounded;
@@ -475,6 +475,31 @@
         statusCard.evalText.textContent = 'AI 评估 · ' + firstLabel + ' ' + firstRounded + '% / ' + secondLabel + ' ' + secondRounded + '%';
         statusCard.evalWrap.classList.remove('hidden');
         statusCard.evalWrap.setAttribute('aria-hidden', 'false');
+        if (miniEval) {
+          miniEval.textContent = 'AI 评估：' + firstLabel + ' ' + firstRounded + '%';
+          miniEval.classList.remove('hidden');
+        }
+      }
+
+      function hideEvalBar() {
+        statusCard.evalWrap.classList.add('hidden');
+        statusCard.evalWrap.setAttribute('aria-hidden', 'true');
+        if (miniEval) {
+          miniEval.textContent = '';
+          miniEval.classList.add('hidden');
+        }
+      }
+
+      function updateEval(firstSideWinrate, visible) {
+        if (destroyed || !statusCard || !statusCard.evalWrap) return;
+        var ok = visible === true && typeof firstSideWinrate === 'number' && Number.isFinite(firstSideWinrate);
+        if (!ok) {
+          hintEvalMoveCount = null;
+          hideEvalBar();
+          return;
+        }
+        hintEvalMoveCount = state ? seqMoveCount() : null;
+        showEvalBar(firstSideWinrate);
       }
 
       function playerNameForSide(side) {
@@ -643,6 +668,18 @@
         if (state && state !== lastChatState) {
           lastChatState = state;
           if (Array.isArray(state.chatHistory) && state.chatHistory.length > 0) setChatHistory(state.chatHistory);
+        }
+        var hasBot = !!(state && Array.isArray(state.players) && state.players.some(function (p) { return p && (p.isBot || p.is_bot); }));
+        var moveCount = seqMoveCount();
+        if (hintEvalMoveCount !== null && hintEvalMoveCount !== moveCount) hintEvalMoveCount = null;
+        if (hintEvalMoveCount === null) {
+          var lastEval = state && state.lastEval;
+          var hasResidentEval = !!(lastEval && typeof lastEval.firstSideWinrate === 'number' && Number.isFinite(lastEval.firstSideWinrate));
+          if ((meta.isSpectator || hasBot) && hasResidentEval) {
+            updateEval(lastEval.firstSideWinrate, true);
+          } else {
+            hideEvalBar();
+          }
         }
         renderClocks();
         renderStatus();

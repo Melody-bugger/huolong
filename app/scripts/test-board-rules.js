@@ -418,7 +418,132 @@ test('引擎胜率：pikafish score cp 300 换算在 70~76，mate 3 为 99', () 
   );
 });
 
-try { require('../shared').users.closeStore(); } catch (_) {}
-try { fs.rmSync(tmpBoardChatDbDir, { recursive: true, force: true }); } catch (_) {}
+// ===================== 7. 阶段 84.1 回归：内置胜率兜底与异步竞态 =====================
+console.log('\n=== 阶段 84.1 棋类内置胜率兜底与异步竞态单元测试 ===');
 
-console.log(`\n棋类规则单元测试完成: 通过 ${passed} 项\n`);
+function scoreToWinratePct(score, scale) {
+  if (!Number.isFinite(score)) return 50;
+  const clamped = Math.max(-20, Math.min(20, score / scale));
+  const pct = Math.round(100 / (1 + Math.exp(-clamped)));
+  return Math.max(1, Math.min(99, pct));
+}
+
+test('内置 evaluateBoard 兜底胜率：空盘/初始盘面为 40~60 的 1~99 整数', () => {
+  const cases = [
+    ['五子棋', gomoku.evaluateBoard(createGomokuBoard(), 1, false), 4000],
+    ['象棋', xiangqi.evaluateBoard(xiangqi.createInitialBoard(), 1), 300],
+    ['围棋', go.evaluateBoard(go.createEmptyBoard(19), 1), 12]
+  ];
+  for (const [name, raw, scale] of cases) {
+    const pct = scoreToWinratePct(raw, scale);
+    assert.ok(Number.isInteger(pct), `${name} 胜率应为整数，实际 ${pct}`);
+    assert.ok(pct >= 1 && pct <= 99, `${name} 胜率应在 1~99，实际 ${pct}`);
+    assert.ok(pct >= 40 && pct <= 60, `${name} 空盘/初始盘面胜率应在 40~60，实际 ${pct}`);
+  }
+});
+
+const { EventEmitter } = require('events');
+
+(async () => {
+  try {
+    const gomokuIndexPath = require.resolve('../games/gomoku/index.js');
+    const rapfiModulePath = require.resolve('../engines/rapfi');
+    const realRapfi = require(rapfiModulePath);
+    const realRapfiCache = require.cache[rapfiModulePath];
+    const realGomokuCache = require.cache[gomokuIndexPath];
+    let findBestMoveCalls = 0;
+
+    require.cache[rapfiModulePath] = {
+      id: rapfiModulePath,
+      filename: rapfiModulePath,
+      loaded: true,
+      exports: {
+        ...realRapfi,
+        getStatus: () => ({ ok: false, reason: 'mock' }),
+        findBestMove: () => {
+          findBestMoveCalls++;
+          return new Promise(r => setTimeout(() => r({ row: 7, col: 8 }), 120));
+        }
+      }
+    };
+    delete require.cache[gomokuIndexPath];
+    let attachFn;
+    try {
+      attachFn = require(gomokuIndexPath).attach;
+    } finally {
+      if (realGomokuCache) require.cache[gomokuIndexPath] = realGomokuCache;
+      else delete require.cache[gomokuIndexPath];
+    }
+
+    const fakeApp = { use() {}, get() {}, post() {} };
+    const fakeAuth = {
+      requireWsSession: () => ({ username: 'tester' }),
+      getSession: () => ({ username: 'tester' }),
+      validateRoomAccess: () => true,
+      touchWsSession: () => {}
+    };
+    const fakeUsers = {
+      userIsVip: () => true,
+      adjustUserScore: () => {},
+      recordMatch: () => 1
+    };
+    const game = attachFn(fakeApp, null, { auth: fakeAuth, users: fakeUsers, security: null });
+    const room = game.rooms[1];
+    const ws = new EventEmitter();
+    Object.assign(ws, {
+      readyState: WebSocket.OPEN,
+      send() {},
+      ping() {},
+      terminate() {},
+      roomId: null,
+      playerId: null,
+      playerName: null,
+      currentPage: 'room'
+    });
+
+    let unhandled = null;
+    const onUnhandled = (reason) => { unhandled = reason; };
+    process.on('unhandledRejection', onUnhandled);
+
+    const waitFor = (cond, timeoutMs, label) => new Promise((res, rej) => {
+      const started = Date.now();
+      const timer = setInterval(() => {
+        if (cond()) {
+          clearInterval(timer);
+          res();
+        } else if (Date.now() - started > timeoutMs) {
+          clearInterval(timer);
+          rej(new Error(`等待超时: ${label}`));
+        }
+      }, 20);
+    });
+
+    try {
+      game.wss.emit('connection', ws, {});
+      ws.emit('message', JSON.stringify({ type: 'joinRoom', roomId: 1, position: 'black', playerId: 'p_test_1' }));
+      ws.emit('message', JSON.stringify({ type: 'ready' }));
+      ws.emit('message', JSON.stringify({ type: 'addBotToSeat', position: 'white' }));
+      await waitFor(() => room.status === 'playing' && room.gameState && room.players.length === 2, 4000, '人机开局');
+      ws.emit('message', JSON.stringify({ type: 'placeStone', row: 7, col: 7 }));
+      await waitFor(() => findBestMoveCalls === 1, 2000, '机器人开始思考');
+      room.gameState = null;
+      room.status = 'waiting';
+      await new Promise(r => setTimeout(r, 260));
+      assert.strictEqual(unhandled, null, `不应产生未处理 Promise 拒绝: ${unhandled && unhandled.message}`);
+      assert.strictEqual(room.gameState, null, '思考期间清空 gameState 后不应被重新写入');
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+      if (realRapfiCache) require.cache[rapfiModulePath] = realRapfiCache;
+      try { game.wss.close(); } catch (_) {}
+    }
+    passed++;
+    console.log('  [PASS] 五子棋机器人异步思考期间清空 gameState 不抛异常、不产生未处理拒绝');
+  } catch (err) {
+    console.error('  [FAIL] 五子棋机器人异步竞态测试:', err && err.message ? err.message : err);
+    process.exitCode = 1;
+  } finally {
+    try { require('../shared').users.closeStore(); } catch (_) {}
+    try { fs.rmSync(tmpBoardChatDbDir, { recursive: true, force: true }); } catch (_) {}
+    console.log(`\n棋类规则单元测试完成: 通过 ${passed} 项\n`);
+  }
+})();

@@ -315,12 +315,15 @@ function onMessage(msg) {
       if (boardPanels && typeof boardPanels.updateEval === 'function') {
         boardPanels.updateEval(msg.evalWinrate, true);
       }
+      const evalText = (typeof msg.evalWinrate === 'number' && Number.isFinite(msg.evalWinrate))
+        ? ' · AI 评估：红 ' + Math.round(Math.max(0, Math.min(100, msg.evalWinrate))) + '%'
+        : '';
       if (msg.move) {
         const { from, to } = msg.move;
         highlightHint(from, to);
-        xqShowNotification('AI 已在棋盘标记建议着法', 'success', 3000);
+        xqShowNotification('AI 已在棋盘标记建议着法' + evalText, 'success', 3000);
       } else {
-        xqShowNotification('AI 未找到合适的着法', 'warning', 2000);
+        xqShowNotification('AI 未找到合适的着法' + evalText, 'warning', 2000);
       }
       break;
     case 'error':
@@ -356,7 +359,7 @@ function isSpectatingNow() {
 }
 
 function clearPlayerHintEval() {
-  if (!isSpectatingNow() && boardPanels && typeof boardPanels.updateEval === 'function') {
+  if (!isSpectatingNow() && !hasBotInGame() && boardPanels && typeof boardPanels.updateEval === 'function') {
     boardPanels.updateEval(null, false);
   }
 }

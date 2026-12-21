@@ -7,7 +7,7 @@ const path = require('path');
 const katago = require('../../engines/katago');
 const { createLogger } = require('../../shared/logger');
 const log = createLogger('go');
-const { createEmptyBoard, isLegalMove, playMove, calculateScore, findBestMove } = require('./ai');
+const { createEmptyBoard, isLegalMove, playMove, calculateScore, evaluateBoard, findBestMove } = require('./ai');
 const {
   clearDisconnectPending,
   parseTurnTimeoutEnv,
@@ -23,6 +23,13 @@ const DISCONNECT_GRACE_MS = 60000;
 const FAST_DISCONNECT_GRACE_MS = 5000;
 const GAME = 'go';
 const DEFAULT_TURN_TIMEOUT_SEC = parseTurnTimeoutEnv('GO_TURN_TIMEOUT_SEC', 90);
+
+function scoreToWinratePct(score, scale) {
+  if (!Number.isFinite(score)) return 50;
+  const clamped = Math.max(-20, Math.min(20, score / scale));
+  const pct = Math.round(100 / (1 + Math.exp(-clamped)));
+  return Math.max(1, Math.min(99, pct));
+}
 
 function attach(app, server, deps) {
   const { auth, users: userStore, security } = deps;
@@ -168,6 +175,40 @@ function attach(app, server, deps) {
     return Math.max(0, Math.min(100, Math.round(pct)));
   }
 
+  function computeBuiltinWinrate(gs) {
+    if (!gs || !Array.isArray(gs.board)) return 50;
+    const raw = evaluateBoard(gs.board, 1);
+    return scoreToWinratePct(raw, 12);
+  }
+
+  function roomNeedsEval(room) {
+    if (!room) return false;
+    const hasBot = Array.isArray(room.players) && room.players.some(p => p && p.isBot);
+    const hasSpectator = Array.isArray(room.spectators) && room.spectators.length > 0;
+    return hasBot || hasSpectator;
+  }
+
+  function setEvalFromEngine(gs, evalWinrate) {
+    if (!gs || evalWinrate === null) return;
+    const len = Array.isArray(gs.moveHistory) ? gs.moveHistory.length : 0;
+    gs.lastEval = { firstSideWinrate: evalWinrate, moveCount: len };
+    gs._engineEvalMove = len;
+  }
+
+  function applyEvalFallback(room) {
+    const gs = room && room.gameState;
+    if (!gs) return;
+    const len = Array.isArray(gs.moveHistory) ? gs.moveHistory.length : 0;
+    if (gs._engineEvalMove === len - 1 && gs.lastEval) {
+      gs.lastEval = { firstSideWinrate: gs.lastEval.firstSideWinrate, moveCount: len };
+      gs._engineEvalMove = null;
+      return;
+    }
+    gs._engineEvalMove = null;
+    if (!roomNeedsEval(room)) return;
+    gs.lastEval = { firstSideWinrate: computeBuiltinWinrate(gs), moveCount: len };
+  }
+
   function stoneColorOfPlayer(player) {
     return player && player.position === 'white' ? 2 : 1;
   }
@@ -212,6 +253,9 @@ function attach(app, server, deps) {
       turnDeadlineAt: null,
       lastEval: null
     };
+    if (roomNeedsEval(room)) {
+      room.gameState.lastEval = { firstSideWinrate: computeBuiltinWinrate(room.gameState), moveCount: 0 };
+    }
 
     broadcastToRoom(roomId, {
       type: 'gameStarted',
@@ -249,6 +293,7 @@ function attach(app, server, deps) {
       gs.lastMove = { pass: true, color: gs.currentColor };
       gs.moveHistory.push({ pass: true, color: gs.currentColor });
       dismissPendingDrawOnMove(room, idx);
+      applyEvalFallback(room);
 
       // 连续两次 PASS 结束对局
       if (gs.consecutivePasses >= 2) {
@@ -302,6 +347,7 @@ function attach(app, server, deps) {
       gs.captures[color] = (gs.captures[color] || 0) + captured.length;
     }
     dismissPendingDrawOnMove(room, idx);
+    applyEvalFallback(room);
 
     const nowTs = Date.now();
     const spent = Math.max(0, Math.min(nowTs - (gs.turnStartedAt || nowTs), 3600000));
@@ -364,26 +410,33 @@ function attach(app, server, deps) {
     try {
       log.debug(`${player.name} 请求 AI 提示`);
       const result = await katago.findBestMove(gs.board, gs.currentColor, gs.moveHistory);
-      
+      if (!room || room.status !== 'playing' || !room.gameState) return;
+      const curGs = room.gameState;
+
       if (!result) {
         // KataGo 不可用，尝试使用内置 AI（透传 moveHistory 与 koPoint 避免推荐打劫点）
-        const fallbackMove = findBestMove(gs.board, gs.currentColor, gs.moveHistory, gs.koPoint);
+        const fallbackMove = findBestMove(curGs.board, curGs.currentColor, curGs.moveHistory, curGs.koPoint);
         if (fallbackMove) {
+          const evalWinrate = computeBuiltinWinrate(curGs);
+          curGs.lastEval = { firstSideWinrate: evalWinrate, moveCount: curGs.moveHistory.length };
           return sendTo(ws, {
             type: 'aiHint',
             row: fallbackMove.row,
             col: fallbackMove.col,
             winRate: null,
-            evalWinrate: null,
+            evalWinrate,
             source: 'builtin'
           });
         }
         return sendTo(ws, { type: 'error', message: 'AI 引擎暂时不可用' });
       }
 
-      const evalWinrate = firstSideWinrate(result.winratePct, gs.currentColor);
+      let evalWinrate = firstSideWinrate(result.winratePct, curGs.currentColor);
       if (evalWinrate !== null) {
-        gs.lastEval = { firstSideWinrate: evalWinrate, moveCount: gs.moveHistory.length };
+        setEvalFromEngine(curGs, evalWinrate);
+      } else {
+        evalWinrate = computeBuiltinWinrate(curGs);
+        curGs.lastEval = { firstSideWinrate: evalWinrate, moveCount: curGs.moveHistory.length };
       }
       sendTo(ws, {
         type: 'aiHint',
@@ -479,30 +532,42 @@ function attach(app, server, deps) {
       (async () => {
         const r2 = rooms[roomId];
         if (!r2 || r2.status !== 'playing' || !r2.gameState) return;
-
-        const gs = r2.gameState;
-
-        // 尝试使用 KataGo 引擎
-        let move = await katago.findBestMove(gs.board, gs.currentColor, gs.moveHistory);
-        if (move) {
-          const evalWinrate = firstSideWinrate(move.winratePct, gs.currentColor);
-          if (evalWinrate !== null) {
-            gs.lastEval = { firstSideWinrate: evalWinrate, moveCount: gs.moveHistory.length };
+        const expectedGs = r2.gameState;
+        const expectedMoves = expectedGs.moveHistory.length;
+        const isStale = (cur) => !cur || cur.status !== 'playing' || !cur.gameState ||
+          cur.gameState !== expectedGs || cur.gameState.winner ||
+          cur.gameState.currentTurnIndex !== idx ||
+          cur.gameState.moveHistory.length !== expectedMoves;
+        try {
+          // 尝试使用 KataGo 引擎
+          let move = await katago.findBestMove(expectedGs.board, expectedGs.currentColor, expectedGs.moveHistory);
+          const cur = rooms[roomId];
+          if (isStale(cur)) return;
+          const gs = cur.gameState;
+          if (move) {
+            const evalWinrate = firstSideWinrate(move.winratePct, gs.currentColor);
+            if (evalWinrate !== null) {
+              setEvalFromEngine(gs, evalWinrate);
+            }
+            log.debug('机器人落子: KataGo', move);
+          } else {
+            // 回退到内置 AI
+            move = findBestMove(gs.board, gs.currentColor, gs.moveHistory, gs.koPoint);
+            log.debug('机器人落子: JS AI', move);
           }
-          log.debug('机器人落子: KataGo', move);
-        } else {
-          // 回退到内置 AI
-          move = findBestMove(gs.board, gs.currentColor, gs.moveHistory, gs.koPoint);
-          log.debug('机器人落子: JS AI', move);
-        }
 
-        if (!move) {
-          // PASS
-          handlePlaceStone(player.ws, { pass: true });
-        } else {
-          handlePlaceStone(player.ws, { row: move.row, col: move.col });
+          if (!move) {
+            // PASS
+            handlePlaceStone(player.ws, { pass: true });
+          } else {
+            handlePlaceStone(player.ws, { row: move.row, col: move.col });
+          }
+        } catch (e) {
+          const cur = rooms[roomId];
+          if (isStale(cur)) return;
+          console.error('[go] 机器人落子失败', e.message);
         }
-      })().catch((e) => console.error('[go] 机器人落子失败', e.message));
+      })().catch((e) => console.error('[go] 机器人落子异常', e.message));
     }, 50);
   }
 

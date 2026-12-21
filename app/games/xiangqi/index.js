@@ -5,7 +5,7 @@
 
 const path = require('path');
 const pikafish = require('../../engines/pikafish');
-const { createInitialBoard, getLegalMoves, isKingInCheck, findBestMove } = require('./ai');
+const { createInitialBoard, getLegalMoves, isKingInCheck, evaluateBoard, findBestMove } = require('./ai');
 const {
   clearDisconnectPending,
   parseTurnTimeoutEnv,
@@ -22,6 +22,13 @@ const DISCONNECT_GRACE_MS = 60000;
 const FAST_DISCONNECT_GRACE_MS = 5000;
 const GAME = 'xiangqi';
 const DEFAULT_TURN_TIMEOUT_SEC = parseTurnTimeoutEnv('XIANGQI_TURN_TIMEOUT_SEC', 90);
+
+function scoreToWinratePct(score, scale) {
+  if (!Number.isFinite(score)) return 50;
+  const clamped = Math.max(-20, Math.min(20, score / scale));
+  const pct = Math.round(100 / (1 + Math.exp(-clamped)));
+  return Math.max(1, Math.min(99, pct));
+}
 
 function attach(app, server, deps) {
   const { auth, users: userStore, security } = deps;
@@ -117,6 +124,40 @@ function attach(app, server, deps) {
     return Math.max(0, Math.min(100, Math.round(pct)));
   }
 
+  function computeBuiltinWinrate(gs) {
+    if (!gs || !Array.isArray(gs.board)) return 50;
+    const raw = evaluateBoard(gs.board, 1);
+    return scoreToWinratePct(raw, 300);
+  }
+
+  function roomNeedsEval(room) {
+    if (!room) return false;
+    const hasBot = Array.isArray(room.players) && room.players.some(p => p && p.isBot);
+    const hasSpectator = Array.isArray(room.spectators) && room.spectators.length > 0;
+    return hasBot || hasSpectator;
+  }
+
+  function setEvalFromEngine(gs, evalWinrate) {
+    if (!gs || evalWinrate === null) return;
+    const len = Array.isArray(gs.moveHistory) ? gs.moveHistory.length : 0;
+    gs.lastEval = { firstSideWinrate: evalWinrate, moveCount: len };
+    gs._engineEvalMove = len;
+  }
+
+  function applyEvalFallback(room) {
+    const gs = room && room.gameState;
+    if (!gs) return;
+    const len = Array.isArray(gs.moveHistory) ? gs.moveHistory.length : 0;
+    if (gs._engineEvalMove === len - 1 && gs.lastEval) {
+      gs.lastEval = { firstSideWinrate: gs.lastEval.firstSideWinrate, moveCount: len };
+      gs._engineEvalMove = null;
+      return;
+    }
+    gs._engineEvalMove = null;
+    if (!roomNeedsEval(room)) return;
+    gs.lastEval = { firstSideWinrate: computeBuiltinWinrate(gs), moveCount: len };
+  }
+
   function stoneColorOfPlayer(player) {
     return player && player.position === 'red' ? 1 : 2;
   }
@@ -157,6 +198,9 @@ function attach(app, server, deps) {
       turnDeadlineAt: null,
       lastEval: null
     };
+    if (roomNeedsEval(room)) {
+      room.gameState.lastEval = { firstSideWinrate: computeBuiltinWinrate(room.gameState), moveCount: 0 };
+    }
 
     broadcastToRoom(roomId, {
       type: 'gameStarted',
@@ -266,6 +310,7 @@ function attach(app, server, deps) {
     if (!gs.moveHistory) gs.moveHistory = [];
     gs.moveHistory.push({ fromRow, fromCol, toRow, toCol, color, piece, captured });
     dismissPendingDrawOnMove(room, idx);
+    applyEvalFallback(room);
 
     // 检查游戏结束
     const endResult = checkGameEnd(room);
@@ -372,14 +417,20 @@ function attach(app, server, deps) {
       try {
         let evalWinrate = null;
         let rawMove = await pikafish.findBestMove(gs.board, color);
+        if (!room || room.status !== 'playing' || !room.gameState) return;
+        const curGs = room.gameState;
         if (rawMove && typeof rawMove.winratePct === 'number') {
           evalWinrate = firstSideWinrate(rawMove.winratePct, color);
           if (evalWinrate !== null) {
-            gs.lastEval = { firstSideWinrate: evalWinrate, moveCount: gs.moveHistory.length };
+            setEvalFromEngine(curGs, evalWinrate);
           }
         }
         if (!rawMove) {
-          rawMove = findBestMove(gs.board, color, { timeLimitMs: 1500, maxDepth: 2 });
+          rawMove = findBestMove(curGs.board, color, { timeLimitMs: 1500, maxDepth: 2 });
+        }
+        if (evalWinrate === null) {
+          evalWinrate = computeBuiltinWinrate(curGs);
+          curGs.lastEval = { firstSideWinrate: evalWinrate, moveCount: curGs.moveHistory.length };
         }
         const norm = normalizeXiangqiMove(rawMove);
         if (norm) {
@@ -392,7 +443,7 @@ function attach(app, server, deps) {
             evalWinrate
           });
         } else {
-          sendTo(ws, { type: 'hint', move: null, evalWinrate: null });
+          sendTo(ws, { type: 'hint', move: null, evalWinrate });
         }
       } catch (err) {
         console.error('[xiangqi] AI 提示失败:', err);
@@ -400,7 +451,7 @@ function attach(app, server, deps) {
       } finally {
         player._hintInFlight = false;
       }
-    })();
+    })().catch((err) => console.error('[xiangqi] AI 提示异常:', err.message));
   }
 
   function handleResign(ws) {
@@ -474,20 +525,28 @@ function attach(app, server, deps) {
 
     setTimeout(() => {
       (async () => {
+        const r2 = rooms[roomId];
+        if (!r2 || r2.status !== 'playing' || !r2.gameState) return;
+        const expectedGs = r2.gameState;
+        const expectedMoves = expectedGs.moveHistory.length;
+        const isStale = (cur) => !cur || cur.status !== 'playing' || !cur.gameState ||
+          cur.gameState !== expectedGs || cur.gameState.winner ||
+          cur.gameState.currentTurnIndex !== idx ||
+          cur.gameState.moveHistory.length !== expectedMoves;
         try {
-          const r2 = rooms[roomId];
-          if (!r2 || r2.status !== 'playing' || !r2.gameState) return;
-
           // 尝试使用 Pikafish 引擎，不可用时回退内置 AI
-          let move = await pikafish.findBestMove(r2.gameState.board, r2.gameState.currentColor);
+          let move = await pikafish.findBestMove(expectedGs.board, expectedGs.currentColor);
+          const cur = rooms[roomId];
+          if (isStale(cur)) return;
+          const gs = cur.gameState;
           if (move && typeof move.winratePct === 'number') {
-            const evalWinrate = firstSideWinrate(move.winratePct, r2.gameState.currentColor);
+            const evalWinrate = firstSideWinrate(move.winratePct, gs.currentColor);
             if (evalWinrate !== null) {
-              r2.gameState.lastEval = { firstSideWinrate: evalWinrate, moveCount: r2.gameState.moveHistory.length };
+              setEvalFromEngine(gs, evalWinrate);
             }
           }
           if (!move) {
-            move = findBestMove(r2.gameState.board, r2.gameState.currentColor, {
+            move = findBestMove(gs.board, gs.currentColor, {
               timeLimitMs: 3000,
               maxDepth: 3
             });
@@ -497,9 +556,11 @@ function attach(app, server, deps) {
           if (!norm) return;
           handleMove(player.ws, norm);
         } catch (e) {
+          const cur = rooms[roomId];
+          if (isStale(cur)) return;
           console.error('[xiangqi] 机器人落子失败', e.message, e.stack);
         }
-      })();
+      })().catch((err) => console.error('[xiangqi] 机器人落子异常:', err.message));
     }, 50);
   }
 
