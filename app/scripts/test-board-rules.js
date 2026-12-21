@@ -280,4 +280,88 @@ test('围棋：贴子数子分值判定与兜底 AI', () => {
   assert.ok(move && move.row >= 0 && move.row < 19 && move.col >= 0 && move.col < 19);
 });
 
+// ===================== 4. 棋类公共房间聊天（board-common handleBoardChat） =====================
+console.log('\n=== 棋类公共聊天限流与历史缓存单元测试 ===');
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const WebSocket = require('ws');
+// board-common 会间接加载 shared 并初始化 SQLite：指向临时库，避免测试触碰仓库 data/huolong.db
+const tmpBoardChatDbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'huolong-board-rules-'));
+process.env.DB_FILE = path.join(tmpBoardChatDbDir, 'board-rules-chat.db');
+const { createBoardRoomInfra } = require('../games/board-common');
+
+function createChatHarness() {
+  const infra = createBoardRoomInfra({ game: 'gomoku', maxRooms: 2 });
+  const room = infra.rooms[1];
+  const makeWs = (extra) => {
+    const sent = [];
+    return {
+      readyState: WebSocket.OPEN,
+      sent,
+      send(raw) {
+        try { sent.push(JSON.parse(raw)); } catch (_) { sent.push(raw); }
+      },
+      ...extra
+    };
+  };
+  const wsP1 = makeWs({ roomId: 1, playerName: '棋手甲' });
+  const wsP2 = makeWs({ roomId: 1, playerName: '棋手乙' });
+  const wsSpec = makeWs({ isSpectator: true, roomId: 1, spectateRoomId: 1, playerName: '观众甲' });
+  room.players = [
+    { name: '棋手甲', position: 'black', ws: wsP1 },
+    { name: '棋手乙', position: 'white', ws: wsP2 }
+  ];
+  room.spectators = [{ ws: wsSpec, name: '观众甲' }];
+  return { infra, room, wsP1, wsSpec };
+}
+
+test('棋类聊天：空消息不广播，1 秒内连续发言触发 chatError 限流', () => {
+  const { infra, room, wsP1, wsSpec } = createChatHarness();
+  infra.handleBoardChat(wsP1, { type: 'chat', message: '  \r\n\t  ' });
+  assert.ok(!Array.isArray(room.chatHistory) || room.chatHistory.length === 0, '空消息不得写入 chatHistory');
+  assert.strictEqual(wsP1.sent.length, 0, '空消息不得广播给棋手');
+  assert.strictEqual(wsSpec.sent.length, 0, '空消息不得广播给观战者');
+
+  infra.handleBoardChat(wsP1, { type: 'chat', message: '你好\n世界\t！' });
+  const chat1 = wsP1.sent.find(m => m.type === 'chat');
+  assert.ok(chat1, '合法消息应广播给棋手');
+  assert.strictEqual(chat1.role, 'player');
+  assert.strictEqual(chat1.playerName, '棋手甲');
+  assert.strictEqual(chat1.message, '你好 世界 ！', '换行/制表符应替换为空格并裁剪');
+  assert.ok(wsSpec.sent.some(m => m.type === 'chat'), '合法消息应广播给观战者');
+  assert.strictEqual(room.chatHistory.length, 1);
+  assert.strictEqual(typeof room.chatHistory[0].ts, 'number');
+
+  const beforeSpecChats = wsSpec.sent.filter(m => m.type === 'chat').length;
+  infra.handleBoardChat(wsP1, { type: 'chat', message: '刷屏第二条' });
+  const err = wsP1.sent.find(m => m.type === 'chatError');
+  assert.ok(err && err.message === '发言过快，请稍后再试', '1 秒内连续发言应收到 chatError 限流提示');
+  assert.strictEqual(wsSpec.sent.filter(m => m.type === 'chat').length, beforeSpecChats, '被限流的消息不得广播');
+  assert.strictEqual(room.chatHistory.length, 1, '被限流的消息不得写入 chatHistory');
+});
+
+test('棋类聊天：观战者可发 role==="spectator" 聊天且 chatHistory 上限截断为 30 条', () => {
+  const { infra, room, wsP1, wsSpec } = createChatHarness();
+  infra.handleBoardChat(wsSpec, { type: 'chat', message: '观战发言' });
+  const specMsg = wsP1.sent.find(m => m.type === 'chat' && m.message === '观战发言');
+  assert.ok(specMsg, '观战者聊天应广播给棋手');
+  assert.strictEqual(specMsg.role, 'spectator', '观战者消息 role 必须为 spectator');
+  assert.strictEqual(specMsg.playerName, '观众甲');
+  assert.strictEqual(room.chatHistory.length, 1);
+  assert.strictEqual(room.chatHistory[0].role, 'spectator');
+
+  for (let i = 0; i < 34; i++) {
+    wsSpec._lastBoardChatAt = 0;
+    infra.handleBoardChat(wsSpec, { type: 'chat', message: `观战消息 ${i}` });
+  }
+  assert.strictEqual(room.chatHistory.length, 30, 'chatHistory 上限应截断为 30 条');
+  assert.strictEqual(room.chatHistory[0].message, '观战消息 4', '超出上限的早期消息应被 shift 移除');
+  assert.strictEqual(room.chatHistory[29].message, '观战消息 33');
+  assert.ok(room.chatHistory.every(e => e.role === 'spectator' && typeof e.ts === 'number'));
+});
+
+try { require('../shared').users.closeStore(); } catch (_) {}
+try { fs.rmSync(tmpBoardChatDbDir, { recursive: true, force: true }); } catch (_) {}
+
 console.log(`\n棋类规则单元测试完成: 通过 ${passed} 项\n`);

@@ -74,6 +74,7 @@ function attach(app, server, deps) {
     getAllRooms,
     broadcastRoomList,
     broadcastToRoom,
+    handleBoardChat,
     clearAllBotsIfRoomHasNoHumans,
     clearRoomDisconnectTimers,
     clearTurnTimer,
@@ -104,6 +105,11 @@ function attach(app, server, deps) {
       lastMove: gs.lastMove,
       turnTimeoutSec: gs.turnTimeoutSec || 0,
       turnDeadlineAt: gs.turnDeadlineAt || null,
+      moveHistory: Array.isArray(gs.moveHistory) ? gs.moveHistory : [],
+      elapsedMs: gs.elapsedMs || null,
+      turnStartedAt: gs.turnStartedAt || null,
+      spectatorCount: Array.isArray(room.spectators) ? room.spectators.length : 0,
+      chatHistory: Array.isArray(room.chatHistory) ? room.chatHistory.slice(-30) : [],
       players: room.players.map(p => ({ name: p.name, position: p.position, isBot: !!p.isBot }))
     };
   }
@@ -142,6 +148,8 @@ function attach(app, server, deps) {
       winner: null,
       lastMove: null,
       moveHistory: [],
+      elapsedMs: { red: 0, black: 0 },
+      turnStartedAt: Date.now(),
       turnTimeoutSec: 0,
       turnDeadlineAt: null
     };
@@ -285,6 +293,11 @@ function attach(app, server, deps) {
       return;
     }
 
+    const nowTs = Date.now();
+    const spent = Math.max(0, Math.min(nowTs - (gs.turnStartedAt || nowTs), 3600000));
+    const prevSide = color === 1 ? 'red' : 'black';
+    gs.elapsedMs[prevSide] = (gs.elapsedMs[prevSide] || 0) + spent;
+    gs.turnStartedAt = nowTs;
     gs.currentTurnIndex = 1 - gs.currentTurnIndex;
     gs.currentColor = stoneColorOfIndex(room, gs.currentTurnIndex);
 
@@ -602,15 +615,7 @@ function attach(app, server, deps) {
       case 'offerDraw': return handleOfferDraw(ws);
       case 'respondDraw': return handleRespondDraw(ws, msg);
       case 'rematch': return handleSimpleRematch(ws);
-      case 'chat':
-        if (ws.roomId) {
-          broadcastToRoom(ws.roomId, {
-            type: 'chat',
-            playerName: ws.playerName || '匿名',
-            message: String(msg.message || '').slice(0, 80)
-          });
-        }
-        break;
+      case 'chat': return handleBoardChat(ws, msg);
     }
   }
 

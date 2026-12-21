@@ -309,9 +309,38 @@ function createBoardRoomInfra({
     return { canReconnect: false };
   }
 
+  function handleBoardChat(ws, msg) {
+    if (!ws) return;
+    // 兼容棋手（ws.roomId）与观战者（ws.spectateRoomId）
+    const roomId = ws.spectateRoomId || ws.roomId;
+    if (!roomId) return;
+    const room = rooms[roomId];
+    if (!room) return;
+    const text = String((msg && msg.message) || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80);
+    if (!text) return;
+    const now = Date.now();
+    if (ws._lastBoardChatAt && (now - ws._lastBoardChatAt) < 1000) {
+      return sendTo(ws, { type: 'chatError', message: '发言过快，请稍后再试' });
+    }
+    ws._lastBoardChatAt = now;
+    const isSpectator = !!ws.isSpectator;
+    const entry = {
+      type: 'chat',
+      playerName: ws.playerName || '匿名',
+      role: isSpectator ? 'spectator' : 'player',
+      message: text,
+      ts: now
+    };
+    if (!Array.isArray(room.chatHistory)) room.chatHistory = [];
+    room.chatHistory.push(entry);
+    while (room.chatHistory.length > 30) room.chatHistory.shift();
+    broadcastToRoom(roomId, entry);
+  }
+
   function resetRoomPlayers(r) {
     clearTurnTimer(r);
     resetDrawState(r);
+    r.chatHistory = [];
     r.players.forEach(p => {
       if (p.playerId) playerRegistry.set(p.playerId, { name: p.name, roomId: null, position: null });
       if (p.ws) {
@@ -378,7 +407,11 @@ function createBoardRoomInfra({
       players: room.players.map(p => ({ name: p.name, position: p.position, isBot: !!p.isBot })),
       turnTimeoutSec: gs.turnTimeoutSec || 0,
       turnDeadlineAt: gs.turnDeadlineAt || null,
-      spectatorCount: room.spectators.length
+      elapsedMs: gs.elapsedMs || null,
+      turnStartedAt: gs.turnStartedAt || null,
+      spectatorCount: room.spectators.length,
+      moveHistory: Array.isArray(gs.moveHistory) ? gs.moveHistory : [],
+      chatHistory: Array.isArray(room.chatHistory) ? room.chatHistory.slice(-30) : []
     };
     sendTo(ws, {
       type: 'spectating',
@@ -529,7 +562,7 @@ function createBoardRoomInfra({
           if (parsed && parsed.type === 'leaveSpectate') {
             return leaveBoardSpectate(ws);
           }
-          if (ws.isSpectator && parsed && !['identify', 'setPage', 'getRooms', 'clientPing'].includes(parsed.type)) {
+          if (ws.isSpectator && parsed && !['identify', 'setPage', 'getRooms', 'clientPing', 'chat'].includes(parsed.type)) {
             return sendTo(ws, { type: 'error', message: '观战模式下不可执行对局操作' });
           }
           handleMessage(ws, parsed);
@@ -1151,6 +1184,7 @@ function createBoardRoomInfra({
     findOrCreateEmptyRoom,
     broadcastRoomList,
     broadcastToRoom,
+    handleBoardChat,
     clearAllBotsIfRoomHasNoHumans,
     clearRoomDisconnectTimers,
     clearTurnTimer,

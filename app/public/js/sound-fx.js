@@ -183,10 +183,10 @@
     });
   }
 
-  // 倒计时 1~5 秒：轻柔滴答声
+  // 读秒最后 10 秒：极短促轻柔滴答（阶段 83：freq 880 / duration 0.035 / gain 0.045，遵循静音开关）
   function playTick() {
     safePlay(function (ctx) {
-      playTone(ctx, { type: 'sine', freq: 880, freqEnd: 740, duration: 0.045, gain: 0.075 });
+      playTone(ctx, { type: 'sine', freq: 880, duration: 0.035, gain: 0.045 });
     });
   }
 

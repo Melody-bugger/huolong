@@ -124,6 +124,7 @@ function attach(app, server, deps) {
     getAllRooms,
     broadcastRoomList,
     broadcastToRoom,
+    handleBoardChat,
     clearAllBotsIfRoomHasNoHumans,
     clearRoomDisconnectTimers,
     clearTurnTimer,
@@ -155,6 +156,12 @@ function attach(app, server, deps) {
       koPoint: gs.koPoint,
       turnTimeoutSec: gs.turnTimeoutSec || 0,
       turnDeadlineAt: gs.turnDeadlineAt || null,
+      moveHistory: Array.isArray(gs.moveHistory) ? gs.moveHistory : [],
+      elapsedMs: gs.elapsedMs || null,
+      turnStartedAt: gs.turnStartedAt || null,
+      spectatorCount: Array.isArray(room.spectators) ? room.spectators.length : 0,
+      chatHistory: Array.isArray(room.chatHistory) ? room.chatHistory.slice(-30) : [],
+      captures: gs.captures || { 1: 0, 2: 0 },
       players: room.players.map(p => ({ name: p.name, position: p.position, isBot: !!p.isBot }))
     };
   }
@@ -196,6 +203,9 @@ function attach(app, server, deps) {
       moveHistory: [],
       consecutivePasses: 0,
       boardSize: BOARD_SIZE,
+      elapsedMs: { 1: 0, 2: 0 },
+      turnStartedAt: Date.now(),
+      captures: { 1: 0, 2: 0 },
       turnTimeoutSec: 0,
       turnDeadlineAt: null
     };
@@ -243,6 +253,10 @@ function attach(app, server, deps) {
         return;
       }
 
+      const passNow = Date.now();
+      const passSpent = Math.max(0, Math.min(passNow - (gs.turnStartedAt || passNow), 3600000));
+      gs.elapsedMs[gs.currentColor] = (gs.elapsedMs[gs.currentColor] || 0) + passSpent;
+      gs.turnStartedAt = passNow;
       gs.currentTurnIndex = 1 - gs.currentTurnIndex;
       gs.currentColor = stoneColorOfIndex(room, gs.currentTurnIndex);
 
@@ -281,8 +295,15 @@ function attach(app, server, deps) {
     gs.consecutivePasses = 0;
     gs.lastMove = { row, col, color, captured };
     gs.moveHistory.push({ row, col, color, captured });
+    if (Array.isArray(captured) && captured.length > 0) {
+      gs.captures[color] = (gs.captures[color] || 0) + captured.length;
+    }
     dismissPendingDrawOnMove(room, idx);
 
+    const nowTs = Date.now();
+    const spent = Math.max(0, Math.min(nowTs - (gs.turnStartedAt || nowTs), 3600000));
+    gs.elapsedMs[color] = (gs.elapsedMs[color] || 0) + spent;
+    gs.turnStartedAt = nowTs;
     gs.currentTurnIndex = 1 - gs.currentTurnIndex;
     gs.currentColor = stoneColorOfIndex(room, gs.currentTurnIndex);
 
@@ -653,15 +674,7 @@ function attach(app, server, deps) {
           }
         }
         break;
-      case 'chat':
-        if (ws.roomId) {
-          broadcastToRoom(ws.roomId, {
-            type: 'chat',
-            playerName: ws.playerName || '匿名',
-            message: String(msg.message || '').slice(0, 80)
-          });
-        }
-        break;
+      case 'chat': return handleBoardChat(ws, msg);
     }
   }
 

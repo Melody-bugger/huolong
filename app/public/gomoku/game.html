@@ -358,8 +358,14 @@
       <button id="resignBtn" type="button">认输</button>
       <button id="backBtn">退出对局</button>
       <span id="boardStyleHost" class="board-style-host"></span>
+      <span id="boardDrawerHost" class="board-drawer-host"></span>
     </div>
-    <canvas id="board"></canvas>
+    <div id="boardMobileBar" class="board-mobile-bar"></div>
+    <div class="board-stage">
+      <aside id="boardLeftPanel" class="board-side-panel board-left-panel"></aside>
+      <div class="board-center-stage"><canvas id="board"></canvas></div>
+      <aside id="boardRightPanel" class="board-side-panel board-right-panel"></aside>
+    </div>
   </div>
   <div id="undoOverlay">
     <div class="undo-box">
@@ -396,6 +402,7 @@
   <script src="js/utils.js"></script>
   <link rel="stylesheet" href="/css/board-style.css">
   <script src="/js/board-visuals.js"></script>
+  <script src="/js/board-panels.js"></script>
   <script src="js/game.js"></script>
 </body>
 </html>

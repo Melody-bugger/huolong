@@ -26,6 +26,8 @@ let drawOfferPending = false;
 let drawOfferBarTimer = null;
 let hoverCell = null;
 let boardPrefs = null;
+let boardPanels = null;
+let previewMove = null;
 
 function getBoardPrefs() {
   if (typeof BoardVisuals === 'undefined' || !BoardVisuals) {
@@ -59,6 +61,7 @@ window.addEventListener('DOMContentLoaded', () => {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   canvas.addEventListener('click', onBoardClick);
+  initBoardPanels();
   canvas.addEventListener('mousemove', onBoardMouseMove);
   canvas.addEventListener('mouseleave', onBoardMouseLeave);
   if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.mountSettingsControl === 'function') {
@@ -171,6 +174,7 @@ function onMessage(msg) {
       break;
     case 'spectatorCount':
       if (typeof window.updateSpectateCount === 'function') window.updateSpectateCount(msg.count || 0, roomId);
+      if (boardPanels) boardPanels.setSpectatorCount(msg.count || 0);
       break;
     case 'joinedRoom':
     case 'reconnected':
@@ -278,6 +282,12 @@ function onMessage(msg) {
         disconnectCountdowns[name] = { timerId: id };
       })(msg.playerName);
       break;
+    case 'chat':
+      if (boardPanels) boardPanels.appendChat(msg);
+      break;
+    case 'chatError':
+      (typeof showNotification === 'function' ? showNotification(msg.message || '发言失败', 'error') : (typeof window.showNotification === 'function' ? window.showNotification(msg.message || '发言失败', 'error') : null));
+      break;
     case 'forcedLogout':
       goShowNotification(msg.reason || '已退出登录', 'error', 4000);
       goClearAuth();
@@ -294,7 +304,63 @@ function onMessage(msg) {
       handleAiHint(msg);
       break;
   }
+  syncChatHistoryFromMsg(msg);
 }
+
+function initBoardPanels() {
+  if (typeof window.BoardPanels === 'undefined' || !window.BoardPanels) return;
+  boardPanels = window.BoardPanels.mount({
+    game: 'go',
+    leftEl: document.getElementById('boardLeftPanel'),
+    rightEl: document.getElementById('boardRightPanel'),
+    mobileBarEl: document.getElementById('boardMobileBar'),
+    drawerBtnHostEl: document.getElementById('boardDrawerHost'),
+    onSendChat: function (text) {
+      try { socket && socket.send('chat', { message: text }); } catch (_) {}
+    },
+    onPreviewMove: function (move, idx) {
+      previewMove = move || null;
+      try { drawBoard(); } catch (_) {}
+    }
+  });
+  refreshBoardPanels();
+}
+
+function isSpectatingNow() {
+  return !!(typeof window.isSpectatePage === 'function' && window.isSpectatePage());
+}
+
+function refreshBoardPanels() {
+  if (!boardPanels) return;
+  var mySide = null;
+  if (myColor !== null && myColor !== undefined && !isSpectatingNow()) mySide = myColor;
+  boardPanels.updateState(gameState, {
+    mySide: mySide,
+    isSpectator: isSpectatingNow(),
+    spectatorCount: (gameState && gameState.spectatorCount != null) ? gameState.spectatorCount : undefined
+  });
+}
+
+function syncChatHistoryFromMsg(msg) {
+  if (boardPanels && msg && Array.isArray(msg.chatHistory)) boardPanels.setChatHistory(msg.chatHistory);
+}
+
+function drawPreviewOverlay() {
+  if (!previewMove) return;
+  var theme = currentBoardTheme();
+  var color = theme && theme.id === 'ink' ? 'rgba(240, 243, 246, 0.9)' : 'rgba(37, 99, 235, 0.85)';
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.5;
+  ctx.setLineDash([6, 5]);
+  if (previewMove.row != null && previewMove.col != null && !previewMove.pass) {
+    var x = CELL_SIZE + previewMove.col * CELL_SIZE;
+    var y = CELL_SIZE + previewMove.row * CELL_SIZE;
+    ctx.beginPath(); ctx.arc(x, y, CELL_SIZE * 0.5, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.restore();
+}
+
 
 function showGameEndOverlay(winner, winnerColor, score, reason, matchId) {
   const overlay = document.getElementById('gameEndOverlay');
@@ -489,6 +555,7 @@ function applyState(state, roomInfo) {
   } else if (!state || state.winner || hasBotInGame()) {
     clearTurnTimer();
   }
+  refreshBoardPanels();
 }
 
 function updateStatus() {
@@ -607,6 +674,7 @@ function drawBoard() {
       aiHintPosition = null;
     }
   }
+  drawPreviewOverlay();
 }
 
 function drawStone(row, col, color, alpha) {
