@@ -350,7 +350,6 @@ function main() {
       [train[i], train[j]] = [train[j], train[i]];
     }
 
-    let epochLoss = 0;
     for (let batchStart = 0; batchStart < train.length; batchStart += batchSize) {
       const batchEnd = Math.min(batchStart + batchSize, train.length);
       const accumGrads = [];
@@ -372,7 +371,6 @@ function main() {
           for (let j = 0; j < grads[l].dw.length; j++) accumGrads[l].dw[j] += grads[l].dw[j];
           for (let j = 0; j < grads[l].db.length; j++) accumGrads[l].db[j] += grads[l].db[j];
         }
-        epochLoss += huberLoss(Math.max(-1, Math.min(1, activations[activations.length - 1][0])), y, delta);
         sampleCount++;
       }
 

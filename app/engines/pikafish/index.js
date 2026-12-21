@@ -113,12 +113,34 @@ function pieceToFen(piece) {
   return map[piece] || '.';
 }
 
+function scoreToWinratePct(score) {
+  if (!score) return null;
+  if (score.type === 'mate') {
+    if (score.value > 0) return 99;
+    if (score.value < 0) return 1;
+    return null;
+  }
+  if (score.type === 'cp') {
+    const cp = Number(score.value);
+    if (!Number.isFinite(cp)) return null;
+    return Math.round(100 / (1 + Math.exp(-cp / 300)));
+  }
+  return null;
+}
+
+function parseInfoScore(line) {
+  const m = /\bscore\s+(cp|mate)\s+(-?\d+)\b/.exec(line);
+  if (!m) return null;
+  return { type: m[1], value: parseInt(m[2], 10) };
+}
+
 class PikafishProcess {
   constructor(binaryPath) {
     this.binaryPath = binaryPath;
     this.proc = null;
     this.buf = '';
     this.ready = false;
+    this._lastScore = null;
     this._boot = this._start();
   }
 
@@ -164,14 +186,6 @@ class PikafishProcess {
     }
   }
 
-  _handleLine(line) {
-    if (this._waiting && line.startsWith('bestmove')) {
-      const w = this._waiting;
-      this._waiting = null;
-      w.resolve(line);
-    }
-  }
-
   send(cmd) {
     if (!this.proc || !this.proc.stdin || this.proc.stdin.destroyed) {
       throw new Error('Pikafish stdin 不可用');
@@ -213,6 +227,10 @@ class PikafishProcess {
   }
 
   _handleLine(line) {
+    if (line.startsWith('info')) {
+      const parsed = parseInfoScore(line);
+      if (parsed) this._lastScore = parsed;
+    }
     // 只在收到最终结果时打印（减少日志）
     if (line.startsWith('bestmove')) {
       log.debug('结果:', line);
@@ -240,6 +258,7 @@ class PikafishProcess {
 
     // 设置局面
     this.send(`position fen ${fen}`);
+    this._lastScore = null;
     
     // 根据配置选择搜索方式
     if (TIMEOUT_MS > 0) {
@@ -255,7 +274,8 @@ class PikafishProcess {
         resolve: (line) => {
           clearTimeout(timer);  // 收到结果后清除超时
           const move = parseBestMove(line);
-          resolve(move);
+          const score = this._lastScore || null;
+          resolve(move ? { ...move, score, winratePct: scoreToWinratePct(score) } : null);
         },
         reject: (err) => {
           clearTimeout(timer);
@@ -427,5 +447,7 @@ module.exports = {
   getStatus,
   getConfig,
   updateConfig,
-  findBestMove
+  findBestMove,
+  scoreToWinratePct,
+  parseInfoScore
 };

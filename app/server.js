@@ -432,6 +432,31 @@ app.get('/api/lobby/:game/rooms', (req, res) => {
   res.json({ ok: true, rooms: target.getAllRooms() });
 });
 
+app.get('/api/lobby/summary', (req, res) => {
+  const sess = auth.getSession(req);
+  if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+  const summary = {};
+  for (const [name, target] of Object.entries(gamesMap)) {
+    if (!target || typeof target.getAllRooms !== 'function') continue;
+    let roomsList = [];
+    try { roomsList = target.getAllRooms(); } catch (_) { roomsList = []; }
+    let playingRooms = 0;
+    let waitingRooms = 0;
+    let onlinePlayers = 0;
+    for (const r of roomsList) {
+      if (!r) continue;
+      const players = Array.isArray(r.players) ? r.players : [];
+      const humans = players.filter(p => p && !p.isBot).length;
+      const spectators = Number.isFinite(r.spectatorCount) ? r.spectatorCount : 0;
+      if (r.status === 'playing') playingRooms++;
+      else if (humans >= 1) waitingRooms++;
+      onlinePlayers += humans + spectators;
+    }
+    summary[name] = { playingRooms, waitingRooms, onlinePlayers };
+  }
+  res.json({ ok: true, summary });
+});
+
 app.post('/api/reconnectState', (req, res) => {
   const sess = auth.getSession(req);
   if (!sess) return res.status(401).json({ ok: false, message: '未登录' });

@@ -361,6 +361,63 @@ test('棋类聊天：观战者可发 role==="spectator" 聊天且 chatHistory �
   assert.ok(room.chatHistory.every(e => e.role === 'spectator' && typeof e.ts === 'number'));
 });
 
+// ===================== 5. 房间自定义限时（board-common handleSetTimeControl） =====================
+console.log('\n=== 棋类房间自定义限时单元测试 ===');
+
+test('棋类限时：合法 30/0 生效、非法 999 被拒、开局后禁止修改', () => {
+  const infra = createBoardRoomInfra({ game: 'gomoku', maxRooms: 2, turnTimeoutSec: 45 });
+  const room = infra.rooms[1];
+  const sent = [];
+  const wsP1 = {
+    readyState: WebSocket.OPEN,
+    roomId: 1,
+    playerName: '棋手甲',
+    send(raw) {
+      try { sent.push(JSON.parse(raw)); } catch (_) { sent.push(raw); }
+    }
+  };
+  room.players = [{ name: '棋手甲', position: 'black', ws: wsP1, isBot: false }];
+
+  assert.strictEqual(infra.getRoomInfo(1).turnTimeoutSec, 45, '默认应透出房间默认限时');
+
+  infra.handleSetTimeControl(wsP1, { type: 'setTimeControl', turnTimeoutSec: 30 });
+  assert.strictEqual(room.turnTimeoutSec, 30, '合法预设 30 应生效');
+  assert.ok(sent.some(m => m.type === 'roomUpdate' && m.roomInfo.turnTimeoutSec === 30), '应广播 roomUpdate 同步限时');
+  assert.strictEqual(infra.getRoomInfo(1).turnTimeoutSec, 30);
+
+  infra.handleSetTimeControl(wsP1, { type: 'setTimeControl', turnTimeoutSec: 0 });
+  assert.strictEqual(room.turnTimeoutSec, 0, '不限时 0 应生效');
+  assert.ok(sent.some(m => m.type === 'roomUpdate' && m.roomInfo.turnTimeoutSec === 0));
+
+  const beforeInvalid = sent.length;
+  infra.handleSetTimeControl(wsP1, { type: 'setTimeControl', turnTimeoutSec: 999 });
+  assert.strictEqual(room.turnTimeoutSec, 0, '非法限时不得修改房间设置');
+  assert.ok(sent.slice(beforeInvalid).some(m => m.type === 'error' && m.message === '无效的限时选项'), '非法限时应返回错误');
+
+  room.status = 'playing';
+  const beforePlaying = sent.length;
+  infra.handleSetTimeControl(wsP1, { type: 'setTimeControl', turnTimeoutSec: 60 });
+  assert.strictEqual(room.turnTimeoutSec, 0, '开局后禁止修改限时');
+  assert.ok(sent.slice(beforePlaying).some(m => m.type === 'error'), '开局后修改应返回错误');
+});
+
+// ===================== 6. 引擎胜率换算（pikafish 纯函数） =====================
+console.log('\n=== 引擎胜率换算单元测试 ===');
+
+const pikafishEngine = require('../engines/pikafish');
+
+test('引擎胜率：pikafish score cp 300 换算在 70~76，mate 3 为 99', () => {
+  const cpWinrate = pikafishEngine.scoreToWinratePct({ type: 'cp', value: 300 });
+  assert.ok(cpWinrate >= 70 && cpWinrate <= 76, `cp 300 胜率应在 70~76，实际 ${cpWinrate}`);
+  assert.strictEqual(pikafishEngine.scoreToWinratePct({ type: 'mate', value: 3 }), 99);
+  assert.strictEqual(pikafishEngine.scoreToWinratePct({ type: 'mate', value: -3 }), 1);
+  assert.strictEqual(pikafishEngine.scoreToWinratePct(null), null);
+  assert.deepStrictEqual(
+    pikafishEngine.parseInfoScore('info depth 12 score cp 300 nodes 100'),
+    { type: 'cp', value: 300 }
+  );
+});
+
 try { require('../shared').users.closeStore(); } catch (_) {}
 try { fs.rmSync(tmpBoardChatDbDir, { recursive: true, force: true }); } catch (_) {}
 

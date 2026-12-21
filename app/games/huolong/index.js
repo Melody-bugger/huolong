@@ -10,32 +10,14 @@ const {
 const {
   SUITS,
   SUIT_NAMES,
-  VALUES,
-  VALUE_RANK,
-  LEVEL_ORDER,
-  LEVEL_NAMES,
-  SEAT_POSITIONS,
-  OPPOSITE_POSITION,
   BOT_DEAL_WEIGHT,
-  DEAL_WEIGHT_BOOST_PER_LEVEL,
-  advanceLevel,
-  passedA,
-  seatNoFromPosition,
-  findPlayerIndexByPosition,
   getPartnerIndex,
   getTeamOfPlayer,
-  getBankerTeamSet,
-  getIdleTeamIndices,
   getNextPlayerBySeat,
-  getCardScore,
   createDeck,
   shuffle,
-  isPriorityDealCard,
   drawWeightedCardFromDeck: drawWeightedCardFromDeckBase,
   isMainCard,
-  getCardPower,
-  getPlayType,
-  getPlayPower,
   getSuitForNthJoker,
   countBigJokersInHand,
   takeBigJokersFromHand,
@@ -551,7 +533,7 @@ function handleIdentify(ws, msg) {
     return sendTo(ws, { type: 'error', message: '未登录，请重新登录' });
   }
 
-  const { playerId, name, roomId } = msg;
+  const { playerId, roomId } = msg;
   const authName = sess.username;
   // 始终以登录 session 用户名为准，避免客户端 hl_name 过期导致「身份不一致」
   ws.playerId = playerId;
@@ -1890,7 +1872,7 @@ function autoFirstJokerDeclare(room, roomId) {
   scheduleDeclareFinalize(room, roomId);
 }
 
-function handleDeclareJoker(ws, msg) {
+function handleDeclareJoker(ws, _msg) {
   const room = rooms[ws.roomId];
   if (!room || !room.gameState) return;
   // 只有首局允许亮牌，后续局沿用上一局主花色
@@ -2187,7 +2169,7 @@ function scheduleAutoBuryForBanker(room, roomId, delayMs = 2000, attempt = 0) {
   }, delayMs);
 }
 
-function tryAutoBuryBanker(room, roomId) {
+function tryAutoBuryBanker(room, _roomId) {
   const gs = room.gameState;
   if (!gs || gs.phase !== 'burying') return false;
   const banker = room.players[gs.bankerIndex];
@@ -2759,7 +2741,7 @@ function executeAutoPlay(room, roomId, playerIdx) {
 }
 
 // 每墩与单局结算已拆至 ./settlement.js
-const { endRound, endGame } = createSettlementHandlers({
+const { endRound } = createSettlementHandlers({
   GAME,
   userStore,
   broadcastToRoom,

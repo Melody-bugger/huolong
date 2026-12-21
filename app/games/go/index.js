@@ -4,16 +4,12 @@
  */
 
 const path = require('path');
-const WebSocket = require('ws');
 const katago = require('../../engines/katago');
 const { createLogger } = require('../../shared/logger');
 const log = createLogger('go');
-const { createEmptyBoard, isLegalMove, getLegalMoves, playMove, calculateScore, findBestMove } = require('./ai');
+const { createEmptyBoard, isLegalMove, playMove, calculateScore, findBestMove } = require('./ai');
 const {
-  countConnectedHumans,
-  markDisconnectPending,
   clearDisconnectPending,
-  shouldApplyDisconnectScore,
   parseTurnTimeoutEnv,
   mountBoardGameStatic,
   createBoardRoomInfra,
@@ -26,7 +22,7 @@ const MAX_ROOMS = 10;
 const DISCONNECT_GRACE_MS = 60000;
 const FAST_DISCONNECT_GRACE_MS = 5000;
 const GAME = 'go';
-const KOMI = 7.5; // 贴目
+const DEFAULT_TURN_TIMEOUT_SEC = parseTurnTimeoutEnv('GO_TURN_TIMEOUT_SEC', 90);
 
 function attach(app, server, deps) {
   const { auth, users: userStore, security } = deps;
@@ -119,13 +115,12 @@ function attach(app, server, deps) {
     disconnectTimers,
     wss,
     sendTo,
-    createBotWs,
     getRoomInfo,
     getAllRooms,
     broadcastRoomList,
     broadcastToRoom,
     handleBoardChat,
-    clearAllBotsIfRoomHasNoHumans,
+    handleSetTimeControl,
     clearRoomDisconnectTimers,
     clearTurnTimer,
     resetDrawState,
@@ -140,7 +135,7 @@ function attach(app, server, deps) {
     antiCheat,
     disconnectGraceMs: DISCONNECT_GRACE_MS,
     fastDisconnectGraceMs: FAST_DISCONNECT_GRACE_MS,
-    turnTimeoutSec: parseTurnTimeoutEnv('GO_TURN_TIMEOUT_SEC', 90),
+    turnTimeoutSec: DEFAULT_TURN_TIMEOUT_SEC,
     minDrawMoves: 20
   });
 
@@ -159,11 +154,18 @@ function attach(app, server, deps) {
       moveHistory: Array.isArray(gs.moveHistory) ? gs.moveHistory : [],
       elapsedMs: gs.elapsedMs || null,
       turnStartedAt: gs.turnStartedAt || null,
+      lastEval: gs.lastEval || null,
       spectatorCount: Array.isArray(room.spectators) ? room.spectators.length : 0,
       chatHistory: Array.isArray(room.chatHistory) ? room.chatHistory.slice(-30) : [],
       captures: gs.captures || { 1: 0, 2: 0 },
       players: room.players.map(p => ({ name: p.name, position: p.position, isBot: !!p.isBot }))
     };
+  }
+
+  function firstSideWinrate(evalWinratePct, sideColor) {
+    if (typeof evalWinratePct !== 'number' || !Number.isFinite(evalWinratePct)) return null;
+    const pct = sideColor === 1 ? evalWinratePct : 100 - evalWinratePct;
+    return Math.max(0, Math.min(100, Math.round(pct)));
   }
 
   function stoneColorOfPlayer(player) {
@@ -207,7 +209,8 @@ function attach(app, server, deps) {
       turnStartedAt: Date.now(),
       captures: { 1: 0, 2: 0 },
       turnTimeoutSec: 0,
-      turnDeadlineAt: null
+      turnDeadlineAt: null,
+      lastEval: null
     };
 
     broadcastToRoom(roomId, {
@@ -317,7 +320,7 @@ function attach(app, server, deps) {
     scheduleBotMove(ws.roomId);
   }
 
-  async function handleRequestAiHint(ws, msg) {
+  async function handleRequestAiHint(ws, _msg) {
     if (!ws.roomId) return sendTo(ws, { type: 'error', message: '未进入房间' });
     const room = rooms[ws.roomId];
     if (!room || room.status !== 'playing' || !room.gameState) {
@@ -371,17 +374,23 @@ function attach(app, server, deps) {
             row: fallbackMove.row,
             col: fallbackMove.col,
             winRate: null,
+            evalWinrate: null,
             source: 'builtin'
           });
         }
         return sendTo(ws, { type: 'error', message: 'AI 引擎暂时不可用' });
       }
 
+      const evalWinrate = firstSideWinrate(result.winratePct, gs.currentColor);
+      if (evalWinrate !== null) {
+        gs.lastEval = { firstSideWinrate: evalWinrate, moveCount: gs.moveHistory.length };
+      }
       sendTo(ws, {
         type: 'aiHint',
         row: result.row,
         col: result.col,
-        winRate: null, // KataGo 目前不返回胜率
+        winRate: null,
+        evalWinrate,
         source: 'katago'
       });
     } catch (error) {
@@ -476,6 +485,10 @@ function attach(app, server, deps) {
         // 尝试使用 KataGo 引擎
         let move = await katago.findBestMove(gs.board, gs.currentColor, gs.moveHistory);
         if (move) {
+          const evalWinrate = firstSideWinrate(move.winratePct, gs.currentColor);
+          if (evalWinrate !== null) {
+            gs.lastEval = { firstSideWinrate: evalWinrate, moveCount: gs.moveHistory.length };
+          }
           log.debug('机器人落子: KataGo', move);
         } else {
           // 回退到内置 AI
@@ -617,6 +630,7 @@ function attach(app, server, deps) {
       case 'cancelReady': return handleReady(ws, false);
       case 'addBotToSeat': return handleAddBotToSeat(ws, msg);
       case 'removeBot': return handleRemoveBot(ws, msg);
+      case 'setTimeControl': return handleSetTimeControl(ws, msg);
       case 'placeStone': return handlePlaceStone(ws, msg);
       case 'requestAiHint': return handleRequestAiHint(ws, msg);
       case 'rematch': return handleSimpleRematch(ws);

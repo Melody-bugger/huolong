@@ -50,13 +50,6 @@ function isRed(piece) {
 }
 
 /**
- * 判断棋子是否属于黑方
- */
-function isBlack(piece) {
-  return piece >= 8 && piece <= 14;
-}
-
-/**
  * 判断某方棋子颜色
  */
 function pieceColor(piece) {
@@ -406,7 +399,7 @@ function evaluateBoard(board, color) {
 /**
  * 位置加成
  */
-function getPositionBonus(piece, row, col) {
+function getPositionBonus(piece, row, _col) {
   // 简单的位置加成表
   const isRed = piece <= 7;
 
@@ -519,7 +512,7 @@ function searchBestMove(board, color, options = {}) {
 function findBestMove(board, color, options = {}) {
   try {
     return searchBestMove(board, color, options);
-  } catch (e) {
+  } catch {
     // 超时或其他错误，返回随机合法走法
     const moves = getLegalMoves(board, color);
     if (moves.length > 0) {

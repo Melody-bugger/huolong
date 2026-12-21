@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
   <title>棋谱复盘回放 - 攉龙游戏中心</title>
   <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/board-common.css">
+  <link rel="stylesheet" href="/css/board-style.css">
   <style>
     body.replay-page {
       min-height: 100vh;
@@ -101,11 +103,14 @@
     #replayBoard {
       max-width: 100%;
       max-height: 66vh;
-      width: auto;
-      height: auto;
+      width: auto !important;
+      height: auto !important;
       border-radius: 8px;
       box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
       display: block;
+    }
+    .replay-actions-top .board-style-host.hidden {
+      display: none !important;
     }
     .replay-empty {
       padding: 46px 18px;
@@ -227,6 +232,8 @@
       <div class="replay-header-top">
         <div class="replay-title" id="replayTitle">📼 棋谱复盘回放</div>
         <div class="replay-actions-top">
+          <span id="replayBoardStyleHost" class="board-style-host hidden"></span>
+          <button type="button" class="replay-btn hidden" id="exportRecordBtn">📥 导出棋谱</button>
           <button type="button" class="replay-btn" id="soundToggleBtn">🔊 音效</button>
           <button type="button" class="replay-btn" id="replayBackBtn">返回</button>
         </div>
@@ -264,6 +271,7 @@
   <div id="notification" class="notification hidden"></div>
   <script src="/js/site-utils.js"></script>
   <script src="/js/sound-fx.js"></script>
+  <script src="/js/board-visuals.js"></script>
   <script src="/js/replay.js"></script>
 </body>
 </html>

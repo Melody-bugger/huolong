@@ -17,14 +17,6 @@ function createEmptyBoard(size = BOARD_SIZE) {
 }
 
 /**
- * 获取棋子颜色
- */
-function pieceColor(piece) {
-  if (piece === EMPTY) return 0;
-  return piece;
-}
-
-/**
  * 判断是否在棋盘内
  */
 function inBounds(board, row, col) {
@@ -330,7 +322,7 @@ function evaluateBoard(board, color) {
 /**
  * 寻找最佳走法（简单启发式）
  */
-function findBestMove(board, color, moveHistory, koPoint = null, options = {}) {
+function findBestMove(board, color, moveHistory, koPoint = null, _options = {}) {
   const legalMoves = getLegalMoves(board, color, koPoint);
   if (legalMoves.length === 0) return null;
 

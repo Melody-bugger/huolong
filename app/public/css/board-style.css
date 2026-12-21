@@ -262,6 +262,9 @@ html[data-theme="yellow"] .bsp-title {
   --bp-warn: #f6a94a;
   --bp-red: #f87171;
   --bp-black: var(--panel-title, #1f2937);
+  /* 胜率条专用：轨道与面板 / 填充与轨道均 ≥3:1（深色主题用浅色轨道 + 亮色先手填充） */
+  --bp-eval-track: #5f707d;
+  --bp-eval-red: #ffc2c2;
   --bp-drawer-z: 320;
 }
 
@@ -275,6 +278,9 @@ html[data-theme="yellow"] .board-game-page {
   --bp-red: #b91c1c;
   --bp-danger: #dc2626;
   --bp-warn: #b45309;
+  /* 胜率条专用：浅色三主题用较深轨道 + 高对比红/黑先手填充（轨道 vs 面板、填充 vs 轨道均 ≥3:1） */
+  --bp-eval-track: #858585;
+  --bp-eval-red: #661010;
   --bp-surface: var(--panel-bg, rgba(255, 255, 255, 0.9));
   --bp-surface-2: var(--panel-bg, rgba(255, 255, 255, 0.96));
   --bp-border: var(--panel-border, rgba(120, 100, 60, 0.24));
@@ -881,12 +887,71 @@ html[data-theme="yellow"] .board-game-page {
   .bp-move-row { grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1fr); }
 }
 
+/* 阶段 84：不限时隐藏本步倒计时条与读秒提示（保留双方总用时）+ 极简 AI 胜率条 */
+.bp-clock-time.hidden,
+.bp-clock-bar.hidden {
+  display: none !important;
+}
+
+.bp-eval-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--bp-border);
+}
+
+.bp-eval-wrap.hidden {
+  display: none !important;
+}
+
+.bp-eval-bar {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bp-eval-track);
+  box-shadow: inset 0 0 0 1px var(--bp-border-strong);
+  overflow: hidden;
+}
+
+.bp-eval-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 50%;
+  border-radius: 999px;
+  background: var(--bp-black);
+  transition: width 0.25s ease;
+}
+
+/* 象棋先手红方：复用 --bp-red 名称，其值在胜率条内切到满足 4 主题 ≥3:1 的专用红（不影响棋谱“红”标签） */
+.bp-eval-wrap.is-red-first {
+  --bp-red: var(--bp-eval-red);
+}
+
+.bp-eval-wrap.is-red-first .bp-eval-fill {
+  background: var(--bp-red);
+}
+
+.bp-eval-text {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--bp-text-dim);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .bp-player-card,
   .bp-clock-fill,
   .bp-move-cell,
   .bp-chat-phrase,
-  .bp-chat-mute-btn {
+  .bp-chat-mute-btn,
+  .bp-eval-fill {
     transition: none !important;
   }
 }

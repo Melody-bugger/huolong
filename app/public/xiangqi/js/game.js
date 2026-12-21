@@ -312,6 +312,9 @@ function onMessage(msg) {
       setTimeout(() => { location.href = '/login.html'; }, 500);
       break;
     case 'hint':
+      if (boardPanels && typeof boardPanels.updateEval === 'function') {
+        boardPanels.updateEval(msg.evalWinrate, true);
+      }
       if (msg.move) {
         const { from, to } = msg.move;
         highlightHint(from, to);
@@ -350,6 +353,12 @@ function initBoardPanels() {
 
 function isSpectatingNow() {
   return !!(typeof window.isSpectatePage === 'function' && window.isSpectatePage());
+}
+
+function clearPlayerHintEval() {
+  if (!isSpectatingNow() && boardPanels && typeof boardPanels.updateEval === 'function') {
+    boardPanels.updateEval(null, false);
+  }
 }
 
 function refreshBoardPanels() {
@@ -463,6 +472,15 @@ function syncTurnTimer(turnDeadlineAt, turnTimeoutSec) {
   clearTurnTimer();
   const deadline = Number(turnDeadlineAt);
   const timeoutSec = Number(turnTimeoutSec);
+  if (gameState && !gameState.winner) {
+    const nextTimeout = Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec : 0;
+    const nextDeadline = Number.isFinite(deadline) && deadline > 0 ? deadline : null;
+    if (gameState.turnTimeoutSec !== nextTimeout || gameState.turnDeadlineAt !== nextDeadline) {
+      gameState.turnTimeoutSec = nextTimeout;
+      gameState.turnDeadlineAt = nextDeadline;
+      refreshBoardPanels();
+    }
+  }
   if (!gameState || gameState.winner || hasBotInGame() || !Number.isFinite(deadline) || deadline <= 0 || !Number.isFinite(timeoutSec) || timeoutSec <= 0) {
     return;
   }
@@ -573,6 +591,10 @@ function applyState(state, roomInfo) {
     clearTurnTimer();
   }
   refreshBoardPanels();
+  if (isSpectatingNow() && boardPanels && typeof boardPanels.updateEval === 'function') {
+    const evalInfo = state && state.lastEval;
+    boardPanels.updateEval(evalInfo ? evalInfo.firstSideWinrate : null, true);
+  }
 }
 
 function updateStatus() {
@@ -1011,6 +1033,7 @@ function onBoardClick(e) {
     }
 
     if (clickedPiece === 0 || (myColor === 1 ? clickedPiece > 7 : clickedPiece <= 7)) {
+      clearPlayerHintEval();
       socket.send('makeMove', {
         fromRow: selectedPiece.row,
         fromCol: selectedPiece.col,

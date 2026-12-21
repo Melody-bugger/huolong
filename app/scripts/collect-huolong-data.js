@@ -11,7 +11,6 @@ const fs = require('fs');
 const path = require('path');
 const env = require('../games/huolong/env');
 const { getHintCards } = require('../games/huolong/bot');
-const { isMainCard } = require('../games/huolong/rules');
 const { buildPublicMemory } = require('../games/huolong/hint-ai');
 const { extractStateFeatures, FEATURE_COUNT } = require('../games/huolong/value-net');
 
@@ -88,7 +87,6 @@ function chooseAction(view, state, pos, exploreRate, rng) {
   });
   const acts = env.getLegalActions(state, pos);
   const match = acts.find(a => {
-    const aIds = new Set(a.cardIds);
     const rIds = new Set(res.cardIds);
     return a.cardIds.length === res.cardIds.length && a.cardIds.every(id => rIds.has(id));
   });

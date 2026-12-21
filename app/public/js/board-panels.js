@@ -199,8 +199,16 @@
         var card = el('div', 'bp-status-card');
         var title = el('div', 'bp-card-title', '局势');
         var rows = el('div', 'bp-status-rows');
-        card.appendChild(title); card.appendChild(rows);
-        return { root: card, rows: rows };
+        var evalWrap = el('div', 'bp-eval-wrap hidden');
+        evalWrap.setAttribute('aria-hidden', 'true');
+        var evalBar = el('div', 'bp-eval-bar');
+        var evalFill = el('div', 'bp-eval-fill');
+        var evalText = el('div', 'bp-eval-text', '');
+        evalBar.appendChild(evalFill);
+        evalWrap.appendChild(evalBar);
+        evalWrap.appendChild(evalText);
+        card.appendChild(title); card.appendChild(rows); card.appendChild(evalWrap);
+        return { root: card, rows: rows, evalWrap: evalWrap, evalFill: evalFill, evalText: evalText };
       }
 
       function buildRecordSection() {
@@ -379,8 +387,13 @@
         return base;
       }
 
+      function isUnlimitedTime() {
+        return !!(state && state.turnTimeoutSec === 0);
+      }
+
       function remainSecForCurrent() {
         if (!state) return null;
+        if (isUnlimitedTime()) return null;
         if (state.winner || !state.turnDeadlineAt) return null;
         return Math.max(0, Math.ceil((Number(state.turnDeadlineAt) - nowMs()) / 1000));
       }
@@ -408,6 +421,11 @@
         var sides = meta.sideOrder || defaultSideOrder();
         applyCard(opp, sides.oppSide, curSide);
         applyCard(me, sides.meSide, curSide);
+        var unlimited = isUnlimitedTime();
+        [opp, me].forEach(function (card) {
+          card.clockTime.classList.toggle('hidden', unlimited);
+          card.bar.classList.toggle('hidden', unlimited);
+        });
         var remain = remainSecForCurrent();
         var curCard = (sides.oppSide === curSide) ? opp : me;
         var otherCard = curCard === opp ? me : opp;
@@ -430,8 +448,33 @@
         me.clockTotal.textContent = '总用时 ' + fmtMs(elapsedFor(sides.meSide));
         miniOpp.textContent = playerNameForSide(sides.oppSide);
         miniMe.textContent = playerNameForSide(sides.meSide);
-        miniClock.textContent = remain != null ? fmtSec(remain) : '00:00';
-        miniClock.classList.toggle('is-low', remain != null && remain <= 10);
+        if (unlimited) {
+          miniClock.textContent = '不限时';
+          miniClock.classList.remove('is-low');
+        } else {
+          miniClock.textContent = remain != null ? fmtSec(remain) : '00:00';
+          miniClock.classList.toggle('is-low', remain != null && remain <= 10);
+        }
+      }
+
+      function updateEval(firstSideWinrate, visible) {
+        if (destroyed || !statusCard || !statusCard.evalWrap) return;
+        var ok = visible === true && typeof firstSideWinrate === 'number' && Number.isFinite(firstSideWinrate);
+        if (!ok) {
+          statusCard.evalWrap.classList.add('hidden');
+          statusCard.evalWrap.setAttribute('aria-hidden', 'true');
+          return;
+        }
+        var pct = Math.max(0, Math.min(100, firstSideWinrate));
+        var firstRounded = Math.round(pct);
+        var secondRounded = 100 - firstRounded;
+        var firstLabel = game === 'xiangqi' ? '红' : '黑';
+        var secondLabel = game === 'xiangqi' ? '黑' : '白';
+        statusCard.evalWrap.classList.toggle('is-red-first', game === 'xiangqi');
+        statusCard.evalFill.style.width = pct + '%';
+        statusCard.evalText.textContent = 'AI 评估 · ' + firstLabel + ' ' + firstRounded + '% / ' + secondLabel + ' ' + secondRounded + '%';
+        statusCard.evalWrap.classList.remove('hidden');
+        statusCard.evalWrap.setAttribute('aria-hidden', 'false');
       }
 
       function playerNameForSide(side) {
@@ -660,6 +703,7 @@
 
       return {
         updateState: updateState,
+        updateEval: updateEval,
         setChatHistory: setChatHistory,
         appendChat: appendChat,
         setSpectatorCount: setSpectatorCount,

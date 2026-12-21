@@ -5,7 +5,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { isMainCard, getCardPower, getCardScore, VALUE_RANK } = require('./rules');
+const { isMainCard, getCardPower } = require('./rules');
 
 const FEATURE_COUNT = 16;
 const FEATURE_NAMES = Object.freeze([

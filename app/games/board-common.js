@@ -8,6 +8,8 @@ const path = require('path');
 const WebSocket = require('ws');
 const { createStaticOptions, checkWsRateLimit } = require('../shared');
 
+const BOARD_TURN_TIMEOUT_PRESETS = [30, 60, 120, 0];
+
 function countConnectedHumans(room) {
   if (!room || !room.players) return 0;
   return room.players.filter(p =>
@@ -84,14 +86,14 @@ function createBoardRoomInfra({
   antiCheat = null,
   disconnectGraceMs = 60000,
   fastDisconnectGraceMs = 5000,
-  turnTimeoutSec = 0,
+  turnTimeoutSec: defaultTurnTimeoutSec = 0,
   minDrawMoves = 10
 }) {
   const baseRooms = maxRooms;
   const maxDynamicRooms = Math.max(baseRooms, Math.min(200, Number(process.env.BOARD_MAX_ROOMS) || 100));
   const rooms = {};
   for (let i = 1; i <= baseRooms; i++) {
-    rooms[i] = { id: i, players: [], status: 'waiting', gameState: null };
+    rooms[i] = { id: i, players: [], status: 'waiting', gameState: null, turnTimeoutSec: defaultTurnTimeoutSec };
   }
 
   function ensureDynamicRoomCapacity() {
@@ -100,7 +102,7 @@ function createBoardRoomInfra({
     if (hasEmpty) return;
     for (let id = baseRooms + 1; id <= maxDynamicRooms; id++) {
       if (!rooms[id]) {
-        rooms[id] = { id, players: [], status: 'waiting', gameState: null };
+        rooms[id] = { id, players: [], status: 'waiting', gameState: null, turnTimeoutSec: defaultTurnTimeoutSec };
         return;
       }
     }
@@ -157,6 +159,7 @@ function createBoardRoomInfra({
       id: r.id,
       status: r.status,
       playerCount: r.players.length,
+      turnTimeoutSec: typeof r.turnTimeoutSec === 'number' ? r.turnTimeoutSec : defaultTurnTimeoutSec,
       allowSpectate: true,
       spectatorCount: Array.isArray(r.spectators) ? r.spectators.length : 0,
       players: r.players.map(p => ({
@@ -283,10 +286,34 @@ function createBoardRoomInfra({
     room.players = [];
     room.status = 'waiting';
     room.gameState = null;
+    room.turnTimeoutSec = defaultTurnTimeoutSec;
     try {
       delete room._allDisconnectedCleared;
       delete room._botOnlyReconnectPending;
     } catch (_) {}
+  }
+
+  function handleSetTimeControl(ws, msg) {
+    if (!ws || !ws.roomId) return sendTo(ws, { type: 'error', message: '未进入房间' });
+    const room = rooms[ws.roomId];
+    if (!room) return sendTo(ws, { type: 'error', message: '房间不存在' });
+    if (room.status !== 'waiting') {
+      return sendTo(ws, { type: 'error', message: '对局开始后不可修改限时' });
+    }
+    const isSeated = !ws.isSpectator && Array.isArray(room.players) && room.players.some(p =>
+      p && !p.isBot && (p.ws === ws || (ws.playerId && p.playerId && p.playerId === ws.playerId))
+    );
+    if (!isSeated) {
+      return sendTo(ws, { type: 'error', message: '仅房间内玩家可修改限时' });
+    }
+    const sec = Number(msg && msg.turnTimeoutSec);
+    if (!BOARD_TURN_TIMEOUT_PRESETS.includes(sec) && sec !== defaultTurnTimeoutSec) {
+      return sendTo(ws, { type: 'error', message: '无效的限时选项' });
+    }
+    room.turnTimeoutSec = sec;
+    broadcastToRoom(ws.roomId, { type: 'roomUpdate', roomInfo: getRoomInfo(ws.roomId) });
+    broadcastRoomList();
+    return true;
   }
 
   function checkReconnect(username) {
@@ -352,6 +379,7 @@ function createBoardRoomInfra({
     r.players = [];
     r.status = 'waiting';
     r.gameState = null;
+    r.turnTimeoutSec = defaultTurnTimeoutSec;
     try {
       delete r._allDisconnectedCleared;
       delete r._botOnlyReconnectPending;
@@ -409,6 +437,7 @@ function createBoardRoomInfra({
       turnDeadlineAt: gs.turnDeadlineAt || null,
       elapsedMs: gs.elapsedMs || null,
       turnStartedAt: gs.turnStartedAt || null,
+      lastEval: gs.lastEval || null,
       spectatorCount: room.spectators.length,
       moveHistory: Array.isArray(gs.moveHistory) ? gs.moveHistory : [],
       chatHistory: Array.isArray(room.chatHistory) ? room.chatHistory.slice(-30) : []
@@ -611,7 +640,8 @@ function createBoardRoomInfra({
       const gs = room.gameState;
       if (!gs || room.status !== 'playing' || gs.winner !== null) return;
 
-      const sec = Math.max(0, Number(turnTimeoutSec) || 0);
+      const timeoutSec = typeof room.turnTimeoutSec === 'number' ? room.turnTimeoutSec : defaultTurnTimeoutSec;
+      const sec = Math.max(0, Number(timeoutSec) || 0);
       if (sec <= 0 || !isHumanVsHuman(room)) {
         gs.turnTimeoutSec = 0;
         gs.turnDeadlineAt = null;
@@ -1165,7 +1195,7 @@ function createBoardRoomInfra({
     if (empty) return empty.id;
     for (let id = baseRooms + 1; id <= maxDynamicRooms; id++) {
       if (!rooms[id]) {
-        rooms[id] = { id, players: [], status: 'waiting', gameState: null };
+        rooms[id] = { id, players: [], status: 'waiting', gameState: null, turnTimeoutSec: defaultTurnTimeoutSec };
         return id;
       }
     }
@@ -1185,6 +1215,7 @@ function createBoardRoomInfra({
     broadcastRoomList,
     broadcastToRoom,
     handleBoardChat,
+    handleSetTimeControl,
     clearAllBotsIfRoomHasNoHumans,
     clearRoomDisconnectTimers,
     clearTurnTimer,
@@ -1280,6 +1311,7 @@ function recordBoardMatch(userStore, { game, room, winnerName = '', scoreChanges
 }
 
 module.exports = {
+  BOARD_TURN_TIMEOUT_PRESETS,
   countConnectedHumans,
   markDisconnectPending,
   clearDisconnectPending,

@@ -92,6 +92,7 @@ window.addEventListener('DOMContentLoaded', () => {
   });
 
   document.getElementById('passBtn').addEventListener('click', () => {
+    clearPlayerHintEval();
     socket.send('placeStone', { pass: true });
   });
 
@@ -330,6 +331,12 @@ function isSpectatingNow() {
   return !!(typeof window.isSpectatePage === 'function' && window.isSpectatePage());
 }
 
+function clearPlayerHintEval() {
+  if (!isSpectatingNow() && boardPanels && typeof boardPanels.updateEval === 'function') {
+    boardPanels.updateEval(null, false);
+  }
+}
+
 function refreshBoardPanels() {
   if (!boardPanels) return;
   var mySide = null;
@@ -434,6 +441,15 @@ function syncTurnTimer(turnDeadlineAt, turnTimeoutSec) {
   clearTurnTimer();
   const deadline = Number(turnDeadlineAt);
   const timeoutSec = Number(turnTimeoutSec);
+  if (gameState && !gameState.winner) {
+    const nextTimeout = Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec : 0;
+    const nextDeadline = Number.isFinite(deadline) && deadline > 0 ? deadline : null;
+    if (gameState.turnTimeoutSec !== nextTimeout || gameState.turnDeadlineAt !== nextDeadline) {
+      gameState.turnTimeoutSec = nextTimeout;
+      gameState.turnDeadlineAt = nextDeadline;
+      refreshBoardPanels();
+    }
+  }
   if (!gameState || gameState.winner || hasBotInGame() || !Number.isFinite(deadline) || deadline <= 0 || !Number.isFinite(timeoutSec) || timeoutSec <= 0) {
     return;
   }
@@ -556,6 +572,10 @@ function applyState(state, roomInfo) {
     clearTurnTimer();
   }
   refreshBoardPanels();
+  if (isSpectatingNow() && boardPanels && typeof boardPanels.updateEval === 'function') {
+    const evalInfo = state && state.lastEval;
+    boardPanels.updateEval(evalInfo ? evalInfo.firstSideWinrate : null, true);
+  }
 }
 
 function updateStatus() {
@@ -782,6 +802,7 @@ function onBoardClick(e) {
   const cell = eventToCell(e);
   if (!cell) return;
 
+  clearPlayerHintEval();
   socket.send('placeStone', { row: cell.row, col: cell.col });
 }
 
@@ -817,6 +838,9 @@ function handleAiHint(msg) {
   if (aiBtn) {
     aiBtn.disabled = false;
     aiBtn.textContent = 'AI 提示';
+  }
+  if (boardPanels && typeof boardPanels.updateEval === 'function') {
+    boardPanels.updateEval(msg.evalWinrate, true);
   }
   
   if (!msg.row && msg.row !== 0 || !msg.col && msg.col !== 0) {

@@ -15,6 +15,20 @@
       background: var(--bg-deep);
       color: var(--text-white);
     }
+    .time-control-bar { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin: 0 0 6px; padding: 6px 8px; border-radius: 12px; border: 1px solid var(--board-border, rgba(120, 140, 160, 0.35)); background: var(--board-panel-bg, rgba(10, 25, 40, 0.55)); color: var(--board-accent, #e8c872); }
+    .time-control-bar.is-locked { opacity: 0.78; }
+    .time-control-label { font-size: 12px; color: var(--board-muted, #8899aa); white-space: nowrap; }
+    .time-control-pills { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+    .tc-pill { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-family: inherit; line-height: 1.4; border: 1px solid var(--board-border, rgba(120, 140, 160, 0.35)); background: transparent; color: var(--board-muted, #8899aa); cursor: pointer; white-space: nowrap; transition: all 0.16s ease; }
+    .tc-pill:hover:not(:disabled) { border-color: var(--board-accent, #e8c872); color: var(--board-accent, #e8c872); }
+    .tc-pill.active { border-color: var(--board-accent, #e8c872); background: var(--board-btn-bg, rgba(165, 82, 82, 0.3)); color: var(--board-accent, #e8c872); font-weight: 700; }
+    .tc-pill:disabled { opacity: 0.45; cursor: not-allowed; }
+    .tc-default-pill { cursor: default; pointer-events: none; }
+    .tc-pill.hidden { display: none !important; }
+    @media (max-width: 480px) {
+      .time-control-bar { padding: 5px 6px; gap: 6px; }
+      .tc-pill { padding: 4px 8px; font-size: 11px; }
+    }
   </style>
 </head>
 <body class="xiangqi-scroll-page">
@@ -25,6 +39,15 @@
     <div class="seats">
       <div class="seat-box"><div style="color:var(--board-muted);margin-bottom:8px;">黑方（上）</div><div id="seat-black"></div></div>
       <div class="seat-box"><div style="color:var(--board-muted);margin-bottom:8px;">红方（下）</div><div id="seat-red"></div></div>
+    </div>
+    <div class="time-control-bar" id="timeControlBar">
+      <span class="time-control-label">单步限时</span>
+      <div class="time-control-pills" id="timeControlPills">
+        <button type="button" class="tc-pill" data-sec="30">快棋 30s</button>
+        <button type="button" class="tc-pill" data-sec="60">标准 60s</button>
+        <button type="button" class="tc-pill" data-sec="120">慢棋 120s</button>
+        <button type="button" class="tc-pill" data-sec="0">不限时</button>
+      </div>
     </div>
     <div class="actions">
       <button id="readyBtn" onclick="toggleReady()">准备</button>

@@ -20,6 +20,43 @@ function closeModal(id) {
 window.openModal = openModal;
 window.closeModal = closeModal;
 
+function openGamePicker(user) {
+  if (typeof showGamePicker === 'function') showGamePicker(user);
+  refreshLobbySummary();
+}
+
+async function refreshLobbySummary() {
+  const cards = Array.from(document.querySelectorAll('.picker-card[data-game]'));
+  if (!cards.length) return;
+  let summary = null;
+  try {
+    const fetchFn = typeof authFetch === 'function' ? authFetch : fetch;
+    const res = await fetchFn('/api/lobby/summary');
+    if (!res || !res.ok) return;
+    const data = await res.json();
+    if (data && data.ok && data.summary && typeof data.summary === 'object') summary = data.summary;
+  } catch (_) {
+    return;
+  }
+  if (!summary) return;
+  cards.forEach((card) => {
+    const game = card.getAttribute('data-game');
+    const badge = card.querySelector('.picker-live-badge');
+    if (!badge || badge.getAttribute('data-live-game') !== game) return;
+    const s = summary[game] && typeof summary[game] === 'object' ? summary[game] : {};
+    const waiting = Math.max(0, Number(s.waitingRooms) || 0);
+    const playing = Math.max(0, Number(s.playingRooms) || 0);
+    const online = Math.max(0, Number(s.onlinePlayers) || 0);
+    let text = '';
+    if (waiting > 0) text = `${waiting} 桌待开`;
+    else if (playing > 0) text = `${playing} 桌对弈中`;
+    else if (online > 0) text = `${online} 人在线`;
+    badge.textContent = text;
+    if (text) badge.classList.remove('hidden');
+    else badge.classList.add('hidden');
+  });
+}
+
 function prefillFromLogin(...ids) {
   const u = document.getElementById('loginUsername');
   const val = u && u.value.trim();
@@ -69,7 +106,7 @@ window.addEventListener('DOMContentLoaded', () => {
             setSiteUser(data.user);
             if (typeof applySiteTheme === 'function') applySiteTheme(data.user.theme);
             tryJoinPendingInvite().then((joined) => {
-              if (!joined) showGamePicker(data.user);
+              if (!joined) openGamePicker(data.user);
             });
           } else {
             clearSiteUser();
@@ -110,7 +147,7 @@ async function onLogin(e) {
     }
 
     // 手机上延迟显示游戏选择器，避免被提示遮挡
-    setTimeout(() => showGamePicker(data.user), 300);
+    setTimeout(() => openGamePicker(data.user), 300);
   } catch (_) {
     showNotification('网络错误', 'error');
   }

@@ -182,6 +182,16 @@ function coordToGtp(row, col) {
   return `${colLetter}${rowNumber}`;
 }
 
+function extractWinratePct(line) {
+  if (!line || !/winrate/i.test(line)) return null;
+  const m = /winrate\s*[:=]?\s*([0-9]*\.?[0-9]+)\s*(%?)/i.exec(line);
+  if (!m) return null;
+  let v = parseFloat(m[1]);
+  if (!Number.isFinite(v)) return null;
+  if (m[2] !== '%' && v <= 1) v *= 100;
+  return Math.max(0, Math.min(100, Math.round(v * 10) / 10));
+}
+
 /**
  * 将内部棋盘转为 GTP 格式的落子序列
  * @param {number[][]} board 19x19 数组，0=空，1=黑棋，2=白棋
@@ -393,6 +403,7 @@ class KataGoProcess {
 
     // 生成走法
     const side = color === 1 ? 'black' : 'white';
+    this._lastWinratePct = null;
     this.send(`genmove ${side}`);
 
     return new Promise((resolve) => {
@@ -404,6 +415,8 @@ class KataGoProcess {
 
       this._waiting = (line) => {
         if (settled) return;
+        const wr = extractWinratePct(line);
+        if (wr != null) this._lastWinratePct = wr;
         
         // 跳过空行和 = 开头的空响应
         const trimmed = line.trim();
@@ -425,7 +438,7 @@ class KataGoProcess {
             this._waiting = origWaiting;
             const coord = gtpToCoord(move);
             if (isResponse) console.log(`[KataGo] 结果: ${move}`);
-            resolve(coord);
+            resolve(coord ? { ...coord, score: null, winratePct: this._lastWinratePct } : null);
           } else {
             // 落子位置在下一行，继续等待
             waitingForMove = true;
@@ -439,7 +452,7 @@ class KataGoProcess {
             resolve(null);
           } else {
             const coord = gtpToCoord(trimmed);
-            resolve(coord);
+            resolve(coord ? { ...coord, score: null, winratePct: this._lastWinratePct } : null);
           }
         } else if (line.startsWith('?')) {
           settled = true;
@@ -659,5 +672,6 @@ module.exports = {
   setCurrentModel,
   getConfig,
   updateConfig,
-  findBestMove
+  findBestMove,
+  extractWinratePct
 };

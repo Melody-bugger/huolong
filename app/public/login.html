@@ -586,6 +586,40 @@
       .picker-actions { gap: 8px; margin-top: 14px; }
       .picker-actions .picker-logout { padding: 6px 13px; }
     }
+    /* 阶段 84：大厅游戏卡片实时活跃角标（细边框半透明小胶囊，4 套主题可读，不遮挡标题与 SVG 角标） */
+    .picker-card > span.picker-live-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: auto;
+      max-width: 100%;
+      margin-top: 6px;
+      padding: 1px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--badge-ring, rgba(207, 169, 78, 0.42));
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--gold-light, #e6c35c);
+      font-size: 10px;
+      line-height: 1.5;
+      letter-spacing: 0.5px;
+      white-space: nowrap;
+      position: relative;
+      z-index: 2;
+      pointer-events: none;
+      box-sizing: border-box;
+    }
+    .picker-card > span.picker-live-badge::before { content: none !important; }
+    .picker-card > span.picker-live-badge.hidden { display: none !important; }
+    html[data-theme="light"] .picker-card > span.picker-live-badge,
+    html[data-theme="eye"] .picker-card > span.picker-live-badge,
+    html[data-theme="yellow"] .picker-card > span.picker-live-badge {
+      border-color: rgba(0, 0, 0, 0.18);
+      background: rgba(0, 0, 0, 0.04);
+      color: #5b4a1e;
+    }
+    @media (max-width: 640px) {
+      .picker-card > span.picker-live-badge { margin-top: 0; padding: 1px 6px; font-size: 10px; }
+    }
   </style>
 </head>
 <body class="page-home">
@@ -625,6 +659,7 @@
         <div class="picker-card huolong" data-game="huolong" onclick="enterGame('huolong')">
           <h3>攉　龙</h3>
           <span>四人升级牌<br>三副牌 · 162张</span>
+          <span class="picker-live-badge hidden" data-live-game="huolong"></span>
           <svg class="picker-mark" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true" focusable="false">
             <rect x="9" y="6" width="20" height="28" rx="3" transform="rotate(-10 19 20)"/>
             <rect x="19" y="12" width="20" height="28" rx="3" transform="rotate(8 29 26)"/>
@@ -634,6 +669,7 @@
         <div class="picker-card gomoku" data-game="gomoku" onclick="enterGame('gomoku')">
           <h3>五子棋</h3>
           <span>双人对弈<br>15×15 棋盘</span>
+          <span class="picker-live-badge hidden" data-live-game="gomoku"></span>
           <svg class="picker-mark" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false">
             <path d="M6 24h36M24 6v36M12 12l24 24M36 12L12 36"/>
             <circle cx="24" cy="24" r="7" fill="currentColor" stroke="none"/>
@@ -644,6 +680,7 @@
         <div class="picker-card go" data-game="go" onclick="enterGame('go')">
           <h3>围　棋</h3>
           <span>双人对弈<br>19×19 棋盘</span>
+          <span class="picker-live-badge hidden" data-live-game="go"></span>
           <svg class="picker-mark" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false">
             <path d="M8 8h32v32H8zM8 18.67h32M8 29.33h32M18.67 8v32M29.33 8v32"/>
             <circle cx="18.67" cy="18.67" r="5" fill="currentColor" stroke="none"/>
@@ -654,6 +691,7 @@
         <div class="picker-card xiangqi" data-game="xiangqi" onclick="enterGame('xiangqi')">
           <h3>象　棋</h3>
           <span>双人对弈<br>中国象棋</span>
+          <span class="picker-live-badge hidden" data-live-game="xiangqi"></span>
           <svg class="picker-mark" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false">
             <circle cx="24" cy="24" r="19"/>
             <circle cx="24" cy="24" r="15.5" stroke-width="1.2"/>

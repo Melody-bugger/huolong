@@ -67,6 +67,33 @@ function getStatus() {
   return { ok: false, reason: 'missing' };
 }
 
+function scoreToWinratePct(score) {
+  if (!score) return null;
+  if (score.type === 'mate') {
+    if (score.value > 0) return 99;
+    if (score.value < 0) return 1;
+    return null;
+  }
+  if (score.type === 'cp') {
+    const cp = Number(score.value);
+    if (!Number.isFinite(cp)) return null;
+    return Math.round(100 / (1 + Math.exp(-cp / 300)));
+  }
+  return null;
+}
+
+function parseRapfiEval(line) {
+  if (!line || !/\bev\b/i.test(line)) return null;
+  const m = /\bev\s+([+-]?M)?(-?\d+)/i.exec(line);
+  if (!m) return null;
+  if (m[1]) {
+    const sign = m[1].startsWith('-') ? -1 : 1;
+    return { type: 'mate', value: sign * Math.abs(parseInt(m[2], 10)) };
+  }
+  const cp = parseInt(m[2], 10);
+  return Number.isFinite(cp) ? { type: 'cp', value: cp } : null;
+}
+
 class RapfiProcess {
   constructor(binaryPath) {
     this.binaryPath = binaryPath;
@@ -77,6 +104,7 @@ class RapfiProcess {
     this.lineWaiters = [];
     this.dead = false;
     this.ready = false;
+    this._lastScore = null;
     this._boot = this._start();
   }
 
@@ -221,6 +249,8 @@ class RapfiProcess {
     const pat = /^(-?\d+)\s*,\s*(-?\d+)\s*$/;
     while (Date.now() < deadline) {
       const line = await this.readLine(Math.max(50, deadline - Date.now()));
+      const parsedEval = parseRapfiEval(line);
+      if (parsedEval) this._lastScore = parsedEval;
       const m = pat.exec(line);
       if (!m) continue;
       const col = parseInt(m[1], 10);
@@ -236,6 +266,7 @@ class RapfiProcess {
     await this._boot;
     if (!this.ready || this.dead) throw new Error('Rapfi 未就绪');
     this.lineQueue.length = 0; // 丢掉上一手残留的输出，避免误读旧坐标
+    this._lastScore = null;
     
     this.send('BOARD');
     const moves = moveHistory || [];
@@ -251,8 +282,10 @@ class RapfiProcess {
       ? Date.now() + TIMEOUT_MS + READ_BUFFER_MS 
       : Date.now() + 60000; // 无超时限制时，使用 60 秒
     const result = await this._readCoord(deadline);
-    log.debug('结果:', result?.col, result?.row);
-    return result;
+    const score = this._lastScore || null;
+    const output = { ...result, score, winratePct: scoreToWinratePct(score) };
+    log.debug('结果:', output.col, output.row);
+    return output;
   }
 }
 
@@ -372,5 +405,7 @@ module.exports = {
   getStatus,
   getConfig,
   updateConfig,
-  findBestMove
+  findBestMove,
+  scoreToWinratePct,
+  parseRapfiEval
 };
