@@ -971,6 +971,54 @@ function isReady() {
   return _pool !== null && _pool.created > 0;
 }
 
+const GO_ANALYZE_MAX_MOVES = 500;
+
+/**
+ * 校验 POST /api/go/analyze 入参（纯函数，供路由与单测复用）
+ * @param {*} body
+ * @returns {{ok:boolean,error?:string,moves?:Array<{row:number|null,col:number|null,color:number,pass:boolean}>,currentColor?:number}}
+ */
+function validateGoAnalyzeRequest(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, error: '请求体格式不正确' };
+  }
+  const { moves, currentColor } = body;
+  if (currentColor !== 1 && currentColor !== 2) {
+    return { ok: false, error: 'currentColor 必须为 1 或 2' };
+  }
+  if (!Array.isArray(moves)) {
+    return { ok: false, error: 'moves 必须为数组' };
+  }
+  if (moves.length > GO_ANALYZE_MAX_MOVES) {
+    return { ok: false, error: `手数过多，最多 ${GO_ANALYZE_MAX_MOVES} 手` };
+  }
+  const normalized = [];
+  for (let i = 0; i < moves.length; i++) {
+    const m = moves[i];
+    if (!m || typeof m !== 'object' || Array.isArray(m)) {
+      return { ok: false, error: `第 ${i + 1} 手格式不正确` };
+    }
+    if (m.color !== 1 && m.color !== 2) {
+      return { ok: false, error: `第 ${i + 1} 手 color 必须为 1 或 2` };
+    }
+    if (m.pass !== undefined && typeof m.pass !== 'boolean') {
+      return { ok: false, error: `第 ${i + 1} 手 pass 必须为布尔值` };
+    }
+    if (m.pass === true) {
+      normalized.push({ row: null, col: null, color: m.color, pass: true });
+      continue;
+    }
+    if (!Number.isInteger(m.row) || m.row < 0 || m.row >= BOARD_SIZE) {
+      return { ok: false, error: `第 ${i + 1} 手 row 超出范围（0..${BOARD_SIZE - 1}）` };
+    }
+    if (!Number.isInteger(m.col) || m.col < 0 || m.col >= BOARD_SIZE) {
+      return { ok: false, error: `第 ${i + 1} 手 col 超出范围（0..${BOARD_SIZE - 1}）` };
+    }
+    normalized.push({ row: m.row, col: m.col, color: m.color, pass: false });
+  }
+  return { ok: true, moves: normalized, currentColor };
+}
+
 module.exports = {
   init,
   shutdown,
@@ -985,6 +1033,7 @@ module.exports = {
   findBestMove,
   analyzePosition,
   parseKataAnalyzeLine,
+  validateGoAnalyzeRequest,
   extractWinratePct,
   gtpToCoord,
   coordToGtp,

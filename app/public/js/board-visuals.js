@@ -159,6 +159,78 @@
     ctx.restore();
   }
 
+  var MAX_PV_MOVES = 6;
+
+  function parseGtpCoord(gtp) {
+    if (gtp == null) return null;
+    var s = String(gtp).trim().toUpperCase();
+    if (!/^[A-HJ-T](1[0-9]|[1-9])$/.test(s)) return null;
+    var col = s.charCodeAt(0) - 65;
+    var rowNum = parseInt(s.slice(1), 10);
+    if (col > 8) col -= 1;
+    var row = 19 - rowNum;
+    if (row < 0 || row >= 19 || col < 0 || col >= 19) return null;
+    return { row: row, col: col };
+  }
+
+  function truncatePv(pv, maxMoves) {
+    if (!Array.isArray(pv)) return [];
+    var cap = Number(maxMoves);
+    var limit = Number.isFinite(cap) && cap > 0 ? Math.min(Math.floor(cap), MAX_PV_MOVES) : MAX_PV_MOVES;
+    return pv.slice(0, limit);
+  }
+
+  function parsePvMoves(pv, maxMoves) {
+    if (!Array.isArray(pv)) return [];
+    var cap = Number(maxMoves);
+    var limit = Number.isFinite(cap) && cap > 0 ? Math.min(Math.floor(cap), MAX_PV_MOVES) : MAX_PV_MOVES;
+    var out = [];
+    for (var i = 0; i < pv.length && out.length < limit; i++) {
+      var coord = parseGtpCoord(pv[i]);
+      if (coord) out.push(coord);
+    }
+    return out;
+  }
+
+  function drawPvVariation(ctx, pvMoves, startColor, cellToPixel, radius, boardState) {
+    if (!ctx || typeof cellToPixel !== 'function') return 0;
+    var moves = parsePvMoves(pvMoves, MAX_PV_MOVES);
+    if (!moves.length) return 0;
+    var r = Number(radius) > 0 ? Number(radius) : 12;
+    var color = startColor === 2 ? 2 : 1;
+    var drawn = 0;
+    ctx.save();
+    ctx.globalAlpha = 0.72;
+    for (var i = 0; i < moves.length; i++) {
+      var m = moves[i];
+      var tone = color;
+      color = color === 1 ? 2 : 1;
+      if (boardState && boardState[m.row] && boardState[m.row][m.col]) continue;
+      var pos = cellToPixel(m.row, m.col);
+      if (!pos) continue;
+      var x = Array.isArray(pos) ? pos[0] : pos.x;
+      var y = Array.isArray(pos) ? pos[1] : pos.y;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      ctx.save();
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.26)';
+      ctx.beginPath();
+      ctx.arc(x + 1.5, y + 2, r + 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = tone === 1 ? '#1f2329' : '#f7f7f4';
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = tone === 1 ? 'rgba(0, 0, 0, 0.6)' : 'rgba(70, 62, 50, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+      drawMoveNumber(ctx, x, y, i + 1, tone, r);
+      drawn++;
+    }
+    ctx.restore();
+    return drawn;
+  }
+
   function setupHiDpiCanvas(canvas, ctx, logicalWidth, logicalHeight) {
     var dpr = Math.min(global.devicePixelRatio || 1, 2);
     if (!(dpr > 0)) dpr = 1;
@@ -473,8 +545,17 @@
     normalizeMoveNumberMode: normalizeMoveNumberMode,
     shouldShowMoveNumber: shouldShowMoveNumber,
     drawMoveNumber: drawMoveNumber,
+    MAX_PV_MOVES: MAX_PV_MOVES,
+    truncatePv: truncatePv,
+    parseGtpCoord: parseGtpCoord,
+    parsePvMoves: parsePvMoves,
+    drawPvVariation: drawPvVariation,
     setupHiDpiCanvas: setupHiDpiCanvas,
     drawBoardBackground: drawBoardBackground,
     mountSettingsControl: mountSettingsControl
   };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = global.BoardVisuals;
+    module.exports.BoardVisuals = global.BoardVisuals;
+  }
 })(typeof window !== 'undefined' ? window : this);

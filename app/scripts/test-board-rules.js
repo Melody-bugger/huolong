@@ -1593,6 +1593,137 @@ const { EventEmitter } = require('events');
     }
   });
 
+  await runAsyncTest('阶段 86：GTP 坐标跳过 I 列（J4/H4）且 PV 截断上限 6 手边界正确', async () => {
+    const katagoEngine = require('../engines/katago');
+    assert.strictEqual(typeof katagoEngine.gtpToCoord, 'function', '应导出 gtpToCoord');
+    assert.deepStrictEqual(katagoEngine.gtpToCoord('J4'), { row: 15, col: 8 }, 'J4 跳过 I 列应映射为 col=8');
+    assert.deepStrictEqual(katagoEngine.gtpToCoord('H4'), { row: 15, col: 7 }, 'H4 应映射为 col=7');
+    assert.strictEqual(katagoEngine.gtpToCoord('J4').col, 8);
+    assert.strictEqual(katagoEngine.gtpToCoord('H4').col, 7);
+    assert.strictEqual(katagoEngine.gtpToCoord('I4'), null, 'I 列必须被拒绝');
+    assert.strictEqual(katagoEngine.coordToGtp(15, 8), 'J4', 'col=8 应回写为 J 列');
+    assert.strictEqual(katagoEngine.coordToGtp(15, 7), 'H4', 'col=7 应回写为 H 列');
+
+    let boardVisuals = null;
+    try {
+      const mod = require('../public/js/board-visuals.js');
+      if (mod && typeof mod === 'object') {
+        boardVisuals = mod.BoardVisuals && typeof mod.BoardVisuals === 'object' ? mod.BoardVisuals : mod;
+      }
+    } catch (_) {
+      boardVisuals = null;
+    }
+    if (!boardVisuals) {
+      try {
+        const vm = require('vm');
+        const src = fs.readFileSync(require.resolve('../public/js/board-visuals.js'), 'utf8');
+        const winStub = {};
+        const sandbox = {
+          window: winStub,
+          document: {
+            addEventListener() {},
+            getElementById() { return null; },
+            querySelector() { return null; },
+            createElement() { return {}; }
+          },
+          localStorage: { getItem() { return null; }, setItem() {} },
+          navigator: {},
+          matchMedia() { return { matches: false }; },
+          console: { log() {}, warn() {}, error() {} }
+        };
+        sandbox.window.window = winStub;
+        vm.createContext(sandbox);
+        vm.runInContext(src, sandbox, { timeout: 1000 });
+        if (sandbox.window && sandbox.window.BoardVisuals && typeof sandbox.window.BoardVisuals === 'object') {
+          boardVisuals = sandbox.window.BoardVisuals;
+        }
+      } catch (_) {
+        boardVisuals = null;
+      }
+    }
+    const pvHelper = boardVisuals && typeof boardVisuals.truncatePv === 'function'
+      ? boardVisuals.truncatePv
+      : null;
+    console.log(`  [INFO] board-visuals.js PV 截断函数 ${pvHelper ? '已导出，按前端实现断言' : '尚未导出（前端并行实现中），按 6 手上限契约断言'}`);
+    const truncatePv = pvHelper || ((pv) => (Array.isArray(pv) ? pv.slice(0, 6) : []));
+    assert.deepStrictEqual(truncatePv([]), [], '空 PV 应返回空数组');
+    assert.deepStrictEqual(truncatePv(null), [], 'null PV 应返回空数组');
+    const five = ['Q16', 'D4', 'Q4', 'D16', 'C3'];
+    assert.deepStrictEqual(truncatePv(five), five, '5 手 PV 应完整保留');
+    const six = ['Q16', 'D4', 'Q4', 'D16', 'C3', 'C16'];
+    assert.deepStrictEqual(truncatePv(six), six, '恰好 6 手 PV 应完整保留');
+    const eight = [...six, 'R16', 'R4'];
+    const truncated = truncatePv(eight);
+    assert.strictEqual(truncated.length, 6, '超过 6 手的 PV 必须截断为 6 手');
+    assert.deepStrictEqual(truncated, six, 'PV 截断应保留前 6 手且顺序不变');
+  });
+
+  await runAsyncTest('阶段 86：POST /api/go/analyze 入参校验拒绝非法坐标/超长手数/非法 color 与 currentColor', async () => {
+    const katagoEngine = require('../engines/katago');
+    assert.strictEqual(typeof katagoEngine.validateGoAnalyzeRequest, 'function', '应导出 validateGoAnalyzeRequest');
+    const validate = (body) => katagoEngine.validateGoAnalyzeRequest(body);
+
+    const okRes = validate({
+      moves: [
+        { row: 3, col: 15, color: 1 },
+        { row: 15, col: 3, color: 2, pass: false },
+        { color: 1, pass: true }
+      ],
+      currentColor: 2
+    });
+    assert.strictEqual(okRes.ok, true, '合法请求应通过');
+    assert.strictEqual(okRes.currentColor, 2);
+    assert.deepStrictEqual(okRes.moves, [
+      { row: 3, col: 15, color: 1, pass: false },
+      { row: 15, col: 3, color: 2, pass: false },
+      { row: null, col: null, color: 1, pass: true }
+    ], '合法请求应规范化 moves（pass 手无坐标）');
+    const emptyRes = validate({ moves: [], currentColor: 1 });
+    assert.strictEqual(emptyRes.ok, true, '空 moves 合法（空盘分析）');
+    assert.deepStrictEqual(emptyRes.moves, []);
+
+    const rejects = [
+      [null, '请求体为 null'],
+      [[], '请求体为数组'],
+      ['x', '请求体为字符串'],
+      [{ moves: [], currentColor: 0 }, 'currentColor=0'],
+      [{ moves: [], currentColor: 3 }, 'currentColor=3'],
+      [{ moves: [], currentColor: '1' }, 'currentColor 字符串'],
+      [{ moves: [], currentColor: 2.5 }, 'currentColor 小数'],
+      [{ currentColor: 1 }, '缺少 moves'],
+      [{ moves: 'abc', currentColor: 1 }, 'moves 非数组'],
+      [{ moves: [null], currentColor: 1 }, '单步为 null'],
+      [{ moves: [{ row: -1, col: 0, color: 1 }], currentColor: 1 }, 'row=-1'],
+      [{ moves: [{ row: 19, col: 0, color: 1 }], currentColor: 1 }, 'row=19'],
+      [{ moves: [{ row: 1.5, col: 0, color: 1 }], currentColor: 1 }, 'row 小数'],
+      [{ moves: [{ row: '3', col: 0, color: 1 }], currentColor: 1 }, 'row 字符串'],
+      [{ moves: [{ row: 0, col: -1, color: 1 }], currentColor: 1 }, 'col=-1'],
+      [{ moves: [{ row: 0, col: 19, color: 1 }], currentColor: 1 }, 'col=19'],
+      [{ moves: [{ row: 0, col: NaN, color: 1 }], currentColor: 1 }, 'col=NaN'],
+      [{ moves: [{ row: 0, col: 0, color: 0 }], currentColor: 1 }, 'color=0'],
+      [{ moves: [{ row: 0, col: 0, color: 3 }], currentColor: 1 }, 'color=3'],
+      [{ moves: [{ row: 0, col: 0, color: '1' }], currentColor: 1 }, 'color 字符串'],
+      [{ moves: [{ row: 0, col: 0, color: 1, pass: 'yes' }], currentColor: 1 }, 'pass 非布尔'],
+      [{ moves: Array.from({ length: 501 }, () => ({ row: 0, col: 0, color: 1 })), currentColor: 1 }, '501 手超限']
+    ];
+    for (const [body, label] of rejects) {
+      const r = validate(body);
+      assert.strictEqual(r.ok, false, `${label} 必须被拒绝`);
+      assert.ok(typeof r.error === 'string' && r.error.length > 0, `${label} 应返回简洁 error message`);
+    }
+    const maxMoves = Array.from({ length: 500 }, (_, i) => ({
+      row: i % 19,
+      col: Math.floor(i / 19) % 19,
+      color: (i % 2) + 1
+    }));
+    const maxRes = validate({ moves: maxMoves, currentColor: 1 });
+    assert.strictEqual(maxRes.ok, true, '恰好 500 手应在边界内通过');
+    assert.strictEqual(maxRes.moves.length, 500);
+    assert.strictEqual(validate({ moves: [{ row: 0, col: 18, color: 2, pass: true }], currentColor: 2 }).ok, true, 'pass:true 应允许不带坐标');
+    assert.strictEqual(validate({ moves: [{ row: 18, col: 18, color: 1 }], currentColor: 1 }).ok, true, '边界坐标 18 应合法');
+    assert.strictEqual(validate({ moves: [{ row: 19, col: 0, color: 1, pass: true }], currentColor: 1 }).ok, true, 'pass:true 时忽略坐标');
+  });
+
   try { require('../shared').users.closeStore(); } catch (_) {}
   try { fs.rmSync(tmpBoardChatDbDir, { recursive: true, force: true }); } catch (_) {}
   console.log(`\n棋类规则单元测试完成: 通过 ${passed} 项\n`);

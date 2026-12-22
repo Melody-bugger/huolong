@@ -457,6 +457,81 @@ app.get('/api/lobby/summary', (req, res) => {
   res.json({ ok: true, summary });
 });
 
+const GO_ANALYZE_MIN_INTERVAL_MS = 500;
+const goAnalyzeLastAt = new Map();
+
+function takeGoAnalyzeSlot(key) {
+  const now = Date.now();
+  const k = String(key || '');
+  const last = goAnalyzeLastAt.get(k);
+  if (last !== undefined && now - last < GO_ANALYZE_MIN_INTERVAL_MS) return false;
+  goAnalyzeLastAt.set(k, now);
+  if (goAnalyzeLastAt.size > 500) {
+    for (const [itemKey, ts] of goAnalyzeLastAt.entries()) {
+      if (now - ts >= GO_ANALYZE_MIN_INTERVAL_MS) goAnalyzeLastAt.delete(itemKey);
+    }
+  }
+  return true;
+}
+
+if (gamesMap.go && engineRefs.katago) {
+  const goAnalyzeEngine = engineRefs.katago;
+  app.post('/api/go/analyze', async (req, res) => {
+    const sess = auth.getSession(req);
+    if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+    const validated = goAnalyzeEngine.validateGoAnalyzeRequest(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ ok: false, message: validated.error });
+    }
+    if (!takeGoAnalyzeSlot(sess.username || sess.token)) {
+      return res.status(429).json({ ok: false, message: '分析过于频繁，请稍后再试' });
+    }
+    let rawCandidates = null;
+    try {
+      rawCandidates = await goAnalyzeEngine.analyzePosition(
+        null,
+        validated.currentColor,
+        validated.moves,
+        { maxCandidates: 5, maxTimeMs: 800 }
+      );
+    } catch (error) {
+      console.error('[go/analyze] 分析失败:', error && error.message ? error.message : error);
+      rawCandidates = null;
+    }
+    if (!Array.isArray(rawCandidates) || rawCandidates.length === 0) {
+      return res.json({ ok: true, evalWinrate: null, scoreLead: null, candidates: [], source: null });
+    }
+    const currentColor = validated.currentColor;
+    const toBlackWinratePct = (v) => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+      const black = currentColor === 2 ? 100 - v : v;
+      return Math.max(0, Math.min(100, Math.round(black * 10) / 10));
+    };
+    const toBlackScoreLead = (v) => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+      const black = currentColor === 2 ? -v : v;
+      const rounded = Math.round(black * 10) / 10;
+      return rounded === 0 ? 0 : rounded;
+    };
+    const candidates = rawCandidates.map(c => ({
+      row: c.row,
+      col: c.col,
+      gtp: c.gtp,
+      winratePct: toBlackWinratePct(c.winratePct),
+      scoreLead: toBlackScoreLead(c.scoreLead),
+      visits: c.visits,
+      pv: Array.isArray(c.pv) ? c.pv.slice() : []
+    }));
+    return res.json({
+      ok: true,
+      evalWinrate: candidates[0].winratePct,
+      scoreLead: candidates[0].scoreLead,
+      candidates,
+      source: 'katago'
+    });
+  });
+}
+
 app.post('/api/reconnectState', (req, res) => {
   const sess = auth.getSession(req);
   if (!sess) return res.status(401).json({ ok: false, message: '未登录' });

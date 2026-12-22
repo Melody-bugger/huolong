@@ -44,6 +44,15 @@
 
   let canvas = null;
   let ctx = null;
+  let blunderSteps = [];
+  let aiAnalysisEnabled = false;
+  let aiCandidates = [];
+  let hoveredCandidate = null;
+  let analysisTimer = null;
+  let analysisSeq = 0;
+  let analysisAbort = null;
+  let analysisInFlight = false;
+  let lastAnalysisKey = '';
 
   function esc(str) {
     if (typeof escapeHtml === 'function') return escapeHtml(str);
@@ -164,6 +173,321 @@
     if (match.replay && Array.isArray(match.replay.evalHistory)) return match.replay.evalHistory;
     if (Array.isArray(match.evalHistory)) return match.evalHistory;
     return [];
+  }
+
+  // ===================== 阶段 86：复盘持续 AI 分析 / PV 悬停 / 恶手跳转 =====================
+  function normalizeGoMoveForAnalyze(raw, idx) {
+    if (!raw) return null;
+    let color = Number(raw.color ?? (Array.isArray(raw) ? raw[2] : undefined));
+    if (color !== 1 && color !== 2) color = idx % 2 === 0 ? 1 : 2;
+    const isPass = !!raw.pass
+      || (Array.isArray(raw) && (Number(raw[0]) < 0 || Number(raw[1]) < 0))
+      || Number(raw.row) < 0 || Number(raw.col) < 0;
+    if (isPass) return { row: -1, col: -1, color, pass: true };
+    const row = Number(raw.row ?? raw.r ?? (Array.isArray(raw) ? raw[0] : -1));
+    const col = Number(raw.col ?? raw.c ?? (Array.isArray(raw) ? raw[1] : -1));
+    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row > 18 || col < 0 || col > 18) return null;
+    return { row, col, color, pass: false };
+  }
+
+  function buildGoAnalyzePayload() {
+    if (gameType !== 'go') return null;
+    const baseStep = trialMode ? trialBaseStep : currentStep;
+    const limit = Math.max(0, Math.min(moves.length, baseStep));
+    const merged = [];
+    for (let i = 0; i < limit; i++) {
+      const mv = normalizeGoMoveForAnalyze(moves[i], i);
+      if (mv) merged.push(mv);
+    }
+    if (trialMode) {
+      const depth = Math.max(0, Math.min(trialBranch.length, trialDepth));
+      for (let i = 0; i < depth; i++) {
+        const m = trialBranch[i];
+        if (!m) continue;
+        merged.push({
+          row: Number(m.row),
+          col: Number(m.col),
+          color: Number(m.color) === 2 ? 2 : 1,
+          pass: false
+        });
+      }
+    }
+    const currentColor = merged.length % 2 === 0 ? 1 : 2;
+    const key = `${merged.map((m) => `${m.row},${m.col},${m.color},${m.pass ? 1 : 0}`).join('|')}#${currentColor}`;
+    return { moves: merged, currentColor, key };
+  }
+
+  function updateReplayAiButton() {
+    const btn = document.getElementById('btnAiAnalysis');
+    if (!btn) return;
+    const visible = gameType === 'go' && snapshots.length > 0;
+    btn.classList.toggle('hidden', !visible);
+    btn.textContent = analysisInFlight ? 'AI 分析中...' : (aiAnalysisEnabled ? '关闭 AI 分析' : '开启 AI 分析');
+    btn.setAttribute('aria-pressed', aiAnalysisEnabled ? 'true' : 'false');
+    btn.classList.toggle('active', aiAnalysisEnabled);
+  }
+
+  function clearReplayAnalysisTimer() {
+    if (analysisTimer) {
+      clearTimeout(analysisTimer);
+      analysisTimer = null;
+    }
+  }
+
+  function abortReplayAnalysisRequest() {
+    if (analysisAbort) {
+      try { analysisAbort.abort(); } catch (_) {}
+      analysisAbort = null;
+    }
+  }
+
+  function disableReplayAiAnalysis() {
+    aiAnalysisEnabled = false;
+    clearReplayAnalysisTimer();
+    abortReplayAnalysisRequest();
+    analysisSeq += 1;
+    analysisInFlight = false;
+    lastAnalysisKey = '';
+    aiCandidates = [];
+    hoveredCandidate = null;
+    updateReplayAiButton();
+    if (snapshots.length && ctx) renderCurrentStep(false, true);
+  }
+
+  function enableReplayAiAnalysis() {
+    if (gameType !== 'go' || !snapshots.length) return;
+    aiAnalysisEnabled = true;
+    hoveredCandidate = null;
+    lastAnalysisKey = '';
+    updateReplayAiButton();
+    scheduleReplayAnalysis(0);
+  }
+
+  function scheduleReplayAnalysis(delayMs) {
+    if (!aiAnalysisEnabled || gameType !== 'go' || !snapshots.length) return;
+    clearReplayAnalysisTimer();
+    const wait = Number.isFinite(Number(delayMs)) ? Math.max(0, Number(delayMs)) : 200;
+    analysisTimer = setTimeout(() => {
+      analysisTimer = null;
+      requestReplayAnalysis();
+    }, wait);
+  }
+
+  function requestReplayAnalysis() {
+    if (!aiAnalysisEnabled || gameType !== 'go' || !snapshots.length) return;
+    const payload = buildGoAnalyzePayload();
+    if (!payload || payload.key === lastAnalysisKey) return;
+    lastAnalysisKey = payload.key;
+    const seq = ++analysisSeq;
+    abortReplayAnalysisRequest();
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    analysisAbort = controller;
+    analysisInFlight = true;
+    updateReplayAiButton();
+    const fetchFn = typeof authFetch === 'function' ? authFetch : fetch;
+    const opts = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ moves: payload.moves, currentColor: payload.currentColor })
+    };
+    if (typeof authFetch !== 'function') opts.credentials = 'include';
+    if (controller) opts.signal = controller.signal;
+    Promise.resolve()
+      .then(() => fetchFn('/api/go/analyze', opts))
+      .then((res) => {
+        if (!res || !res.ok) return null;
+        return res.json().catch(() => null);
+      })
+      .then((data) => {
+        if (seq !== analysisSeq || !aiAnalysisEnabled) return;
+        analysisInFlight = false;
+        analysisAbort = null;
+        updateReplayAiButton();
+        const raw = data && Array.isArray(data.candidates) ? data.candidates : [];
+        aiCandidates = raw.filter((c) => {
+          if (!c) return false;
+          const row = Number(c.row);
+          const col = Number(c.col);
+          return Number.isInteger(row) && Number.isInteger(col) && row >= 0 && row < 19 && col >= 0 && col < 19;
+        }).map((c) => ({
+          row: Number(c.row),
+          col: Number(c.col),
+          gtp: typeof c.gtp === 'string' ? c.gtp : '',
+          winratePct: typeof c.winratePct === 'number' && Number.isFinite(c.winratePct) ? c.winratePct : null,
+          scoreLead: typeof c.scoreLead === 'number' && Number.isFinite(c.scoreLead) ? c.scoreLead : null,
+          pv: Array.isArray(c.pv) ? c.pv.filter((s) => typeof s === 'string') : []
+        }));
+        hoveredCandidate = null;
+        if (snapshots.length && ctx) renderCurrentStep(false, true);
+      })
+      .catch(() => {
+        if (seq !== analysisSeq || !aiAnalysisEnabled) return;
+        analysisInFlight = false;
+        analysisAbort = null;
+        aiCandidates = [];
+        hoveredCandidate = null;
+        lastAnalysisKey = '';
+        updateReplayAiButton();
+        if (snapshots.length && ctx) renderCurrentStep(false, true);
+      });
+  }
+
+  function formatCandidateScoreText(scoreLead) {
+    const n = toFiniteNumber(scoreLead);
+    if (n === null) return '';
+    if (n > 0) return `+${n.toFixed(1)}`;
+    if (n < 0) return n.toFixed(1);
+    return '0.0';
+  }
+
+  function drawReplayCandidateText(text, x, y, size) {
+    ctx.font = `bold ${size}px "Microsoft YaHei", "PingFang SC", sans-serif`;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.68)';
+    ctx.lineWidth = Math.max(2, size * 0.26);
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, x, y);
+  }
+
+  function drawReplayAiCandidates(pad, cell, board, radius) {
+    if (!aiAnalysisEnabled || !aiCandidates.length) return;
+    const palette = [
+      { stroke: 'rgba(16, 185, 129, 0.95)', fill: 'rgba(16, 185, 129, 0.22)' },
+      { stroke: 'rgba(59, 130, 246, 0.95)', fill: 'rgba(59, 130, 246, 0.20)' },
+      { stroke: 'rgba(245, 158, 11, 0.95)', fill: 'rgba(245, 158, 11, 0.20)' },
+      { stroke: 'rgba(156, 163, 175, 0.95)', fill: 'rgba(156, 163, 175, 0.20)' }
+    ];
+    for (let i = 0; i < aiCandidates.length; i++) {
+      const cand = aiCandidates[i];
+      if (!cand) continue;
+      if (board && board[cand.row] && board[cand.row][cand.col] !== 0) continue;
+      const x = pad + cand.col * cell;
+      const y = pad + cand.row * cell;
+      const colors = palette[Math.min(i, palette.length - 1)];
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, radius + cell * 0.02, 0, Math.PI * 2);
+      ctx.fillStyle = colors.fill;
+      ctx.fill();
+      ctx.strokeStyle = colors.stroke;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      const wrText = typeof cand.winratePct === 'number' && Number.isFinite(cand.winratePct) ? `${Math.round(cand.winratePct)}%` : '';
+      const scText = typeof cand.scoreLead === 'number' && Number.isFinite(cand.scoreLead) ? formatCandidateScoreText(cand.scoreLead) : '';
+      if (wrText || scText) {
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineJoin = 'round';
+        if (wrText && scText) {
+          drawReplayCandidateText(wrText, x, y - 5, 9);
+          drawReplayCandidateText(scText, x, y + 6, 8);
+        } else {
+          drawReplayCandidateText(wrText || scText, x, y, 9);
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  function replayNextColorForSnapshot(snap) {
+    if (trialMode && gameType === 'go') return trialNextColor === 2 ? 2 : 1;
+    const mc = snap && typeof snap.moveCount === 'number' ? snap.moveCount : currentStep;
+    return mc % 2 === 0 ? 1 : 2;
+  }
+
+  function drawReplayHoveredPv(pad, cell, board, radius, snap) {
+    if (!aiAnalysisEnabled || !hoveredCandidate || !aiCandidates.length) return;
+    const cand = aiCandidates[hoveredCandidate.index];
+    if (!cand || !Array.isArray(cand.pv) || !cand.pv.length) return;
+    if (typeof BoardVisuals === 'undefined' || !BoardVisuals || typeof BoardVisuals.drawPvVariation !== 'function') return;
+    BoardVisuals.drawPvVariation(
+      ctx,
+      cand.pv,
+      replayNextColorForSnapshot(snap),
+      (row, col) => ({ x: pad + col * cell, y: pad + row * cell }),
+      radius,
+      board
+    );
+  }
+
+  function currentReplaySnapshot() {
+    if (!snapshots.length) return null;
+    const idx = Math.max(0, Math.min(snapshots.length - 1, currentStep));
+    return (trialMode && gameType === 'go') ? buildTrialSnapshot() : snapshots[idx];
+  }
+
+  function eventToReplayGoCell(e) {
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const cell = 34;
+    const pad = 34;
+    const total = pad * 2 + cell * 18;
+    const x = (e.clientX - rect.left) * (total / rect.width);
+    const y = (e.clientY - rect.top) * (total / rect.height);
+    const col = Math.round((x - pad) / cell);
+    const row = Math.round((y - pad) / cell);
+    if (row < 0 || row >= 19 || col < 0 || col >= 19) return null;
+    return { row, col };
+  }
+
+  function findReplayCandidateAtCell(cell) {
+    if (!cell || !aiCandidates.length) return -1;
+    const snap = currentReplaySnapshot();
+    const board = snap && snap.board;
+    for (let i = 0; i < aiCandidates.length; i++) {
+      const c = aiCandidates[i];
+      if (!c || c.row !== cell.row || c.col !== cell.col) continue;
+      if (board && board[c.row] && board[c.row][c.col] !== 0) continue;
+      return i;
+    }
+    return -1;
+  }
+
+  function onReplayBoardMouseMove(e) {
+    if (gameType !== 'go' || !aiCandidates.length) return;
+    const cell = eventToReplayGoCell(e);
+    const idx = findReplayCandidateAtCell(cell);
+    const next = idx >= 0 ? { index: idx, row: cell.row, col: cell.col } : null;
+    const prev = hoveredCandidate;
+    const changed = (!!prev !== !!next)
+      || (prev && next && (prev.index !== next.index || prev.row !== next.row || prev.col !== next.col));
+    if (!changed) return;
+    hoveredCandidate = next;
+    renderCurrentStep(false, true);
+  }
+
+  function onReplayBoardMouseLeave() {
+    if (!hoveredCandidate) return;
+    hoveredCandidate = null;
+    renderCurrentStep(false, true);
+  }
+
+  function updateBlunderButtons(points) {
+    const prevBtn = document.getElementById('btnPrevBlunder');
+    const nextBtn = document.getElementById('btnNextBlunder');
+    const list = Array.isArray(points) ? points : [];
+    blunderSteps = gameType === 'go' ? list.filter((p) => p.bad).map((p) => p.moveCount) : [];
+    const show = blunderSteps.length > 0;
+    if (prevBtn) {
+      prevBtn.classList.toggle('hidden', !show);
+      const prevStep = blunderSteps.slice().reverse().find((s) => s < currentStep);
+      prevBtn.disabled = !show || prevStep === undefined;
+    }
+    if (nextBtn) {
+      nextBtn.classList.toggle('hidden', !show);
+      const nextStep = blunderSteps.find((s) => s > currentStep);
+      nextBtn.disabled = !show || nextStep === undefined;
+    }
+  }
+
+  function jumpBlunder(direction) {
+    if (!blunderSteps.length) return;
+    const target = direction < 0
+      ? blunderSteps.slice().reverse().find((s) => s < currentStep)
+      : blunderSteps.find((s) => s > currentStep);
+    if (target === undefined) return;
+    goToStep(target, true);
   }
 
   function createXiangqiInitialBoard() {
@@ -543,6 +867,11 @@
         }
       }
     }
+
+    if (gameType === 'go' && size === 19) {
+      drawReplayAiCandidates(pad, cell, board, radius);
+      drawReplayHoveredPv(pad, cell, board, radius, snap);
+    }
   }
 
   function drawXiangqiPositionMarks(theme, padX, padY, cell, mapR, mapC) {
@@ -810,6 +1139,7 @@
     if (gameType !== 'go' || points.length < 2 || total <= 0) {
       wrap.classList.add('hidden');
       if (info) info.textContent = '';
+      updateBlunderButtons([]);
       return;
     }
     wrap.classList.remove('hidden');
@@ -887,6 +1217,7 @@
       if (badCount > 0) text += ` · 恶手 ${badCount} 处`;
       info.textContent = text;
     }
+    updateBlunderButtons(points);
   }
 
   function goCoordText(row, col) {
@@ -1095,7 +1426,7 @@
     renderCurrentStep(false);
   }
 
-  function renderCurrentStep(playSound) {
+  function renderCurrentStep(playSound, skipAnalysisSchedule) {
     if (!snapshots.length || !ctx) return;
     const idx = Math.max(0, Math.min(snapshots.length - 1, currentStep));
     currentStep = idx;
@@ -1133,6 +1464,8 @@
     if (playSound && currentStep > 0 && typeof SoundFX !== 'undefined' && SoundFX && typeof SoundFX.playMove === 'function') {
       SoundFX.playMove();
     }
+    updateReplayAiButton();
+    if (!skipAnalysisSchedule) scheduleReplayAnalysis(200);
   }
 
   function stopAutoPlay() {
@@ -1445,6 +1778,9 @@
     if (treeEl) treeEl.classList.add('hidden');
     const evalWrap = document.getElementById('replayEvalWrap');
     if (evalWrap) evalWrap.classList.add('hidden');
+    const btnAi = document.getElementById('btnAiAnalysis');
+    if (btnAi) btnAi.classList.add('hidden');
+    updateBlunderButtons([]);
     if (emptyEl) {
       emptyEl.classList.remove('hidden');
       emptyEl.textContent = msg;
@@ -1548,7 +1884,11 @@
     applyUserTheme();
     canvas = document.getElementById('replayBoard');
     ctx = canvas ? canvas.getContext('2d') : null;
-    if (canvas) canvas.addEventListener('click', handleTrialBoardClick);
+    if (canvas) {
+      canvas.addEventListener('click', handleTrialBoardClick);
+      canvas.addEventListener('mousemove', onReplayBoardMouseMove);
+      canvas.addEventListener('mouseleave', onReplayBoardMouseLeave);
+    }
     updateNumberToggleBtn();
 
     if (typeof SoundFX !== 'undefined' && SoundFX && typeof SoundFX.bindToggleButton === 'function') {
@@ -1590,6 +1930,19 @@
       const next = MOVE_MODE_ORDER[(MOVE_MODE_ORDER.indexOf(cur) + 1) % MOVE_MODE_ORDER.length];
       setMoveNumberMode(next);
     });
+
+    const btnAiAnalysis = document.getElementById('btnAiAnalysis');
+    if (btnAiAnalysis) {
+      btnAiAnalysis.addEventListener('click', () => {
+        if (aiAnalysisEnabled) disableReplayAiAnalysis();
+        else enableReplayAiAnalysis();
+      });
+    }
+
+    const btnPrevBlunder = document.getElementById('btnPrevBlunder');
+    const btnNextBlunder = document.getElementById('btnNextBlunder');
+    if (btnPrevBlunder) btnPrevBlunder.addEventListener('click', () => jumpBlunder(-1));
+    if (btnNextBlunder) btnNextBlunder.addEventListener('click', () => jumpBlunder(1));
 
     const btnTrialMode = document.getElementById('btnTrialMode');
     const btnTrialUndo = document.getElementById('btnTrialUndo');
