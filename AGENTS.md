@@ -41,7 +41,7 @@
 - **3 步接手**：① `git clone git@github.com:Melody-bugger/huolong.git`（已有仓库先 `git pull origin main`）；② `.\update-engines.bat`（依赖与三大 AI 引擎/权重）；③ 用 Antigravity 打开根目录，先读 `README.md`、`git log -n 10 --stat` 与对应角色 `docs/team-skills/<skill>/SKILL.md`。
 - **常用命令**：`npm start` / `start.bat`；`.\update-engines.bat`；`npm run lint`；`npm run test:rules`；`npm run test:ai-bench`；`npm run test:mobile`；`npm run verify`；`npm run check:gates`；`npm audit --omit=dev`；`npm run backup`；`npm run admin -- list|set-role|set-vip|set-score`。
 - **关键文档**：功能说明 `README.md`；改动历史 `git log`；数据库 `docs/DATABASE.md`；部署 `docs/DEPLOY.md`；全员规矩 `docs/team-skills/huolong-rules/SKILL.md`（视觉规范见 `huolong-frontend-ui/SKILL.md`）。
-- **Git 纪律**：仅 **攉龙大王** 可执行 git 写操作（add/commit/push/merge/checkout/reset/stash 等）；所有改动经 **技术经理** 验收通过后由攉龙大王统一提交并 **push 到 `anti`**；**合并 `main` 必须等负责人（owner）明确告知**，owner 不提就只 push `anti`、不合并 `main`。
+- **Git 纪律**：仅 **攉龙大王** 可执行 git 写操作（add/commit/push/merge/checkout/reset/stash 等）；所有改动经 **技术经理** 验收通过后由攉龙大王统一提交并 **push 到 `anti`，同时合并 `main` 并 `git push origin main`（无需再询问 owner）**，最后切回 `anti` 并向 owner 汇报。
 
 ## 六、长期记忆追加区（按主题合并）
 
@@ -63,6 +63,7 @@
 - **2026-12-23**：永久固定 4 角色协作模式（工作一点没少，只是 bot 少了）：**项目经理（攉龙大王）**、**技术经理**（测试+审查+验收）、**开发**（服务端+安全+AI，原「后端」更名）、**前端**（前端开发+页面设计+美术视觉）；所有 `plan`、调度与汇报统一使用该 4 角色称呼。
 - **2026-12-23**：任务调度坚持**并行优先、能并行则并行**。由 **项目经理（攉龙大王）** 先锁定接口契约与独占文件清单，随后同时派发 **开发**、**前端**、**技术经理**（如并行编写单测与审查清单）在各自独立 worktree 推进；严禁无依赖任务串行排队。仅在代码强依赖及最终联调验收/Git 提交处汇合（同时遵守同一 API 配额池最大并发 ≤ 2）。
 - **2026-12-23**：精简根目录文档，移除 `CHANGELOG.md`、`docs/archive/` 与独立 `DESIGN.md`（视觉规范并入 `huolong-frontend-ui/SKILL.md`），`DATABASE.md` 与 `DEPLOY.md` 移入 `docs/`；改动历史统一以 `git log` 为准。
+- **2026-12-23**：验收通过后攉龙大王直接提交并 push `anti`，同时合并 `main` 并 `git push origin main`（**无需再询问 owner**），最后切回 `anti` 并汇报。
 
 ## 七、多 Bot 协作与调度铁律（阶段 80 固化）
 
@@ -99,7 +100,7 @@
 
 | 角色 | 负责范围 | 核心职责（承接原岗位） |
 | --- | --- | --- |
-| **项目经理（攉龙大王）** | 全局 | 唯一对接负责人；需求策划与拆解、定契约与独占文件、调度流水线、验收并同步 Git（验收后只 push `anti`；合并 `main` 须 owner 明确告知） |
+| **项目经理（攉龙大王）** | 全局 | 唯一对接负责人；需求策划与拆解、定契约与独占文件、调度流水线、验收并同步 Git（验收后 push `anti` + 合并 `main` 并 push `origin/main`，无需再询问 owner） |
 | **技术经理**（测试 + 审查 + 验收） | 全局所有文件 | 全量文件审查（严禁跳过）、架构决策、最终技术验收、测试与质量保障（承接原测试与技术经理职责）、疑难解答；严禁假通过 |
 | **开发**（服务端 + 安全 + AI） | `app/server.js`、`app/shared/`、`app/games/`（含 AI）、`app/engines/`、`app/scripts/`、`deploy/` 安全配置 | 服务端逻辑 + 数据安全 + 防作弊 + AI 算法（承接原后端开发、安全与反外挂职责，原「后端」统一更名「开发」）；并发/重连/SQLite 事务、限流防 OOM、零信任入参、bcrypt 唯一哈希、防透视、外挂检测、数据库防护、攉龙 AI |
 | **前端**（前端开发 + 页面设计 + 美术视觉） | `app/public/` 全部 HTML、交互 JS 与 CSS，各页 `<style>`、牌面/图片/动图、`CDN_BASE_URL` 适配 | 前端功能开发 + 页面设计 + 美术视觉（承接原前端、美术与用户体验走查职责）；前后端契约对齐、断线恢复/防连点、XSS 转义、4 套主题与 375px 适配、国风质感与牌面 ≤15KB、不破坏 DOM/JS |
