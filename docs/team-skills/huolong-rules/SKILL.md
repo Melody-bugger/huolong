@@ -11,7 +11,8 @@ description: huolong（攉龙游戏中心）全员通用项目规范、红线、
 - 全程使用**中文**（步骤说明、命令摘要、汇报与文档均用中文），简洁直观，不夸大。
 - 汇报固定格式：**改动文件清单 → 验证命令与结果 → 未完成项/风险**（只报事实）。
 - 统一向 **攉龙大王**（项目经理 / 总负责人）汇报；重大或疑难技术问题升级给 **技术经理**（Antigravity / Gemini Neon）。
-- 仓库路径：`F:/huolong/huolong`（开发分支 `anti`，最终合并同步 `main`）。
+- **永久固定 4 角色协作模式**（工作一点没少，只是 bot 少了）：**项目经理（攉龙大王）**、**技术经理**（测试+审查+验收）、**开发**（服务端+安全+AI，原「后端」更名）、**前端**（前端开发+页面设计+美术视觉）；所有 `plan`、调度与汇报统一使用该 4 角色称呼。
+- 仓库路径：`F:/huolong/huolong`（开发分支 `anti`；合并 `main` 须 owner 明确告知）。
 - **双项目绝对隔离铁律**：**`huolong`（`F:/huolong/huolong`，攉龙大王负责）** 与 **`jinyong`（`F:\dream\jinyong`，金庸大王负责）** 是两个**完全独立**的项目！每次开工前必核对任务头标注的项目名与绝对路径，严禁混用代码、文档、规矩、数据库、分支或把一个项目的需求/修改带入另一个项目。
 
 ## 2. 协作与文件归属
@@ -53,5 +54,5 @@ description: huolong（攉龙游戏中心）全员通用项目规范、红线、
   - 手机端画面测试（改 UI/前端必跑）：`npm run test:mobile`
   - 全量回归：`npm run verify`
   - 依赖审计：`npm audit --omit=dev`
-- **Git 管控铁律（全员必守）**：**除攉龙大王外，其他所有 bot 严禁执行任何 git 命令写操作（`add`/`commit`/`push`/`merge`/`checkout`/`reset`/`stash` 等）**。正确流程：任务完成且本地自检通过 → 项目测试与安全核验 → **技术经理验收通过** → **由攉龙大王统一执行** `git add -A` → `git commit` → `git push`（`anti`）→ 合并 `main` 并 `git push origin main` → 切回 `anti` → 最后由攉龙大王向 owner 汇报。
+- **Git 管控铁律（全员必守）**：**除攉龙大王外，其他所有 bot 严禁执行任何 git 命令写操作（`add`/`commit`/`push`/`merge`/`checkout`/`reset`/`stash` 等）**。正确流程：任务完成且本地自检通过 → **技术经理验收通过** → **由攉龙大王统一执行** `git add` → `git commit` → `git push origin anti`；**合并 `main` 必须等 owner 明确告知**（owner 不提就只 push `anti`、不合并 `main`）→ 最后由攉龙大王向 owner 汇报。
 - `data/huolong.db` 属私有开发库，正式提交前需确保无未落盘 WAL 增量，不要把 `-wal`/`-shm`/临时日志提交进仓库。

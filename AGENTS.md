@@ -52,14 +52,15 @@
 - **2026-12-05 / 12-16**：AI 生成的报告/计划文档统一放项目根目录，按需保留或删除；根目录仅保留 `README.md` 一份最详细功能说明（原 `deploy/FEATURES.md` 已并入删除），功能改动必须同步 `README.md` 与 `CHANGELOG.md`。
 - **2026-12-11**：任何代码/配置改动必须执行测试验证；技术方案与依赖坚持安全可靠（定期 `npm audit`）；文档与回复简洁直观，改功能同步 `README.md`、`CHANGELOG.md`、`DATABASE.md`、`DEPLOY.md` 与 `deploy/` 模板。
 - **2026-12-12 / 12-16**：改后端必须同步检查全部前端页面与脚本；所有 AI 成员开工前充分读 `README.md`、`DATABASE.md` 与核心源码，不盲改；每轮完成后由**技术经理**全量文件把关。
-- **2026-12-16**：文件写完后默认直接落地并自行完成回归验收；原「信息收集与产品方向研究员」更名「游戏策划」；设「用户体验官」（尤其 4 套主题适配）。
-- **2026-12-17**：迭代不得有测试未通过（`lint`/`test:rules`/`test:mobile`/`verify`/`npm audit --omit=dev` 全绿）；权限红线（普通管理员仅 VIP，其余归超管）；设「网络安全与反外挂工程师」；VIP 提示 = `hint-ai.js` 三层军师引擎，严禁偷看隐藏手牌或未公开底牌；收尾/换机前自动同步全量文档与长期记忆、清理临时文件、核对 `git status`。
+- **2026-12-16**：文件写完后默认直接落地并自行完成回归验收；原「信息收集与产品方向研究员」更名「游戏策划」（已于阶段 82 并入现役 4 角色）；设「用户体验官」（尤其 4 套主题适配）（已于阶段 82 并入现役 4 角色）。
+- **2026-12-17**：迭代不得有测试未通过（`lint`/`test:rules`/`test:mobile`/`verify`/`npm audit --omit=dev` 全绿）；权限红线（普通管理员仅 VIP，其余归超管）；设「网络安全与反外挂工程师」（已于阶段 82 并入现役 4 角色）；VIP 提示 = `hint-ai.js` 三层军师引擎，严禁偷看隐藏手牌或未公开底牌；收尾/换机前自动同步全量文档与长期记忆、清理临时文件、核对 `git status`。
 - **2026-12-18**：AI/出牌策略优化必须做多版本复式发牌对比（`npm run test:ai-bench`）并核查服务端全部机器人/托管/提示入口 100% 接入。
-- **2026-12-19**：原 `run.bat` / `save-plan.bat` 已停用移除，统一由 Orca 团队（攉龙大王统筹 → 执行团队 → 技术经理验收 → 攉龙大王同步 Git）推进；复用 `app/scripts/` 等既有工具，禁止未经确认安装外部脚本；Orca 团队 Git 管控（仅攉龙大王可 git 写）；跨设备免重复持久化（规矩固化在 `AGENTS.md` 与 `docs/team-skills/`）；技术经理全量把关不跳文件；双项目经理共享下属 Bot（huolong 阶段 82 起精简为 3 角色编制：前端=开发+页面设计+美术、后端=服务端+安全+AI、技术经理=测试+审查+验收；工作一点没少，只是 bot 少了；huolong 攉龙大王 / jinyong 金庸大王，严格隔离项目）；疑难或低收益主动请教技术经理，不静默放宽门槛；外挂检测与数据库防护归后端；设计规范参考 `DESIGN.md`；负责人只对接攉龙大王；大厅重构 P0 + 美术视觉升级优先。
+- **2026-12-19**：原 `run.bat` / `save-plan.bat` 已停用移除，统一由 Orca 团队（攉龙大王统筹 → 执行团队 → 技术经理验收 → 攉龙大王同步 Git）推进；复用 `app/scripts/` 等既有工具，禁止未经确认安装外部脚本；Orca 团队 Git 管控（仅攉龙大王可 git 写）；跨设备免重复持久化（规矩固化在 `AGENTS.md` 与 `docs/team-skills/`）；技术经理全量把关不跳文件；双项目经理共享下属 Bot（huolong 自阶段 82 起固定 4 角色：项目经理（攉龙大王）、技术经理=测试+审查+验收、开发=服务端+安全+AI（原「后端」更名）、前端=前端开发+页面设计+美术视觉；工作一点没少，只是 bot 少了；huolong 攉龙大王 / jinyong 金庸大王，严格隔离项目）；疑难或低收益主动请教技术经理，不静默放宽门槛；外挂检测与数据库防护归开发；设计规范参考 `DESIGN.md`；负责人只对接攉龙大王；大厅重构 P0 + 美术视觉升级优先。
 - **2026-12-21**：阶段 80 多 Bot 协作与调度铁律见第七节。
-- **2026-12-21**：阶段 82 编制精简为 3 主力角色（工作一点没少，只是 bot 少了）——前端（前端开发 + 页面设计 + 美术视觉）、后端（服务端 + 安全 + AI）、技术经理（测试 + 审查 + 验收）；`docs/team-skills/` 由 10 套精简为 4 套（`huolong-rules`、`huolong-frontend-ui`、`huolong-dev-ai`、`huolong-tech-review`），旧 6 套目录已删除；外部 Skill 仅允许只读发现，严禁 Agent 自动执行安装命令。
+- **2026-12-21**：阶段 82 编制精简为固定 4 角色（工作一点没少，只是 bot 少了）——项目经理（攉龙大王）、技术经理（测试 + 审查 + 验收）、开发（服务端 + 安全 + AI，原「后端」更名）、前端（前端开发 + 页面设计 + 美术视觉）；`docs/team-skills/` 由 10 套精简为 4 套（`huolong-rules`、`huolong-frontend-ui`、`huolong-dev-ai`、`huolong-tech-review`），旧 6 套目录已删除；外部 Skill 仅允许只读发现，严禁 Agent 自动执行安装命令。
 - **2026-12-21**：汇报任务进度一律用图表（Orca inline visual HTML 图表），并标注**总进度**（如已完成/返修中/待办的占比与整体百分比），不要只发纯文字。
 - **2026-12-21**：登录**只接受 bcrypt 加盐哈希**（`$2a$/$2b$/$2y$`），不恢复 legacy 无盐 SHA-256 兼容分支；旧 SHA-256 账号需重置密码方可登录。
+- **2026-12-23**：永久固定 4 角色协作模式（工作一点没少，只是 bot 少了）：**项目经理（攉龙大王）**、**技术经理**（测试+审查+验收）、**开发**（服务端+安全+AI，原「后端」更名）、**前端**（前端开发+页面设计+美术视觉）；所有 `plan`、调度与汇报统一使用该 4 角色称呼。
 
 ## 七、多 Bot 协作与调度铁律（阶段 80 固化）
 
@@ -72,14 +73,14 @@
 
 > 全员 Skill 源文件版本化保存在 `docs/team-skills/<skill>/SKILL.md`（换机 `git pull` 即恢复；开发流程与 AI 出牌规范并入对应 SKILL）。
 
-> 阶段 82 起编制精简为 **3 个主力角色**（**工作一点没少，只是 bot 少了**）：前端（前端开发 + 页面设计 + 美术视觉）、后端（服务端 + 安全 + AI）、技术经理（测试 + 审查 + 验收）；攉龙大王任项目经理，调度规则见第七节与 `docs/team-skills/huolong-rules/SKILL.md`。Skill 索引共 4 套：
+> 阶段 82 起编制精简、自 2026-12-23 起永久固定 **4 角色协作模式**（**工作一点没少，只是 bot 少了**）：**项目经理（攉龙大王）**、**技术经理**（测试 + 审查 + 验收）、**开发**（服务端 + 安全 + AI，原「后端」更名）、**前端**（前端开发 + 页面设计 + 美术视觉）；调度规则见第七节与 `docs/team-skills/huolong-rules/SKILL.md`。Skill 索引共 4 套：
 
 | 角色 | 对应 `docs/team-skills/`（必读） | 必读 `.md`（单一权威源） | 按需参考 |
 | --- | --- | --- | --- |
-| **攉龙大王**（项目经理） | `huolong-rules` | `AGENTS.md`、`README.md`、`CHANGELOG.md`、`DESIGN.md`、`docs/plan.md`（如有） | 全部 `.md` 与 3 套角色 SKILL |
-| **前端**（前端开发 + 页面设计 + 美术视觉） | `huolong-rules`、`huolong-frontend-ui` | `AGENTS.md`、`README.md`、`DESIGN.md` | 四款游戏 `rules.md`、`CHANGELOG.md`、`DATABASE.md`、`huolong-tech-review` |
-| **后端**（服务端 + 安全 + AI） | `huolong-rules`、`huolong-dev-ai` | `AGENTS.md`、`README.md`、`DATABASE.md`、`docs/plan.md`（如有）、`app/games/huolong/rules.md` | `CHANGELOG.md`、`DEPLOY.md`、三款棋类 `rules.md`、`huolong-tech-review` |
+| **项目经理（攉龙大王）** | `huolong-rules` | `AGENTS.md`、`README.md`、`CHANGELOG.md`、`DESIGN.md`、`docs/plan.md`（如有） | 全部 `.md` 与 3 套角色 SKILL |
 | **技术经理**（测试 + 审查 + 验收） | `huolong-rules`、`huolong-tech-review` | `AGENTS.md`、`README.md`、`DATABASE.md`、`DEPLOY.md`、`CHANGELOG.md`、`docs/plan.md`（如有） | 四款游戏 `rules.md`、`huolong-dev-ai`、`huolong-frontend-ui` |
+| **开发**（服务端 + 安全 + AI） | `huolong-rules`、`huolong-dev-ai` | `AGENTS.md`、`README.md`、`DATABASE.md`、`docs/plan.md`（如有）、`app/games/huolong/rules.md` | `CHANGELOG.md`、`DEPLOY.md`、三款棋类 `rules.md`、`huolong-tech-review` |
+| **前端**（前端开发 + 页面设计 + 美术视觉） | `huolong-rules`、`huolong-frontend-ui` | `AGENTS.md`、`README.md`、`DESIGN.md` | 四款游戏 `rules.md`、`CHANGELOG.md`、`DATABASE.md`、`huolong-tech-review` |
 
 ### 团队通用准则（全员适用）
 
@@ -90,16 +91,16 @@
 5. **汇报格式**：改动文件清单 → 验证命令与结果 → 未完成项/风险；只报事实、简洁、不夸大。
 6. **规范位置**：审查清单、验收格式、安全验收项与全套验证流程见 `docs/team-skills/huolong-tech-review/SKILL.md`；前端开发 + 页面设计 + 美术视觉规范见 `docs/team-skills/huolong-frontend-ui/SKILL.md`；服务端安全红线、攉龙 AI 出牌 4 条核心原则与基准对比规范见 `docs/team-skills/huolong-dev-ai/SKILL.md`。
 
-### 现役 3 角色分工（职责速览 · 阶段 82 起）
+### 现役固定 4 角色分工（职责速览 · 阶段 82 起固定）
 
-> **工作一点没少，只是 bot 少了。** 原 7 个细分岗位的全部工作一项未删减，合并为 3 个主力角色；攉龙大王任项目经理（不占 3 主力角色名额）。
+> **工作一点没少，只是 bot 少了。** 原 7 个细分岗位的全部工作一项未删减，合并为固定 4 角色；所有 `plan`、调度与汇报统一使用该 4 角色称呼。
 
 | 角色 | 负责范围 | 核心职责（承接原岗位） |
 | --- | --- | --- |
-| **攉龙大王**（项目经理） | 全局 | 唯一对接负责人；需求策划与拆解、定契约与独占文件、调度流水线、验收并同步 Git（验收后只 push `anti`；合并 `main` 须 owner 明确告知） |
-| **前端**（前端开发 + 页面设计 + 美术视觉） | `app/public/` 全部 HTML、交互 JS 与 CSS，各页 `<style>`、牌面/图片/动图、`CDN_BASE_URL` 适配 | 前端功能开发 + 页面设计 + 美术视觉（承接原前端、美术与用户体验走查职责）；前后端契约对齐、断线恢复/防连点、XSS 转义、4 套主题与 375px 适配、国风质感与牌面 ≤15KB、不破坏 DOM/JS |
-| **后端**（服务端 + 安全 + AI） | `app/server.js`、`app/shared/`、`app/games/`（含 AI）、`app/engines/`、`app/scripts/`、`deploy/` 安全配置 | 服务端逻辑 + 数据安全 + 防作弊 + AI 算法（承接原后端开发、安全与反外挂职责）；并发/重连/SQLite 事务、限流防 OOM、零信任入参、bcrypt 唯一哈希、防透视、外挂检测、数据库防护、攉龙 AI |
+| **项目经理（攉龙大王）** | 全局 | 唯一对接负责人；需求策划与拆解、定契约与独占文件、调度流水线、验收并同步 Git（验收后只 push `anti`；合并 `main` 须 owner 明确告知） |
 | **技术经理**（测试 + 审查 + 验收） | 全局所有文件 | 全量文件审查（严禁跳过）、架构决策、最终技术验收、测试与质量保障（承接原测试与技术经理职责）、疑难解答；严禁假通过 |
+| **开发**（服务端 + 安全 + AI） | `app/server.js`、`app/shared/`、`app/games/`（含 AI）、`app/engines/`、`app/scripts/`、`deploy/` 安全配置 | 服务端逻辑 + 数据安全 + 防作弊 + AI 算法（承接原后端开发、安全与反外挂职责，原「后端」统一更名「开发」）；并发/重连/SQLite 事务、限流防 OOM、零信任入参、bcrypt 唯一哈希、防透视、外挂检测、数据库防护、攉龙 AI |
+| **前端**（前端开发 + 页面设计 + 美术视觉） | `app/public/` 全部 HTML、交互 JS 与 CSS，各页 `<style>`、牌面/图片/动图、`CDN_BASE_URL` 适配 | 前端功能开发 + 页面设计 + 美术视觉（承接原前端、美术与用户体验走查职责）；前后端契约对齐、断线恢复/防连点、XSS 转义、4 套主题与 375px 适配、国风质感与牌面 ≤15KB、不破坏 DOM/JS |
 
 ## 九、Orca 双模型协同（沿用）
 

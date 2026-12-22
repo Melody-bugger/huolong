@@ -1,23 +1,23 @@
 ---
 name: huolong-dev-ai
-description: huolong 后端、服务端安全与攉龙 AI 开发规范。包含服务端并发/SQLite/重连稳定性、零信任入参/bcrypt 唯一哈希/防透视/限流/Session 哈希入库等安全红线、poker-ai 四大核心原则、基准对比与训练/推理一致性守则。
+description: huolong 开发（服务端 + 安全 + AI）开发规范。包含服务端并发/SQLite/重连稳定性、零信任入参/bcrypt 唯一哈希/防透视/限流/Session 哈希入库等安全红线、poker-ai 四大核心原则、基准对比与训练/推理一致性守则。
 ---
 
-# huolong 后端、服务端安全与 AI 开发规范
+# huolong 开发（服务端 + 安全 + AI）开发规范
 
 > 本 SKILL 已合并原 `poker-ai`、`dev-workflow` 与 `huolong-security` 的核心条目（原独立说明文件已删除）。
-> 岗位定位：**负责服务端 + 安全 + AI**（原「项目开发 + 网络安全」合一）。
+> 岗位定位：**开发**（服务端 + 安全 + AI；原「项目开发 + 网络安全」合一，原「后端」统一更名「开发」）。团队固定 4 角色：项目经理（攉龙大王）、技术经理、开发、前端。
 
 ## 0. 负责范围
 - `app/server.js`、`app/shared/`（`db.js` / `index.js` / `logger.js` / `security.js`）、`app/games/`（攉龙与围棋/中国象棋/五子棋规则及 AI）、`app/engines/`、`app/scripts/`、`deploy/` 安全配置。
 - 新增页面/静态目录时须在服务端注册路由并设置合理缓存头；先读后改，不越界改动前端或 CSS 文件。
 - 服务端安全与外挂检测：`security.js` 风险计分引擎与自动强踢、安全中间件与 WS 升级守卫、各游戏服务端防作弊、管理后台安全审计。
 
-## 1. 后端工程准则
+## 1. 服务端工程准则
 - 重点保障多人并发写入、抢房竞争、4 人局单人/多人反复掉线重连、准备阶段断线不丢座、`reconnectState` 竞态、高频刷包限流与防 OOM。
 - SQLite（`node:sqlite`，默认库 `~/.huolong-data/huolong.db`）：保持 WAL 模式，并发写入使用 `BEGIN IMMEDIATE` 事务并妥善处理 `busy`。
 - 严格执行三级角色权限（`superadmin > admin > user`）与 VIP 边界；日志严禁打印明文密码/Token。
-- 改后端接口/WS 协议/字段/表结构时，必须在汇报中列出**「接口/字段变更清单」**以便前端与文档同步。
+- 改服务端接口/WS 协议/字段/表结构时，必须在汇报中列出**「接口/字段变更清单」**以便前端与文档同步。
 - **收尾校验流（verify-and-commit）**：改完代码后按顺序运行 `npm run lint` → `npm run test:rules` → `npm run verify`，全部通过后才更新文档（`CHANGELOG.md`、`README.md`，按需 `DATABASE.md` / `DEPLOY.md` / `deploy/` 模板）并输出 `git diff --stat` 确认改动范围；禁止跳过任何一步校验直接提交（Git 提交由攉龙大王统一执行）。
 
 ## 2. 服务端安全开发红线（原 `huolong-security` 吸收）
