@@ -768,6 +768,7 @@ const { EventEmitter } = require('events');
     worker._waiting = null;
     worker._lastWinratePct = null;
     worker._queue = undefined;
+    worker._cmdSeq = 0;
     const sentCmds = [];
     worker.send = (cmd) => { sentCmds.push(cmd); };
     const emptyBoard = Array.from({ length: 19 }, () => Array(19).fill(0));
@@ -775,23 +776,23 @@ const { EventEmitter } = require('events');
     const p2 = worker.bestMove(emptyBoard, 2, []);
     await new Promise(r => setImmediate(r));
     assert.strictEqual(
-      sentCmds.filter(c => c.startsWith('genmove')).length,
+      sentCmds.filter(c => c.includes(' genmove ')).length,
       1,
       '第一次请求未返回前第二次 genmove 必须排队'
     );
     assert.strictEqual(typeof worker._waiting, 'function', '第一次请求应注册等待回调');
     worker._handleLine('winrate 60%');
-    worker._handleLine('= D4');
+    worker._handleLine('=1 D4');
     const r1 = await p1;
     assert.deepStrictEqual(r1, { row: 15, col: 3, score: null, winratePct: 60 }, '第一次应收到 D4 与 60% 胜率');
     await new Promise(r => setImmediate(r));
     assert.strictEqual(
-      sentCmds.filter(c => c.startsWith('genmove')).length,
+      sentCmds.filter(c => c.includes(' genmove ')).length,
       2,
       '第一次完成后第二次 genmove 才发送'
     );
     assert.strictEqual(typeof worker._waiting, 'function', '第二次请求应注册新的等待回调');
-    worker._handleLine('= Q16');
+    worker._handleLine('=2 Q16');
     const r2 = await p2;
     assert.deepStrictEqual(r2, { row: 3, col: 15, score: null, winratePct: null }, '第二次应收到 Q16 且不被第一次胜率污染');
     assert.notDeepStrictEqual(r1, r2, '两次响应必须各自独立');
@@ -925,14 +926,15 @@ const { EventEmitter } = require('events');
       worker._waiting = null;
       worker._lastWinratePct = null;
       worker._queue = undefined;
+      worker._cmdSeq = 0;
       const sentCmds = [];
       worker.send = (cmd) => { sentCmds.push(cmd); };
       const emptyBoard = Array.from({ length: 19 }, () => Array(19).fill(0));
       const p1 = worker.bestMove(emptyBoard, 1, []);
       const p2 = worker.bestMove(emptyBoard, 2, []);
       await new Promise(r => setImmediate(r));
-      assert.strictEqual(sentCmds.filter(c => c.startsWith('genmove')).length, 1, '第一次 genmove 应已发送');
-      worker._handleLine('= ');
+      assert.strictEqual(sentCmds.filter(c => c.includes(' genmove ')).length, 1, '第一次 genmove 应已发送');
+      worker._handleLine('=1 ');
       let guardTimer;
       let r1;
       try {
@@ -948,18 +950,126 @@ const { EventEmitter } = require('events');
       assert.strictEqual(r1, null, '空 = 后超时应返回 null');
       await new Promise(r => setImmediate(r));
       assert.strictEqual(
-        sentCmds.filter(c => c.startsWith('genmove')).length,
+        sentCmds.filter(c => c.includes(' genmove ')).length,
         2,
         '第一次超时结束后第二次 genmove 应发送'
       );
       assert.strictEqual(typeof worker._waiting, 'function', '第二次请求应注册新的等待回调');
-      worker._handleLine('= Q16');
+      worker._handleLine('=2 Q16');
       const r2 = await p2;
       assert.deepStrictEqual(r2, { row: 3, col: 15, score: null, winratePct: null }, '排队的第二次请求应正常收到 Q16');
       assert.strictEqual(worker._waiting, null, '结束后 _waiting 应恢复为 null');
     } finally {
       katagoEngine.updateConfig({ timeoutSec: originalTimeoutSec });
     }
+  });
+
+  await runAsyncTest('KataGo 坐标与 pass 边界：非法坐标返回 null、R16 合法、越界 coordToGtp 返回 pass', async () => {
+    const katagoEngine = require('../engines/katago');
+    assert.strictEqual(typeof katagoEngine.gtpToCoord, 'function', '应导出 gtpToCoord');
+    assert.strictEqual(typeof katagoEngine.coordToGtp, 'function', '应导出 coordToGtp');
+    assert.strictEqual(katagoEngine.gtpToCoord('?NaN'), null, '?NaN 必须返回 null');
+    assert.strictEqual(katagoEngine.gtpToCoord('I10'), null, '跳过 I 列，I10 必须返回 null');
+    assert.strictEqual(katagoEngine.gtpToCoord('A20'), null, 'A20 越界必须返回 null');
+    assert.strictEqual(katagoEngine.gtpToCoord('pass'), null, 'pass 必须返回 null');
+    assert.strictEqual(katagoEngine.gtpToCoord('PASS'), null, '大写 PASS 必须返回 null');
+    assert.strictEqual(katagoEngine.gtpToCoord('resign'), null, 'resign 必须返回 null');
+    assert.strictEqual(katagoEngine.gtpToCoord(''), null, '空字符串必须返回 null');
+    assert.strictEqual(katagoEngine.gtpToCoord('A0'), null, 'A0 非法行号必须返回 null');
+    assert.strictEqual(katagoEngine.gtpToCoord('U1'), null, 'U 列越界必须返回 null');
+    const r16 = katagoEngine.gtpToCoord('R16');
+    assert.ok(r16 && Number.isInteger(r16.row) && Number.isInteger(r16.col), 'R16 应返回合法 {row,col}');
+    assert.deepStrictEqual(r16, { row: 3, col: 16 }, 'R16 应换算为 {row:3,col:16}');
+    assert.strictEqual(katagoEngine.coordToGtp(r16.row, r16.col), 'R16', 'coordToGtp 与 gtpToCoord 应可往返');
+    assert.strictEqual(katagoEngine.coordToGtp(undefined, undefined), 'pass', 'undefined 坐标不得产出 ?NaN');
+    assert.strictEqual(katagoEngine.coordToGtp(NaN, 1), 'pass', 'NaN 坐标应返回 pass');
+    assert.strictEqual(katagoEngine.coordToGtp(-1, 0), 'pass', '负数行越界应返回 pass');
+    assert.strictEqual(katagoEngine.coordToGtp(0, 19), 'pass', '列越界应返回 pass');
+    assert.strictEqual(katagoEngine.coordToGtp(0, 8), 'J19', '第 9 列 col=8 应编码为 J 列而非非法 I');
+    assert.strictEqual(katagoEngine.coordToGtp(9, 8), 'J10', '内部 (9,8) 应编码为 J10');
+    assert.deepStrictEqual(katagoEngine.gtpToCoord('J10'), { row: 9, col: 8 }, 'J10 应解析为 {row:9,col:8}');
+    assert.strictEqual(katagoEngine.coordToGtp(9, 7), 'H10');
+    assert.strictEqual(katagoEngine.coordToGtp(9, 9), 'K10');
+    let roundTripCount = 0;
+    for (let row = 0; row < 19; row++) {
+      for (let col = 0; col < 19; col++) {
+        const gtp = katagoEngine.coordToGtp(row, col);
+        assert.notStrictEqual(gtp, 'pass', `(${row},${col}) 应编码为合法 GTP 坐标`);
+        assert.ok(!gtp.includes('I'), `(${row},${col}) 不得编码为非法 I 列: ${gtp}`);
+        assert.deepStrictEqual(katagoEngine.gtpToCoord(gtp), { row, col }, `(${row},${col}) -> ${gtp} 往返应一致`);
+        roundTripCount++;
+      }
+    }
+    assert.strictEqual(roundTripCount, 361, '19x19 共 361 个交叉点全量往返应全部通过');
+  });
+
+  await runAsyncTest('KataGo GTP 命令 ID 防串台：残留 = / = D14 被跳过，两次 findBestMove 各自精准返回 D15 与 E15', async () => {
+    const katagoEngine = require('../engines/katago');
+    const worker = Object.create(katagoEngine.KataGoProcess.prototype);
+    worker._boot = Promise.resolve();
+    worker.ready = true;
+    worker._waiting = null;
+    worker._lastWinratePct = null;
+    worker._queue = undefined;
+    worker._cmdSeq = 0;
+    const sentCmds = [];
+    worker.send = (cmd) => { sentCmds.push(cmd); };
+    const emptyBoard = Array.from({ length: 19 }, () => Array(19).fill(0));
+    const history = [
+      { color: 1, row: undefined, col: undefined, pass: true },
+      { color: 2, row: 3, col: 3 }
+    ];
+
+    const p1 = worker.bestMove(emptyBoard, 1, history);
+    const p2 = worker.bestMove(emptyBoard, 2, []);
+    let p1Settled = false;
+    p1.then(() => { p1Settled = true; });
+    await new Promise(r => setImmediate(r));
+
+    assert.ok(sentCmds.includes('play black pass'), '历史 pass 必须重放为 play black pass');
+    assert.ok(sentCmds.includes('play white D16'), '普通历史落子应重放为合法 GTP 坐标');
+    assert.ok(!sentCmds.some(c => c.includes('?NaN') || /undefined|NaN/.test(c)), '发送给 KataGo 的命令不得包含 ?NaN/undefined/NaN');
+    assert.ok(sentCmds.includes('1 genmove black'), '第一次 genmove 应带递增命令 ID 1');
+    assert.strictEqual(sentCmds.filter(c => c.includes(' genmove ')).length, 1, '第二次 genmove 应排队等待');
+
+    worker._handleLine('=');
+    worker._handleLine('= ');
+    worker._handleLine('= D14');
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(p1Settled, false, '无 ID 残留回包不得提前结算第一次请求');
+
+    worker._handleLine('=1 D15');
+    const r1 = await p1;
+    assert.deepStrictEqual(r1, { row: 4, col: 3, score: null, winratePct: null }, '第一次应精准返回 D15');
+
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(sentCmds.filter(c => c.includes(' genmove ')).length, 2, '第一次完成后第二次 genmove 应发送');
+    assert.ok(sentCmds.includes('2 genmove white'), '第二次 genmove 应带递增命令 ID 2');
+    assert.strictEqual(typeof worker._waiting, 'function', '第二次请求应注册新的等待回调');
+
+    worker._handleLine('= D14');
+    worker._handleLine('=2 E15');
+    const r2 = await p2;
+    assert.deepStrictEqual(r2, { row: 4, col: 4, score: null, winratePct: null }, '第二次应精准返回 E15');
+    assert.notDeepStrictEqual(r1, r2, '两次响应不得串台');
+    assert.strictEqual(katagoEngine.coordToGtp(r1.row, r1.col), 'D15');
+    assert.strictEqual(katagoEngine.coordToGtp(r2.row, r2.col), 'E15');
+    assert.strictEqual(worker._waiting, null, '结算后 _waiting 应恢复为 null');
+
+    const replayWorker = Object.create(katagoEngine.KataGoProcess.prototype);
+    replayWorker._boot = Promise.resolve();
+    replayWorker.ready = true;
+    replayWorker._waiting = null;
+    replayWorker._lastWinratePct = null;
+    replayWorker._queue = undefined;
+    replayWorker._cmdSeq = 0;
+    replayWorker.send = () => {};
+    const p3 = replayWorker.bestMove(emptyBoard, 1, []);
+    await new Promise(r => setImmediate(r));
+    replayWorker._handleLine('? unknown command');
+    const r3 = await p3;
+    assert.strictEqual(r3, null, '历史重放阶段无 ID 的 ? 回包应显式失败返回 null 回退内置 AI');
+    assert.strictEqual(replayWorker._waiting, null, '无 ID ? 失败结算后 _waiting 应恢复为 null');
   });
 
   try { require('../shared').users.closeStore(); } catch (_) {}

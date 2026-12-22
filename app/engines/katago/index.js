@@ -163,20 +163,23 @@ function getStatus() {
  * 内部: row 0-18, col 0-18
  */
 function gtpToCoord(gtp) {
-  if (!gtp || gtp === 'pass') return null;
-  if (gtp === 'resign') return null;
-
-  const col = gtp.charCodeAt(0) - 'A'.charCodeAt(0);
-  const row = parseInt(gtp.slice(1)) - 1;
-
-  // GTP 跳过 I，所以实际列需要调整
-  const actualCol = col > 'I'.charCodeAt(0) - 'A'.charCodeAt(0) ? col - 1 : col;
-
-  return { row: BOARD_SIZE - 1 - row, col: actualCol };
+  if (!gtp) return null;
+  const s = String(gtp).trim().toUpperCase();
+  if (s === 'PASS' || s === 'RESIGN') return null;
+  if (!/^[A-HJ-T](1[0-9]|[1-9])$/.test(s)) return null; // 跳过 I，仅限 1..19
+  const col = s.charCodeAt(0) - 65;
+  const row = parseInt(s.slice(1), 10) - 1;
+  const actualCol = col > 8 ? col - 1 : col;
+  const r = BOARD_SIZE - 1 - row;
+  if (r < 0 || r >= BOARD_SIZE || actualCol < 0 || actualCol >= BOARD_SIZE) return null;
+  return { row: r, col: actualCol };
 }
 
 function coordToGtp(row, col) {
-  const actualCol = col > 8 ? col + 1 : col;  // 跳过 I
+  if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) {
+    return 'pass';
+  }
+  const actualCol = col >= 8 ? col + 1 : col;  // 跳过 I
   const colLetter = String.fromCharCode('A'.charCodeAt(0) + actualCol);
   const rowNumber = BOARD_SIZE - row;
   return `${colLetter}${rowNumber}`;
@@ -200,10 +203,11 @@ function extractWinratePct(line) {
 function movesToGtp(board, moveHistory) {
   const moves = [];
   for (const m of moveHistory) {
-    if (m.color === 1) {
-      moves.push(`black ${coordToGtp(m.row, m.col)}`);
+    const color = m.color === 1 ? 'black' : 'white';
+    if (m.pass || !Number.isInteger(m.row) || !Number.isInteger(m.col)) {
+      moves.push(`${color} pass`);
     } else {
-      moves.push(`white ${coordToGtp(m.row, m.col)}`);
+      moves.push(`${color} ${coordToGtp(m.row, m.col)}`);
     }
   }
   return moves;
@@ -216,6 +220,7 @@ class KataGoProcess {
     this.proc = null;
     this.buf = '';
     this.ready = false;
+    this._cmdSeq = 0;
     this._boot = this._start();
   }
 
@@ -369,8 +374,11 @@ class KataGoProcess {
 
     for (const m of moveHistory) {
       const color = m.color === 1 ? 'black' : 'white';
-      const gtpCoord = coordToGtp(m.row, m.col);
-      this.send(`play ${color} ${gtpCoord}`);
+      if (m.pass || !Number.isInteger(m.row) || !Number.isInteger(m.col)) {
+        this.send(`play ${color} pass`);
+      } else {
+        this.send(`play ${color} ${coordToGtp(m.row, m.col)}`);
+      }
     }
   }
 
@@ -398,8 +406,11 @@ class KataGoProcess {
 
       for (const m of moveHistory) {
         const c = m.color === 1 ? 'black' : 'white';
-        const gtpCoord = coordToGtp(m.row, m.col);
-        this.send(`play ${c} ${gtpCoord}`);
+        if (m.pass || !Number.isInteger(m.row) || !Number.isInteger(m.col)) {
+          this.send(`play ${c} pass`);
+        } else {
+          this.send(`play ${c} ${coordToGtp(m.row, m.col)}`);
+        }
       }
 
       // 生成走法
@@ -407,12 +418,14 @@ class KataGoProcess {
       this._lastWinratePct = null;
       const origWaiting = this._waiting;
       let timeoutTimer = null;
+      if (!Number.isInteger(this._cmdSeq)) this._cmdSeq = 0;
+      const id = ++this._cmdSeq;
+      const idRespRe = new RegExp(`^([=?])${id}(?:\\s+(.*))?$`);
 
       try {
-        this.send(`genmove ${side}`);
+        this.send(`${id} genmove ${side}`);
 
         const result = await new Promise((resolve) => {
-          const deadline = TIMEOUT_MS > 0 ? Date.now() + TIMEOUT_MS : Infinity;
           let settled = false;
           let waitingForMove = false; // 标记是否在等待下一行的落子位置
 
@@ -423,6 +436,7 @@ class KataGoProcess {
               clearTimeout(timeoutTimer);
               timeoutTimer = null;
             }
+            this._waiting = null;
             resolve(value);
           };
 
@@ -431,40 +445,53 @@ class KataGoProcess {
             const wr = extractWinratePct(line);
             if (wr != null) this._lastWinratePct = wr;
 
-            // 跳过空行和 = 开头的空响应
             const trimmed = line.trim();
             if (!trimmed) return;
 
-            // 精简日志：只在收到结果时打印
-            const isResponse = line.startsWith('=') || (trimmed && !line.startsWith('?'));
-
-            if (line.startsWith('=')) {
-              const move = line.slice(1).trim();
-              if (move === 'resign' || move === 'pass') {
-                finish(null);
-              } else if (move) {
-                // 落子位置在同一行
-                const coord = gtpToCoord(move);
-                if (isResponse) console.log(`[KataGo] 结果: ${move}`);
-                finish(coord ? { ...coord, score: null, winratePct: this._lastWinratePct } : null);
-              } else {
-                // 落子位置在下一行，继续等待
-                waitingForMove = true;
-              }
-            } else if (waitingForMove && trimmed) {
-              // 这是落子位置
+            if (waitingForMove) {
+              // 跳过其他命令的残留回包，真正的落子位置单独占一行
+              if (/^=\s*$/.test(trimmed) || /^[=?]\d+/.test(trimmed)) return;
               if (trimmed === 'resign' || trimmed === 'pass') {
                 finish(null);
               } else {
                 const coord = gtpToCoord(trimmed);
                 finish(coord ? { ...coord, score: null, winratePct: this._lastWinratePct } : null);
               }
-            } else if (line.startsWith('?')) {
-              console.error(`[KataGo] GTP 错误`);
+              return;
+            }
+
+            // 跳过 clear_board/boardsize/play 等无 ID 的历史回包
+            const m = idRespRe.exec(trimmed);
+            if (!m) {
+              // 无 ID 的 ? 回包说明历史重放命令出错，显式失败回退内置 AI，避免棋盘失步被静默掩盖
+              if (trimmed.startsWith('?') && !/^[=?]\d+/.test(trimmed)) {
+                console.error(`[KataGo] 历史重放 GTP 错误: ${trimmed}`);
+                finish(null);
+              }
+              return;
+            }
+
+            const tag = m[1];
+            const body = (m[2] || '').trim();
+
+            if (tag === '?') {
+              console.error(`[KataGo] GTP 错误: ${trimmed}`);
               finish(null);
-            } else if (TIMEOUT_MS > 0 && Date.now() > deadline) {
-              console.error(`[KataGo] 思考超时`);
+              return;
+            }
+
+            if (!body) {
+              // 落子位置在下一行，继续等待
+              waitingForMove = true;
+              return;
+            }
+
+            const low = body.toLowerCase();
+            if (low === 'resign' || low === 'pass') {
               finish(null);
+            } else {
+              const coord = gtpToCoord(body);
+              finish(coord ? { ...coord, score: null, winratePct: this._lastWinratePct } : null);
             }
           };
 
@@ -478,7 +505,7 @@ class KataGoProcess {
         });
 
         const elapsed = Date.now() - startTime;
-        if (result) {
+        if (result && Number.isInteger(result.row) && Number.isInteger(result.col)) {
           console.log(`[KataGo] 结果: ${coordToGtp(result.row, result.col)} (${elapsed}ms)`);
         } else {
           console.log(`[KataGo] 计算失败`);
@@ -684,5 +711,7 @@ module.exports = {
   updateConfig,
   findBestMove,
   extractWinratePct,
+  gtpToCoord,
+  coordToGtp,
   KataGoProcess
 };
