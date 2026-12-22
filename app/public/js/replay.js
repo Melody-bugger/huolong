@@ -20,6 +20,8 @@
   const GOMOKU_COLS = 'ABCDEFGHIJKLMNO';
   const CN_NUMS = ['九', '八', '七', '六', '五', '四', '三', '二', '一'];
   const BOARD_GAMES = ['gomoku', 'go', 'xiangqi'];
+  const CHART_GAMES = ['go', 'gomoku', 'xiangqi'];
+  const TRIAL_GAMES = ['go', 'gomoku', 'xiangqi'];
 
   let matchData = null;
   let gameType = '';
@@ -41,6 +43,7 @@
   let trialNumbers = null;
   let trialLastMove = null;
   let trialNextColor = 1;
+  let trialSelected = null;
 
   let canvas = null;
   let ctx = null;
@@ -98,6 +101,14 @@
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
   }
 
+  function normalizeEngineScore(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const type = raw.type === 'cp' || raw.type === 'mate' ? raw.type : null;
+    const value = Number(raw.value);
+    if (!type || !Number.isFinite(value)) return null;
+    return { type, value };
+  }
+
   function normalizeEvalHistory(raw) {
     if (!Array.isArray(raw)) return [];
     const byMove = new Map();
@@ -112,7 +123,8 @@
       byMove.set(moveCount, {
         moveCount,
         firstSideWinrate: Math.max(0, Math.min(100, winrate)),
-        scoreLead: toFiniteNumber(entry.scoreLead)
+        scoreLead: toFiniteNumber(entry.scoreLead),
+        score: normalizeEngineScore(entry.score)
       });
     }
     return Array.from(byMove.values()).sort((a, b) => a.moveCount - b.moveCount);
@@ -141,6 +153,7 @@
         moveCount: cur.moveCount,
         firstSideWinrate: cur.firstSideWinrate,
         scoreLead: cur.scoreLead,
+        score: cur.score || null,
         delta,
         bad: prev ? badMoveThreshold(delta) : false
       });
@@ -217,10 +230,72 @@
     return { moves: merged, currentColor, key };
   }
 
+  function normalizeGomokuReplayMove(raw, idx) {
+    if (!raw) return null;
+    const row = Number(raw.row ?? raw.r ?? (Array.isArray(raw) ? raw[0] : -1));
+    const col = Number(raw.col ?? raw.c ?? (Array.isArray(raw) ? raw[1] : -1));
+    let color = Number(raw.color ?? (Array.isArray(raw) ? raw[2] : undefined));
+    if (color !== 1 && color !== 2) color = idx % 2 === 0 ? 1 : 2;
+    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row > 14 || col < 0 || col > 14) return null;
+    return { row, col, color };
+  }
+
+  function buildGomokuAnalyzePayload() {
+    if (gameType !== 'gomoku') return null;
+    const baseStep = trialMode ? trialBaseStep : currentStep;
+    const limit = Math.max(0, Math.min(moves.length, baseStep));
+    const merged = [];
+    for (let i = 0; i < limit; i++) {
+      const mv = normalizeGomokuReplayMove(moves[i], i);
+      if (mv) merged.push(mv);
+    }
+    if (trialMode) {
+      const depth = Math.max(0, Math.min(trialBranch.length, trialDepth));
+      for (let i = 0; i < depth; i++) {
+        const m = trialBranch[i];
+        if (!m) continue;
+        const row = Number(m.row);
+        const col = Number(m.col);
+        if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row > 14 || col < 0 || col > 14) continue;
+        merged.push({ row, col, color: Number(m.color) === 2 ? 2 : 1 });
+      }
+    }
+    const currentColor = merged.length % 2 === 0 ? 1 : 2;
+    const key = `${merged.map((m) => `${m.row},${m.col},${m.color}`).join('|')}#${currentColor}`;
+    return { url: '/api/gomoku/analyze', body: { moves: merged, currentColor }, key };
+  }
+
+  function buildXiangqiAnalyzePayload() {
+    if (gameType !== 'xiangqi') return null;
+    const snap = currentReplaySnapshot();
+    if (!snap || !Array.isArray(snap.board)) return null;
+    const board = snap.board.map((row) => Array.isArray(row) ? row.map((v) => Number(v) || 0) : []);
+    if (board.length !== 10 || board.some((row) => row.length !== 9)) return null;
+    const mc = snap.moveCount != null && Number.isFinite(Number(snap.moveCount))
+      ? Number(snap.moveCount)
+      : (trialMode ? trialBaseStep + trialDepth : currentStep);
+    let currentColor;
+    if (trialMode) currentColor = trialNextColor === 2 ? 2 : 1;
+    else currentColor = (Number.isFinite(mc) ? mc : currentStep) % 2 === 0 ? 1 : 2;
+    const key = `${board.map((row) => row.join(',')).join('|')}#${currentColor}`;
+    return { url: '/api/xiangqi/analyze', body: { board, currentColor }, key };
+  }
+
+  function buildReplayAnalyzePayload() {
+    if (gameType === 'go') {
+      const p = buildGoAnalyzePayload();
+      if (!p) return null;
+      return { url: '/api/go/analyze', body: { moves: p.moves, currentColor: p.currentColor }, key: p.key };
+    }
+    if (gameType === 'gomoku') return buildGomokuAnalyzePayload();
+    if (gameType === 'xiangqi') return buildXiangqiAnalyzePayload();
+    return null;
+  }
+
   function updateReplayAiButton() {
     const btn = document.getElementById('btnAiAnalysis');
     if (!btn) return;
-    const visible = gameType === 'go' && snapshots.length > 0;
+    const visible = CHART_GAMES.includes(gameType) && snapshots.length > 0;
     btn.classList.toggle('hidden', !visible);
     btn.textContent = analysisInFlight ? 'AI 分析中...' : (aiAnalysisEnabled ? '关闭 AI 分析' : '开启 AI 分析');
     btn.setAttribute('aria-pressed', aiAnalysisEnabled ? 'true' : 'false');
@@ -255,7 +330,7 @@
   }
 
   function enableReplayAiAnalysis() {
-    if (gameType !== 'go' || !snapshots.length) return;
+    if (!CHART_GAMES.includes(gameType) || !snapshots.length) return;
     aiAnalysisEnabled = true;
     hoveredCandidate = null;
     lastAnalysisKey = '';
@@ -264,7 +339,7 @@
   }
 
   function scheduleReplayAnalysis(delayMs) {
-    if (!aiAnalysisEnabled || gameType !== 'go' || !snapshots.length) return;
+    if (!aiAnalysisEnabled || !CHART_GAMES.includes(gameType) || !snapshots.length) return;
     clearReplayAnalysisTimer();
     const wait = Number.isFinite(Number(delayMs)) ? Math.max(0, Number(delayMs)) : 200;
     analysisTimer = setTimeout(() => {
@@ -273,9 +348,108 @@
     }, wait);
   }
 
+  function normalizeGomokuPv(rawPv) {
+    if (!Array.isArray(rawPv)) return [];
+    const out = [];
+    for (let i = 0; i < rawPv.length && out.length < 6; i++) {
+      const item = rawPv[i];
+      if (!item) continue;
+      if (typeof item === 'object') {
+        const row = Number(item.row);
+        const col = Number(item.col);
+        if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row > 14 || col < 0 || col > 14) continue;
+        out.push({ row, col, label: typeof item.label === 'string' ? item.label : '' });
+      } else if (typeof item === 'string') {
+        const m = /^([a-oA-O])(\d{1,2})$/.exec(item.trim());
+        if (!m) continue;
+        const col = m[1].toLowerCase().charCodeAt(0) - 97;
+        const num = parseInt(m[2], 10);
+        if (num < 1 || num > 15 || col < 0 || col > 14) continue;
+        out.push({ row: 15 - num, col, label: item.toUpperCase() });
+      }
+    }
+    return out;
+  }
+
+  function normalizeReplayXiangqiPoint(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const row = Number(raw.row);
+    const col = Number(raw.col);
+    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row > 9 || col < 0 || col > 8) return null;
+    return { row, col };
+  }
+
+  function normalizeReplayXiangqiPv(rawPv, fallbackFrom, fallbackTo) {
+    const out = [];
+    if (Array.isArray(rawPv)) {
+      for (let i = 0; i < rawPv.length && out.length < 6; i++) {
+        const m = rawPv[i];
+        if (!m || typeof m !== 'object') continue;
+        const from = normalizeReplayXiangqiPoint(m.from);
+        const to = normalizeReplayXiangqiPoint(m.to);
+        if (!from || !to) continue;
+        out.push({ from, to, uci: typeof m.uci === 'string' ? m.uci : '' });
+      }
+    }
+    if (!out.length && fallbackFrom && fallbackTo) {
+      out.push({ from: fallbackFrom, to: fallbackTo, uci: '' });
+    }
+    return out;
+  }
+
+  function normalizeReplayCandidates(data) {
+    const raw = data && Array.isArray(data.candidates) ? data.candidates : [];
+    if (gameType === 'gomoku') {
+      return raw.filter((c) => {
+        if (!c) return false;
+        const row = Number(c.row);
+        const col = Number(c.col);
+        return Number.isInteger(row) && Number.isInteger(col) && row >= 0 && row < 15 && col >= 0 && col < 15;
+      }).map((c) => ({
+        row: Number(c.row),
+        col: Number(c.col),
+        winratePct: typeof c.winratePct === 'number' && Number.isFinite(c.winratePct) ? c.winratePct : null,
+        score: normalizeEngineScore(c.score),
+        pv: normalizeGomokuPv(c.pv)
+      }));
+    }
+    if (gameType === 'xiangqi') {
+      const out = [];
+      for (let i = 0; i < raw.length; i++) {
+        const c = raw[i];
+        if (!c) continue;
+        const from = normalizeReplayXiangqiPoint(c.from);
+        const to = normalizeReplayXiangqiPoint(c.to);
+        if (!from || !to) continue;
+        out.push({
+          from,
+          to,
+          uci: typeof c.uci === 'string' ? c.uci : '',
+          winratePct: typeof c.winratePct === 'number' && Number.isFinite(c.winratePct) ? c.winratePct : null,
+          score: normalizeEngineScore(c.score),
+          pv: normalizeReplayXiangqiPv(c.pv, from, to)
+        });
+      }
+      return out;
+    }
+    return raw.filter((c) => {
+      if (!c) return false;
+      const row = Number(c.row);
+      const col = Number(c.col);
+      return Number.isInteger(row) && Number.isInteger(col) && row >= 0 && row < 19 && col >= 0 && col < 19;
+    }).map((c) => ({
+      row: Number(c.row),
+      col: Number(c.col),
+      gtp: typeof c.gtp === 'string' ? c.gtp : '',
+      winratePct: typeof c.winratePct === 'number' && Number.isFinite(c.winratePct) ? c.winratePct : null,
+      scoreLead: typeof c.scoreLead === 'number' && Number.isFinite(c.scoreLead) ? c.scoreLead : null,
+      pv: Array.isArray(c.pv) ? c.pv.filter((s) => typeof s === 'string') : []
+    }));
+  }
+
   function requestReplayAnalysis() {
-    if (!aiAnalysisEnabled || gameType !== 'go' || !snapshots.length) return;
-    const payload = buildGoAnalyzePayload();
+    if (!aiAnalysisEnabled || !CHART_GAMES.includes(gameType) || !snapshots.length) return;
+    const payload = buildReplayAnalyzePayload();
     if (!payload || payload.key === lastAnalysisKey) return;
     lastAnalysisKey = payload.key;
     const seq = ++analysisSeq;
@@ -288,12 +462,12 @@
     const opts = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ moves: payload.moves, currentColor: payload.currentColor })
+      body: JSON.stringify(payload.body)
     };
     if (typeof authFetch !== 'function') opts.credentials = 'include';
     if (controller) opts.signal = controller.signal;
     Promise.resolve()
-      .then(() => fetchFn('/api/go/analyze', opts))
+      .then(() => fetchFn(payload.url, opts))
       .then((res) => {
         if (!res || !res.ok) return null;
         return res.json().catch(() => null);
@@ -303,20 +477,7 @@
         analysisInFlight = false;
         analysisAbort = null;
         updateReplayAiButton();
-        const raw = data && Array.isArray(data.candidates) ? data.candidates : [];
-        aiCandidates = raw.filter((c) => {
-          if (!c) return false;
-          const row = Number(c.row);
-          const col = Number(c.col);
-          return Number.isInteger(row) && Number.isInteger(col) && row >= 0 && row < 19 && col >= 0 && col < 19;
-        }).map((c) => ({
-          row: Number(c.row),
-          col: Number(c.col),
-          gtp: typeof c.gtp === 'string' ? c.gtp : '',
-          winratePct: typeof c.winratePct === 'number' && Number.isFinite(c.winratePct) ? c.winratePct : null,
-          scoreLead: typeof c.scoreLead === 'number' && Number.isFinite(c.scoreLead) ? c.scoreLead : null,
-          pv: Array.isArray(c.pv) ? c.pv.filter((s) => typeof s === 'string') : []
-        }));
+        aiCandidates = normalizeReplayCandidates(data);
         hoveredCandidate = null;
         if (snapshots.length && ctx) renderCurrentStep(false, true);
       })
@@ -349,14 +510,32 @@
     ctx.fillText(text, x, y);
   }
 
+  function formatGomokuAdvantage(score) {
+    if (!score || typeof score !== 'object') return '';
+    const v = Number(score.value);
+    if (!Number.isFinite(v)) return '';
+    if (score.type === 'mate') return `杀${Math.abs(v)}`;
+    if (score.type === 'cp') {
+      const pawn = v / 100;
+      return `${pawn >= 0 ? '+' : '-'}${Math.abs(pawn).toFixed(1)}`;
+    }
+    return '';
+  }
+
   function drawReplayAiCandidates(pad, cell, board, radius) {
-    if (!aiAnalysisEnabled || !aiCandidates.length) return;
-    const palette = [
-      { stroke: 'rgba(16, 185, 129, 0.95)', fill: 'rgba(16, 185, 129, 0.22)' },
-      { stroke: 'rgba(59, 130, 246, 0.95)', fill: 'rgba(59, 130, 246, 0.20)' },
-      { stroke: 'rgba(245, 158, 11, 0.95)', fill: 'rgba(245, 158, 11, 0.20)' },
-      { stroke: 'rgba(156, 163, 175, 0.95)', fill: 'rgba(156, 163, 175, 0.20)' }
-    ];
+    if (!aiAnalysisEnabled || !aiCandidates.length || gameType === 'xiangqi') return;
+    const palette = gameType === 'gomoku'
+      ? [
+          { stroke: 'rgba(34, 197, 94, 0.85)', fill: 'rgba(34, 197, 94, 0.22)' },
+          { stroke: 'rgba(59, 130, 246, 0.78)', fill: 'rgba(59, 130, 246, 0.20)' },
+          { stroke: 'rgba(249, 115, 22, 0.75)', fill: 'rgba(249, 115, 22, 0.20)' }
+        ]
+      : [
+          { stroke: 'rgba(16, 185, 129, 0.95)', fill: 'rgba(16, 185, 129, 0.22)' },
+          { stroke: 'rgba(59, 130, 246, 0.95)', fill: 'rgba(59, 130, 246, 0.20)' },
+          { stroke: 'rgba(245, 158, 11, 0.95)', fill: 'rgba(245, 158, 11, 0.20)' },
+          { stroke: 'rgba(156, 163, 175, 0.95)', fill: 'rgba(156, 163, 175, 0.20)' }
+        ];
     for (let i = 0; i < aiCandidates.length; i++) {
       const cand = aiCandidates[i];
       if (!cand) continue;
@@ -373,7 +552,9 @@
       ctx.lineWidth = 2.4;
       ctx.stroke();
       const wrText = typeof cand.winratePct === 'number' && Number.isFinite(cand.winratePct) ? `${Math.round(cand.winratePct)}%` : '';
-      const scText = typeof cand.scoreLead === 'number' && Number.isFinite(cand.scoreLead) ? formatCandidateScoreText(cand.scoreLead) : '';
+      const scText = gameType === 'gomoku'
+        ? formatGomokuAdvantage(cand.score)
+        : (typeof cand.scoreLead === 'number' && Number.isFinite(cand.scoreLead) ? formatCandidateScoreText(cand.scoreLead) : '');
       if (wrText || scText) {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -390,15 +571,27 @@
   }
 
   function replayNextColorForSnapshot(snap) {
-    if (trialMode && gameType === 'go') return trialNextColor === 2 ? 2 : 1;
+    if (trialMode && TRIAL_GAMES.includes(gameType)) return trialNextColor === 2 ? 2 : 1;
     const mc = snap && typeof snap.moveCount === 'number' ? snap.moveCount : currentStep;
     return mc % 2 === 0 ? 1 : 2;
   }
 
   function drawReplayHoveredPv(pad, cell, board, radius, snap) {
     if (!aiAnalysisEnabled || !hoveredCandidate || !aiCandidates.length) return;
+    if (gameType === 'xiangqi') return;
     const cand = aiCandidates[hoveredCandidate.index];
     if (!cand || !Array.isArray(cand.pv) || !cand.pv.length) return;
+    if (gameType === 'gomoku') {
+      if (typeof BoardVisuals === 'undefined' || !BoardVisuals || typeof BoardVisuals.drawGomokuPv !== 'function') return;
+      BoardVisuals.drawGomokuPv(
+        ctx,
+        cand.pv,
+        replayNextColorForSnapshot(snap),
+        (row, col) => ({ x: pad + col * cell, y: pad + row * cell }),
+        radius
+      );
+      return;
+    }
     if (typeof BoardVisuals === 'undefined' || !BoardVisuals || typeof BoardVisuals.drawPvVariation !== 'function') return;
     BoardVisuals.drawPvVariation(
       ctx,
@@ -413,26 +606,103 @@
   function currentReplaySnapshot() {
     if (!snapshots.length) return null;
     const idx = Math.max(0, Math.min(snapshots.length - 1, currentStep));
-    return (trialMode && gameType === 'go') ? buildTrialSnapshot() : snapshots[idx];
+    return (trialMode && TRIAL_GAMES.includes(gameType)) ? buildTrialSnapshot() : snapshots[idx];
   }
 
-  function eventToReplayGoCell(e) {
+  function eventToReplayLogical(e) {
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
-    const cell = 34;
-    const pad = 34;
-    const total = pad * 2 + cell * 18;
-    const x = (e.clientX - rect.left) * (total / rect.width);
-    const y = (e.clientY - rect.top) * (total / rect.height);
-    const col = Math.round((x - pad) / cell);
-    const row = Math.round((y - pad) / cell);
-    if (row < 0 || row >= 19 || col < 0 || col >= 19) return null;
-    return { row, col };
+    let logicalW = 680;
+    let logicalH = 680;
+    if (gameType === 'gomoku') {
+      logicalW = 38 * 2 + 38 * 14;
+      logicalH = logicalW;
+    } else if (gameType === 'xiangqi') {
+      logicalW = 56 * 2 + 56 * 8;
+      logicalH = 56 * 2 + 56 * 9;
+    }
+    return {
+      x: (e.clientX - rect.left) * (logicalW / rect.width),
+      y: (e.clientY - rect.top) * (logicalH / rect.height)
+    };
+  }
+
+  function eventToReplayCell(e) {
+    const pt = eventToReplayLogical(e);
+    if (!pt) return null;
+    if (gameType === 'go') {
+      const cell = 34;
+      const pad = 34;
+      const col = Math.round((pt.x - pad) / cell);
+      const row = Math.round((pt.y - pad) / cell);
+      if (row < 0 || row >= 19 || col < 0 || col >= 19) return null;
+      return { row, col };
+    }
+    if (gameType === 'gomoku') {
+      const cell = 38;
+      const pad = 38;
+      const col = Math.round((pt.x - pad) / cell);
+      const row = Math.round((pt.y - pad) / cell);
+      if (row < 0 || row >= 15 || col < 0 || col >= 15) return null;
+      return { row, col };
+    }
+    if (gameType === 'xiangqi') {
+      const cell = 56;
+      const pad = 56;
+      const dc = Math.round((pt.x - pad) / cell);
+      const dr = Math.round((pt.y - pad) / cell);
+      if (dc < 0 || dc > 8 || dr < 0 || dr > 9) return null;
+      if (flippedXiangqi) return { row: 9 - dr, col: 8 - dc };
+      return { row: dr, col: dc };
+    }
+    return null;
+  }
+
+  function eventToReplayGoCell(e) {
+    if (gameType !== 'go') return null;
+    return eventToReplayCell(e);
+  }
+
+  function replayXiangqiCellPixel(row, col) {
+    const cell = 56;
+    const padX = 56;
+    const padY = 56;
+    const dc = flippedXiangqi ? (8 - col) : col;
+    const dr = flippedXiangqi ? (9 - row) : row;
+    return { x: padX + dc * cell, y: padY + dr * cell, cell };
+  }
+
+  function findReplayCandidateIndexAt(e) {
+    if (!aiCandidates.length) return -1;
+    const snap = currentReplaySnapshot();
+    const board = snap && snap.board;
+    if (gameType === 'xiangqi') {
+      const pt = eventToReplayLogical(e);
+      if (!pt) return -1;
+      const threshold = 56 * 0.45;
+      for (let i = 0; i < aiCandidates.length; i++) {
+        const c = aiCandidates[i];
+        if (!c || !c.from || !c.to) continue;
+        const fp = replayXiangqiCellPixel(c.from.row, c.from.col);
+        const tp = replayXiangqiCellPixel(c.to.row, c.to.col);
+        if (Math.hypot(pt.x - fp.x, pt.y - fp.y) < threshold || Math.hypot(pt.x - tp.x, pt.y - tp.y) < threshold) return i;
+      }
+      return -1;
+    }
+    const cell = eventToReplayCell(e);
+    if (!cell) return -1;
+    for (let i = 0; i < aiCandidates.length; i++) {
+      const c = aiCandidates[i];
+      if (!c || c.row !== cell.row || c.col !== cell.col) continue;
+      if (board && board[c.row] && board[c.row][c.col] !== 0) continue;
+      return i;
+    }
+    return -1;
   }
 
   function findReplayCandidateAtCell(cell) {
-    if (!cell || !aiCandidates.length) return -1;
+    if (!cell || !aiCandidates.length || gameType === 'xiangqi') return -1;
     const snap = currentReplaySnapshot();
     const board = snap && snap.board;
     for (let i = 0; i < aiCandidates.length; i++) {
@@ -445,10 +715,10 @@
   }
 
   function onReplayBoardMouseMove(e) {
-    if (gameType !== 'go' || !aiCandidates.length) return;
-    const cell = eventToReplayGoCell(e);
-    const idx = findReplayCandidateAtCell(cell);
-    const next = idx >= 0 ? { index: idx, row: cell.row, col: cell.col } : null;
+    if (!TRIAL_GAMES.includes(gameType) || !aiCandidates.length) return;
+    const cell = eventToReplayCell(e);
+    const idx = findReplayCandidateIndexAt(e);
+    const next = idx >= 0 && cell ? { index: idx, row: cell.row, col: cell.col } : null;
     const prev = hoveredCandidate;
     const changed = (!!prev !== !!next)
       || (prev && next && (prev.index !== next.index || prev.row !== next.row || prev.col !== next.col));
@@ -467,7 +737,7 @@
     const prevBtn = document.getElementById('btnPrevBlunder');
     const nextBtn = document.getElementById('btnNextBlunder');
     const list = Array.isArray(points) ? points : [];
-    blunderSteps = gameType === 'go' ? list.filter((p) => p.bad).map((p) => p.moveCount) : [];
+    blunderSteps = CHART_GAMES.includes(gameType) ? list.filter((p) => p.bad).map((p) => p.moveCount) : [];
     const show = blunderSteps.length > 0;
     if (prevBtn) {
       prevBtn.classList.toggle('hidden', !show);
@@ -630,7 +900,7 @@
 
     if (gameType === 'xiangqi') {
       const board = createXiangqiInitialBoard();
-      snapshots.push({ board: cloneBoard(board), lastMove: null, note: '初始布阵（红方先手）' });
+      snapshots.push({ board: cloneBoard(board), lastMove: null, moveCount: 0, note: '初始布阵（红方先手）' });
       moves.forEach((raw, idx) => {
         const fromRow = Number(raw.fromRow ?? (raw.from && raw.from.row) ?? (Array.isArray(raw) ? raw[0] : NaN));
         const fromCol = Number(raw.fromCol ?? (raw.from && raw.from.col) ?? (Array.isArray(raw) ? raw[1] : NaN));
@@ -655,6 +925,7 @@
         snapshots.push({
           board: cloneBoard(board),
           lastMove: { fromRow, fromCol, toRow, toCol, piece, captured },
+          moveCount: idx + 1,
           note: `第 ${idx + 1} 步 · ${side}${pChar}${capText}`
         });
       });
@@ -868,7 +1139,7 @@
       }
     }
 
-    if (gameType === 'go' && size === 19) {
+    if ((gameType === 'go' && size === 19) || (gameType === 'gomoku' && size === 15)) {
       drawReplayAiCandidates(pad, cell, board, radius);
       drawReplayHoveredPv(pad, cell, board, radius, snap);
     }
@@ -963,6 +1234,69 @@
     ctx.textBaseline = 'middle';
     ctx.fillText(XIANGQI_CHARS[piece] || '', x, y + 1);
     ctx.restore();
+  }
+
+  function replayXiangqiBadge(cand) {
+    if (cand && cand.score && cand.score.type === 'mate' && Number.isFinite(Number(cand.score.value))) {
+      return `杀${Math.abs(Number(cand.score.value))}`;
+    }
+    if (cand && typeof cand.winratePct === 'number' && Number.isFinite(cand.winratePct)) {
+      return `${Math.round(cand.winratePct)}%`;
+    }
+    return formatGomokuAdvantage(cand && cand.score);
+  }
+
+  function drawReplayXiangqiCandidates(padX, padY, cell, mapR, mapC) {
+    if (gameType !== 'xiangqi' || !aiAnalysisEnabled || !aiCandidates.length) return;
+    if (hoveredCandidate) return;
+    if (typeof BoardVisuals === 'undefined' || !BoardVisuals || typeof BoardVisuals.drawXiangqiArrow !== 'function') return;
+    const palette = [
+      { color: '#22c55e', lineWidth: 7 },
+      { color: '#3b82f6', lineWidth: 5 },
+      { color: '#f97316', lineWidth: 4.5 }
+    ];
+    for (let i = 0; i < aiCandidates.length; i++) {
+      const cand = aiCandidates[i];
+      if (!cand || !cand.from || !cand.to) continue;
+      const colors = palette[Math.min(i, palette.length - 1)];
+      const fromPt = { x: padX + mapC(cand.from.col) * cell, y: padY + mapR(cand.from.row) * cell };
+      const toPt = { x: padX + mapC(cand.to.col) * cell, y: padY + mapR(cand.to.row) * cell };
+      BoardVisuals.drawXiangqiArrow(ctx, fromPt, toPt, {
+        color: colors.color,
+        lineWidth: colors.lineWidth,
+        alpha: 0.78,
+        badgeText: replayXiangqiBadge(cand),
+        headLen: 14
+      });
+    }
+  }
+
+  function drawReplayXiangqiHoveredPv(padX, padY, cell, mapR, mapC, snap) {
+    if (gameType !== 'xiangqi' || !aiAnalysisEnabled || !hoveredCandidate || !aiCandidates.length) return;
+    if (typeof BoardVisuals === 'undefined' || !BoardVisuals || typeof BoardVisuals.drawXiangqiArrow !== 'function') return;
+    const cand = aiCandidates[hoveredCandidate.index];
+    if (!cand) return;
+    let pv = Array.isArray(cand.pv) ? cand.pv.slice(0, 6) : [];
+    if (!pv.length && cand.from && cand.to) {
+      pv = [{ from: cand.from, to: cand.to, uci: cand.uci || '' }];
+    }
+    if (!pv.length) return;
+    const startSide = replayNextColorForSnapshot(snap) === 2 ? 2 : 1;
+    for (let i = 0; i < pv.length && i < 6; i++) {
+      const m = pv[i];
+      if (!m || !m.from || !m.to) continue;
+      const side = i % 2 === 0 ? startSide : (startSide === 1 ? 2 : 1);
+      const color = side === 1 ? '#ef4444' : '#38bdf8';
+      const fromPt = { x: padX + mapC(m.from.col) * cell, y: padY + mapR(m.from.row) * cell };
+      const toPt = { x: padX + mapC(m.to.col) * cell, y: padY + mapR(m.to.row) * cell };
+      BoardVisuals.drawXiangqiArrow(ctx, fromPt, toPt, {
+        color: color,
+        lineWidth: 4,
+        alpha: 0.72,
+        badgeText: String(i + 1),
+        headLen: 12
+      });
+    }
   }
 
   function renderXiangqi(snap) {
@@ -1094,6 +1428,22 @@
         drawXiangqiPiece(x, y, piece, cell, prefs);
       }
     }
+
+    // 试下模式选中棋子高亮
+    if (trialMode && trialSelected && Number.isInteger(trialSelected.row) && Number.isInteger(trialSelected.col)) {
+      const sx = padX + mapC(trialSelected.col) * cell;
+      const sy = padY + mapR(trialSelected.row) * cell;
+      ctx.save();
+      ctx.strokeStyle = theme.id === 'ink' ? '#f0f3f6' : '#1d4ed8';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(sx, sy, cell * 0.44, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    drawReplayXiangqiCandidates(padX, padY, cell, mapR, mapC);
+    drawReplayXiangqiHoveredPv(padX, padY, cell, mapR, mapC, snap);
   }
 
   // ===================== 阶段 85：手数模式 / 胜率曲线 / 变化树 =====================
@@ -1127,22 +1477,51 @@
     return el;
   }
 
+  function formatReplayPointScore(point) {
+    if (!point) return '';
+    const firstLabel = gameType === 'xiangqi' ? '红' : '黑';
+    const secondLabel = gameType === 'xiangqi' ? '黑' : '白';
+    if (point.score) {
+      if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.formatEngineScore === 'function') {
+        const txt = BoardVisuals.formatEngineScore(point.score, firstLabel, secondLabel);
+        if (txt) return txt;
+      }
+      const v = Number(point.score.value);
+      if (Number.isFinite(v)) {
+        if (point.score.type === 'mate') return `${v >= 0 ? firstLabel : secondLabel} 杀${Math.abs(v)}`;
+        if (point.score.type === 'cp') {
+          const val = (v / 100).toFixed(1);
+          return v >= 0 ? `${firstLabel} +${val}` : `${secondLabel} +${Math.abs(v / 100).toFixed(1)}`;
+        }
+      }
+    }
+    if (gameType === 'go') return formatScoreLeadText(point.scoreLead);
+    return '';
+  }
+
   function renderEvalChart() {
     const wrap = document.getElementById('replayEvalWrap');
     const svg = document.getElementById('replayEvalChart');
     const info = document.getElementById('replayEvalInfo');
+    const titleEl = document.getElementById('replayEvalTitle');
     if (!wrap || !svg) return;
     if (evalPointsCache === null) evalPointsCache = buildEvalPoints(evalHistory);
     const points = evalPointsCache;
     const total = Math.max(0, snapshots.length - 1);
     while (svg.firstChild) svg.removeChild(svg.firstChild);
-    if (gameType !== 'go' || points.length < 2 || total <= 0) {
+    if (!CHART_GAMES.includes(gameType) || points.length < 2 || total <= 0) {
       wrap.classList.add('hidden');
       if (info) info.textContent = '';
       updateBlunderButtons([]);
       return;
     }
     wrap.classList.remove('hidden');
+    if (titleEl) {
+      titleEl.textContent = gameType === 'xiangqi'
+        ? '红方胜率'
+        : (gameType === 'gomoku' ? '黑方胜率' : '黑方胜率曲线');
+    }
+    const firstSideName = gameType === 'xiangqi' ? '红方' : '黑方';
     const W = 640;
     const H = 160;
     const left = 10;
@@ -1181,8 +1560,8 @@
     points.forEach((p) => {
       const cx = xAt(p.moveCount);
       const cy = yAt(p.firstSideWinrate);
-      const scoreText = formatScoreLeadText(p.scoreLead);
-      const tip = `第 ${p.moveCount} 手 · 黑方胜率 ${p.firstSideWinrate.toFixed(1)}%${scoreText ? ' · ' + scoreText : ''}${p.bad ? ` · 波动 ${p.delta.toFixed(1)}%` : ''}`;
+      const scoreText = formatReplayPointScore(p);
+      const tip = `第 ${p.moveCount} 手 · ${firstSideName}胜率 ${p.firstSideWinrate.toFixed(1)}%${scoreText ? ' · ' + scoreText : ''}${p.bad ? ` · 波动 ${p.delta.toFixed(1)}%` : ''}`;
       if (p.bad) {
         const dot = svgEl('circle', {
           cx: cx.toFixed(1), cy: cy.toFixed(1), r: '4', fill: '#ef4444', stroke: '#ffffff',
@@ -1209,8 +1588,8 @@
       const curPoint = points.filter((p) => p.moveCount <= currentStep).pop();
       let text = `第 ${currentStep} 手`;
       if (curPoint) {
-        text += ` · 黑方胜率 ${Math.round(curPoint.firstSideWinrate)}%`;
-        const sl = formatScoreLeadText(curPoint.scoreLead);
+        text += ` · ${firstSideName}胜率 ${Math.round(curPoint.firstSideWinrate)}%`;
+        const sl = formatReplayPointScore(curPoint);
         if (sl) text += ` · ${sl}`;
       }
       const badCount = points.filter((p) => p.bad).length;
@@ -1256,13 +1635,144 @@
     return { board: nextBoard, numbers: nextNumbers, captured };
   }
 
+  function xiangqiPieceSide(piece) {
+    if (!Number.isInteger(piece)) return 0;
+    if (piece >= 1 && piece <= 7) return 1;
+    if (piece >= 8 && piece <= 14) return 2;
+    return 0;
+  }
+
+  function countXiangqiBetween(board, r1, c1, r2, c2) {
+    let count = 0;
+    if (r1 === r2) {
+      const step = c2 > c1 ? 1 : -1;
+      for (let c = c1 + step; c !== c2; c += step) {
+        if (board[r1][c] !== 0) count++;
+      }
+      return count;
+    }
+    if (c1 === c2) {
+      const step = r2 > r1 ? 1 : -1;
+      for (let r = r1 + step; r !== r2; r += step) {
+        if (board[r][c1] !== 0) count++;
+      }
+      return count;
+    }
+    return -1;
+  }
+
+  function isValidXiangqiTrialMove(board, fr, fc, tr, tc) {
+    if (!Array.isArray(board) || !board[fr] || !board[tr]) return false;
+    const piece = board[fr][fc];
+    const target = board[tr][tc];
+    if (!piece) return false;
+    const side = xiangqiPieceSide(piece);
+    if (!side) return false;
+    if (target && xiangqiPieceSide(target) === side) return false;
+    if (fr === tr && fc === tc) return false;
+    const dr = tr - fr;
+    const dc = tc - fc;
+    const adr = Math.abs(dr);
+    const adc = Math.abs(dc);
+    const kind = piece <= 7 ? piece : piece - 7;
+    if (kind === 1) {
+      if (dr !== 0 && dc !== 0) return false;
+      return countXiangqiBetween(board, fr, fc, tr, tc) === 0;
+    }
+    if (kind === 2) {
+      if (!((adr === 2 && adc === 1) || (adr === 1 && adc === 2))) return false;
+      if (adr === 2) return board[fr + dr / 2][fc] === 0;
+      return board[fr][fc + dc / 2] === 0;
+    }
+    if (kind === 3) {
+      if (adr !== 2 || adc !== 2) return false;
+      if (board[fr + dr / 2][fc + dc / 2] !== 0) return false;
+      if (side === 1 && tr < 5) return false;
+      if (side === 2 && tr > 4) return false;
+      return true;
+    }
+    if (kind === 4) {
+      if (adr !== 1 || adc !== 1) return false;
+      if (tc < 3 || tc > 5) return false;
+      if (side === 1 && (tr < 7 || tr > 9)) return false;
+      if (side === 2 && (tr < 0 || tr > 2)) return false;
+      return true;
+    }
+    if (kind === 5) {
+      const inPalace = tc >= 3 && tc <= 5 && ((side === 1 && tr >= 7 && tr <= 9) || (side === 2 && tr >= 0 && tr <= 2));
+      if (!inPalace) return false;
+      if (adr + adc === 1) return true;
+      if (fc === tc && target && (target === 5 || target === 12)) {
+        return countXiangqiBetween(board, fr, fc, tr, tc) === 0;
+      }
+      return false;
+    }
+    if (kind === 6) {
+      if (dr !== 0 && dc !== 0) return false;
+      const between = countXiangqiBetween(board, fr, fc, tr, tc);
+      if (target === 0) return between === 0;
+      return between === 1;
+    }
+    if (kind === 7) {
+      if (side === 1) {
+        if (dr === -1 && dc === 0) return true;
+        if (fr <= 4 && dr === 0 && adc === 1) return true;
+        return false;
+      }
+      if (dr === 1 && dc === 0) return true;
+      if (fr >= 5 && dr === 0 && adc === 1) return true;
+      return false;
+    }
+    return false;
+  }
+
   function rebuildTrialBoard() {
     if (!snapshots.length) return;
     const base = snapshots[Math.max(0, Math.min(snapshots.length - 1, trialBaseStep))];
+    const depth = Math.max(0, Math.min(trialBranch.length, trialDepth));
+    if (gameType === 'gomoku') {
+      let board = cloneBoard(base.board);
+      let numbers = base.numbers ? cloneBoard(base.numbers) : createEmptyBoard(15, 15);
+      let lastMove = base.lastMove ? { ...base.lastMove } : null;
+      for (let i = 0; i < depth; i++) {
+        const m = trialBranch[i];
+        if (!m) continue;
+        const row = Number(m.row);
+        const col = Number(m.col);
+        if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row >= 15 || col < 0 || col >= 15) continue;
+        if (board[row][col] !== 0) continue;
+        const color = m.color === 2 ? 2 : 1;
+        board[row][col] = color;
+        numbers[row][col] = m.num;
+        lastMove = { row, col, color };
+      }
+      trialBoard = board;
+      trialNumbers = numbers;
+      trialLastMove = lastMove;
+      trialNextColor = ((trialBaseStep + depth) % 2 === 0) ? 1 : 2;
+      return;
+    }
+    if (gameType === 'xiangqi') {
+      let board = cloneBoard(base.board);
+      let lastMove = base.lastMove ? { ...base.lastMove } : null;
+      for (let i = 0; i < depth; i++) {
+        const m = trialBranch[i];
+        if (!m) continue;
+        const piece = board[m.fromRow] ? board[m.fromRow][m.fromCol] : 0;
+        const captured = board[m.toRow] ? board[m.toRow][m.toCol] : 0;
+        board[m.toRow][m.toCol] = piece;
+        board[m.fromRow][m.fromCol] = 0;
+        lastMove = { fromRow: m.fromRow, fromCol: m.fromCol, toRow: m.toRow, toCol: m.toCol, piece, captured };
+      }
+      trialBoard = board;
+      trialNumbers = null;
+      trialLastMove = lastMove;
+      trialNextColor = ((trialBaseStep + depth) % 2 === 0) ? 1 : 2;
+      return;
+    }
     let board = cloneBoard(base.board);
     let numbers = base.numbers ? cloneBoard(base.numbers) : createEmptyBoard(19, 19);
     let lastMove = base.lastMove ? { ...base.lastMove } : null;
-    const depth = Math.max(0, Math.min(trialBranch.length, trialDepth));
     for (let i = 0; i < depth; i++) {
       const m = trialBranch[i];
       const placed = placeGoStone(board, numbers, m.row, m.col, m.color, m.num);
@@ -1278,10 +1788,23 @@
     trialNextColor = ((trialBaseStep + depth) % 2 === 0) ? 1 : 2;
   }
 
+  function trialMoveLabel(m) {
+    if (!m) return '';
+    if (gameType === 'xiangqi') {
+      return xqMoveText({ fromRow: m.fromRow, fromCol: m.fromCol, toRow: m.toRow, toCol: m.toCol, piece: m.piece, captured: m.captured }, m.color === 1);
+    }
+    if (gameType === 'gomoku') return gomokuCoordText(m.row, m.col);
+    return goCoordText(m.row, m.col);
+  }
+
   function buildTrialSnapshot() {
     const lastB = trialDepth > 0 ? trialBranch[trialDepth - 1] : null;
     let note = `试下模式 · 主线第 ${trialBaseStep} 手 · 支线第 ${trialDepth} 手`;
-    if (lastB) note += ` · ${lastB.color === 1 ? '黑棋' : '白棋'} ${goCoordText(lastB.row, lastB.col)}`;
+    if (lastB) {
+      const label = trialMoveLabel(lastB);
+      if (gameType === 'xiangqi') note += ` · ${lastB.color === 1 ? '红方' : '黑方'} ${label}`;
+      else note += ` · ${lastB.color === 1 ? '黑棋' : '白棋'} ${label}`;
+    }
     return {
       board: trialBoard,
       numbers: trialNumbers,
@@ -1299,6 +1822,7 @@
     trialNumbers = null;
     trialLastMove = null;
     trialNextColor = 1;
+    trialSelected = null;
   }
 
   function resetTrialState() {
@@ -1307,11 +1831,11 @@
   }
 
   function updateTrialControls() {
-    const isGo = gameType === 'go' && snapshots.length > 0;
+    const isSupported = TRIAL_GAMES.includes(gameType) && snapshots.length > 0;
     const btnMode = document.getElementById('btnTrialMode');
     const btnUndo = document.getElementById('btnTrialUndo');
     const btnMain = document.getElementById('btnTrialMain');
-    [btnMode, btnUndo, btnMain].forEach((b) => { if (b) b.classList.toggle('hidden', !isGo); });
+    [btnMode, btnUndo, btnMain].forEach((b) => { if (b) b.classList.toggle('hidden', !isSupported); });
     if (btnMode) {
       btnMode.classList.toggle('active', trialMode);
       btnMode.setAttribute('aria-pressed', trialMode ? 'true' : 'false');
@@ -1323,7 +1847,7 @@
   function renderTrialTree() {
     const el = document.getElementById('replayTrialTree');
     if (!el) return;
-    if (!trialMode || gameType !== 'go') {
+    if (!trialMode || !TRIAL_GAMES.includes(gameType)) {
       el.classList.add('hidden');
       el.textContent = '';
       return;
@@ -1349,7 +1873,7 @@
     if (!trialBranch.length) {
       const empty = document.createElement('span');
       empty.className = 'replay-trial-empty';
-      empty.textContent = '点击棋盘空交叉点落子';
+      empty.textContent = gameType === 'xiangqi' ? '点击选中本方棋子，再点目标格走子' : '点击棋盘空交叉点落子';
       line.appendChild(empty);
     }
     trialBranch.forEach((m, i) => {
@@ -1357,8 +1881,10 @@
       const node = document.createElement('button');
       node.type = 'button';
       node.className = `replay-btn replay-trial-node${depth === trialDepth ? ' active' : ''}`;
-      node.textContent = goCoordText(m.row, m.col);
-      node.title = `第 ${m.num} 手 ${m.color === 1 ? '黑棋' : '白棋'}`;
+      node.textContent = trialMoveLabel(m);
+      node.title = gameType === 'xiangqi'
+        ? `第 ${trialBaseStep + depth} 步 ${m.color === 1 ? '红方' : '黑方'}`
+        : `第 ${m.num} 手 ${m.color === 1 ? '黑棋' : '白棋'}`;
       node.addEventListener('click', () => setTrialDepth(depth));
       line.appendChild(node);
       if (i < trialBranch.length - 1) {
@@ -1374,17 +1900,19 @@
   function setTrialDepth(depth) {
     if (!trialMode) return;
     trialDepth = Math.max(0, Math.min(trialBranch.length, depth));
+    trialSelected = null;
     rebuildTrialBoard();
     renderCurrentStep(false);
   }
 
   function enterTrialMode() {
-    if (gameType !== 'go' || !snapshots.length) return;
+    if (!TRIAL_GAMES.includes(gameType) || !snapshots.length) return;
     stopAutoPlay();
     trialMode = true;
     trialBaseStep = Math.max(0, Math.min(snapshots.length - 1, currentStep));
     trialBranch = [];
     trialDepth = 0;
+    trialSelected = null;
     rebuildTrialBoard();
     updateTrialControls();
     renderTrialTree();
@@ -1401,36 +1929,86 @@
   }
 
   function handleTrialBoardClick(e) {
-    if (!trialMode || gameType !== 'go' || !trialBoard || !canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const cell = 34;
-    const pad = 34;
-    const total = pad * 2 + cell * 18;
-    const x = (e.clientX - rect.left) * (total / rect.width);
-    const y = (e.clientY - rect.top) * (total / rect.height);
-    const col = Math.round((x - pad) / cell);
-    const row = Math.round((y - pad) / cell);
-    if (row < 0 || row >= 19 || col < 0 || col >= 19) return;
-    if (trialDepth < trialBranch.length) trialBranch = trialBranch.slice(0, trialDepth);
-    const color = trialNextColor;
-    const num = trialBaseStep + trialDepth + 1;
-    const placed = placeGoStone(trialBoard, trialNumbers, row, col, color, num);
-    if (!placed) return;
-    trialBranch.push({ row, col, color, num });
-    trialDepth = trialBranch.length;
-    trialBoard = placed.board;
-    trialNumbers = placed.numbers;
-    trialLastMove = { row, col, color, capturedCount: placed.captured };
-    trialNextColor = ((trialBaseStep + trialDepth) % 2 === 0) ? 1 : 2;
-    renderCurrentStep(false);
+    if (!trialMode || !TRIAL_GAMES.includes(gameType) || !trialBoard || !canvas) return;
+    const cell = eventToReplayCell(e);
+    if (!cell) return;
+    const { row, col } = cell;
+    if (gameType === 'go') {
+      if (row < 0 || row >= 19 || col < 0 || col >= 19) return;
+      if (trialDepth < trialBranch.length) trialBranch = trialBranch.slice(0, trialDepth);
+      const color = trialNextColor;
+      const num = trialBaseStep + trialDepth + 1;
+      const placed = placeGoStone(trialBoard, trialNumbers, row, col, color, num);
+      if (!placed) return;
+      trialBranch.push({ row, col, color, num });
+      trialDepth = trialBranch.length;
+      trialBoard = placed.board;
+      trialNumbers = placed.numbers;
+      trialLastMove = { row, col, color, capturedCount: placed.captured };
+      trialNextColor = ((trialBaseStep + trialDepth) % 2 === 0) ? 1 : 2;
+      renderCurrentStep(false);
+      return;
+    }
+    if (gameType === 'gomoku') {
+      if (row < 0 || row >= 15 || col < 0 || col >= 15) return;
+      if (!trialBoard[row] || trialBoard[row][col] !== 0) return;
+      if (trialDepth < trialBranch.length) trialBranch = trialBranch.slice(0, trialDepth);
+      const color = trialNextColor === 2 ? 2 : 1;
+      const num = trialBaseStep + trialDepth + 1;
+      if (!trialNumbers) trialNumbers = createEmptyBoard(15, 15);
+      trialBoard[row][col] = color;
+      trialNumbers[row][col] = num;
+      trialBranch.push({ row, col, color, num });
+      trialDepth = trialBranch.length;
+      trialLastMove = { row, col, color };
+      trialNextColor = ((trialBaseStep + trialDepth) % 2 === 0) ? 1 : 2;
+      renderCurrentStep(false);
+      return;
+    }
+    if (gameType === 'xiangqi') {
+      if (row < 0 || row >= 10 || col < 0 || col >= 9 || !trialBoard[row]) return;
+      const piece = trialBoard[row][col];
+      const side = trialNextColor === 2 ? 2 : 1;
+      const pieceSide = xiangqiPieceSide(piece);
+      if (!trialSelected) {
+        if (pieceSide === side) {
+          trialSelected = { row, col };
+          renderCurrentStep(false, true);
+        }
+        return;
+      }
+      if (trialSelected.row === row && trialSelected.col === col) {
+        trialSelected = null;
+        renderCurrentStep(false, true);
+        return;
+      }
+      if (pieceSide === side) {
+        trialSelected = { row, col };
+        renderCurrentStep(false, true);
+        return;
+      }
+      if (!isValidXiangqiTrialMove(trialBoard, trialSelected.row, trialSelected.col, row, col)) return;
+      if (trialDepth < trialBranch.length) trialBranch = trialBranch.slice(0, trialDepth);
+      const fromRow = trialSelected.row;
+      const fromCol = trialSelected.col;
+      const movingPiece = trialBoard[fromRow][fromCol];
+      const captured = trialBoard[row][col];
+      trialBoard[row][col] = movingPiece;
+      trialBoard[fromRow][fromCol] = 0;
+      trialBranch.push({ fromRow, fromCol, toRow: row, toCol: col, piece: movingPiece, captured, color: side });
+      trialDepth = trialBranch.length;
+      trialLastMove = { fromRow, fromCol, toRow: row, toCol: col, piece: movingPiece, captured };
+      trialSelected = null;
+      trialNextColor = ((trialBaseStep + trialDepth) % 2 === 0) ? 1 : 2;
+      renderCurrentStep(false);
+    }
   }
 
   function renderCurrentStep(playSound, skipAnalysisSchedule) {
     if (!snapshots.length || !ctx) return;
     const idx = Math.max(0, Math.min(snapshots.length - 1, currentStep));
     currentStep = idx;
-    const snap = (trialMode && gameType === 'go') ? buildTrialSnapshot() : snapshots[idx];
+    const snap = (trialMode && TRIAL_GAMES.includes(gameType)) ? buildTrialSnapshot() : snapshots[idx];
 
     if (gameType === 'gomoku') renderGomokuOrGo(snap, 15);
     else if (gameType === 'go') renderGomokuOrGo(snap, 19);
@@ -1968,7 +2546,7 @@
     const evalChart = document.getElementById('replayEvalChart');
     if (evalChart) {
       evalChart.addEventListener('click', (e) => {
-        if (gameType !== 'go' || !snapshots.length) return;
+        if (!CHART_GAMES.includes(gameType) || !snapshots.length) return;
         const total = Math.max(0, snapshots.length - 1);
         if (total <= 0) return;
         const rect = evalChart.getBoundingClientRect();

@@ -230,6 +230,9 @@ class PikafishProcess {
     if (line.startsWith('info')) {
       const parsed = parseInfoScore(line);
       if (parsed) this._lastScore = parsed;
+      if (typeof this._onInfo === 'function') {
+        try { this._onInfo(line); } catch (_) {}
+      }
     }
     // 只在收到最终结果时打印（减少日志）
     if (line.startsWith('bestmove')) {
@@ -243,57 +246,148 @@ class PikafishProcess {
     }
   }
 
+  _enqueue(fn) {
+    const next = (this._queue || Promise.resolve()).then(fn, fn);
+    this._queue = next.catch(() => {});
+    return next;
+  }
+
   /**
    * 寻找最佳走法
    * @param {number[][]} board 10x9 棋盘
    * @param {number} color 当前行棋方 1=红 2=黑
    * @returns {Promise<{from:{row:number,col:number},to:{row:number,col:number}}|null>}
    */
-  async bestMove(board, color) {
-    await this._boot;
-    if (!this.ready) throw new Error('Pikafish 未就绪');
+  bestMove(board, color) {
+    return this._enqueue(async () => {
+      await this._boot;
+      if (!this.ready) throw new Error('Pikafish 未就绪');
 
-    const fen = boardToFen(board, color);
-    // 不打印 FEN，减少日志
+      const fen = boardToFen(board, color);
+      // 不打印 FEN，减少日志
 
-    // 设置局面
-    this.send(`position fen ${fen}`);
-    this._lastScore = null;
-    
-    // 根据配置选择搜索方式
-    if (TIMEOUT_MS > 0) {
-      // 使用时间限制
-      this.send(`go movetime ${TIMEOUT_MS}`);
-    } else {
-      // 使用深度限制
-      this.send(`go depth ${SEARCH_DEPTH}`);
-    }
+      // 防止上一次分析残留 MultiPV
+      this.send('setoption name MultiPV value 1');
+      // 设置局面
+      this.send(`position fen ${fen}`);
+      this._lastScore = null;
 
-    return new Promise((resolve, reject) => {
-      this._waiting = {
-        resolve: (line) => {
-          clearTimeout(timer);  // 收到结果后清除超时
-          const move = parseBestMove(line);
-          const score = this._lastScore || null;
-          resolve(move ? { ...move, score, winratePct: scoreToWinratePct(score) } : null);
-        },
-        reject: (err) => {
-          clearTimeout(timer);
-          reject(err);
-        }
-      };
+      // 根据配置选择搜索方式
+      if (TIMEOUT_MS > 0) {
+        // 使用时间限制
+        this.send(`go movetime ${TIMEOUT_MS}`);
+      } else {
+        // 使用深度限制
+        this.send(`go depth ${SEARCH_DEPTH}`);
+      }
 
-      // 超时保护：引擎思考时间 + 1秒缓冲
-      const timeoutMs = TIMEOUT_MS > 0 ? TIMEOUT_MS + 1000 : 60000;
-      const timer = setTimeout(() => {
-        if (this._waiting) {
-          log.warn('思考超时');
-          this._waiting = null;
-          resolve(null);
-        }
-      }, timeoutMs);
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        let timer = null;
+        const finish = (fn, value) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          fn(value);
+        };
+        this._waiting = {
+          resolve: (line) => {
+            const move = parseBestMove(line);
+            const score = this._lastScore || null;
+            finish(resolve, move ? { ...move, score, winratePct: scoreToWinratePct(score) } : null);
+          },
+          reject: (err) => finish(reject, err)
+        };
+
+        // 超时保护：引擎思考时间 + 1秒缓冲
+        const timeoutMs = TIMEOUT_MS > 0 ? TIMEOUT_MS + 1000 : 60000;
+        timer = setTimeout(() => {
+          if (this._waiting) {
+            log.warn('思考超时');
+            this._waiting = null;
+            finish(resolve, null);
+          }
+        }, timeoutMs);
+      });
     });
   }
+
+  analyzePosition(board, color, options = {}) {
+    const maxCandidates = Math.max(1, Math.min(5, options.maxCandidates || 3));
+    const maxTimeMs = Math.max(200, Math.min(2000, options.maxTimeMs || 600));
+    return this._enqueue(async () => {
+      await this._boot;
+      if (!this.ready) throw new Error('Pikafish 未就绪');
+
+      const fen = boardToFen(board, color);
+      const pvMap = new Map();
+      const prevOnInfo = this._onInfo;
+      const prevWaiting = this._waiting;
+      this._onInfo = (line) => {
+        const parsed = parseUciInfoLine(line);
+        if (parsed && parsed.multipv <= maxCandidates) {
+          pvMap.set(parsed.multipv, parsed);
+        }
+      };
+      let forceTimer = null;
+      let stopTimer = null;
+      try {
+        this.send(`setoption name MultiPV value ${maxCandidates}`);
+        this.send(`position fen ${fen}`);
+        this.send(`go movetime ${maxTimeMs}`);
+        await new Promise((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (forceTimer) { clearTimeout(forceTimer); forceTimer = null; }
+            if (stopTimer) { clearTimeout(stopTimer); stopTimer = null; }
+            this._waiting = null;
+            resolve();
+          };
+          this._waiting = {
+            resolve: finish,
+            reject: finish
+          };
+          forceTimer = setTimeout(() => {
+            try { this.send('stop'); } catch (_) {}
+            stopTimer = setTimeout(finish, 300);
+          }, maxTimeMs + 1200);
+        });
+        return Array.from(pvMap.values())
+          .sort((a, b) => a.multipv - b.multipv)
+          .slice(0, maxCandidates);
+      } finally {
+        if (forceTimer) clearTimeout(forceTimer);
+        if (stopTimer) clearTimeout(stopTimer);
+        this._onInfo = prevOnInfo;
+        this._waiting = prevWaiting || null;
+        try { this.send('setoption name MultiPV value 1'); } catch (_) {}
+      }
+    });
+  }
+}
+
+/**
+ * 解析单步 UCI 走法（如 h2e2）
+ * @param {string} moveStr
+ * @returns {{from:{row:number,col:number},to:{row:number,col:number},uci:string}|null}
+ */
+function parseUciMove(moveStr) {
+  if (typeof moveStr !== 'string' || (moveStr.length !== 4 && moveStr.length !== 5)) return null;
+  const fromCol = moveStr.charCodeAt(0) - 97;
+  const fromRank = parseInt(moveStr[1], 10);
+  const toCol = moveStr.charCodeAt(2) - 97;
+  const toRank = parseInt(moveStr[3], 10);
+  if (!Number.isInteger(fromCol) || !Number.isInteger(fromRank) ||
+      !Number.isInteger(toCol) || !Number.isInteger(toRank)) return null;
+  if (fromCol < 0 || fromCol > 8 || toCol < 0 || toCol > 8) return null;
+  if (fromRank < 0 || fromRank > 9 || toRank < 0 || toRank > 9) return null;
+  return {
+    from: { row: 9 - fromRank, col: fromCol },
+    to: { row: 9 - toRank, col: toCol },
+    uci: moveStr.slice(0, 4)
+  };
 }
 
 /**
@@ -302,29 +396,84 @@ class PikafishProcess {
  * @returns {{from:{row:number,col:number},to:{row:number,col:number}}|null}
  */
 function parseBestMove(line) {
-  // UCI 走法格式: e2e0 (列行到列行)
-  // 中国象棋: 9列(x) x 10行(y)
   const match = line.match(/^bestmove\s+(\w+)/);
   if (!match) return null;
+  return parseUciMove(match[1]);
+}
 
-  const moveStr = match[1];
-  if (moveStr.length !== 4 && moveStr.length !== 5) return null;
-
-  const fromFile = moveStr.charCodeAt(0) - 'a'.charCodeAt(0);
-  const fromRank = parseInt(moveStr[1]);
-  const toFile = moveStr.charCodeAt(2) - 'a'.charCodeAt(0);
-  const toRank = parseInt(moveStr[3]);
-
-  // 坐标验证
-  if (fromFile < 0 || fromFile > 8 || toFile < 0 || toFile > 8) return null;
-  if (fromRank < 0 || fromRank > 9 || toRank < 0 || toRank > 9) return null;
-
-  const result = {
-    from: { row: 9 - fromRank, col: fromFile },  // 转换到内部坐标
-    to: { row: 9 - toRank, col: toFile }
+/**
+ * 解析 Pikafish MultiPV info 行
+ * @param {string} line
+ * @returns {object|null}
+ */
+function parseUciInfoLine(line) {
+  if (typeof line !== 'string' || !line.startsWith('info ')) return null;
+  if (/\b(?:upperbound|lowerbound)\b/.test(line)) return null;
+  if (!line.includes(' score ') || !line.includes(' pv ')) return null;
+  const score = parseInfoScore(line);
+  if (!score) return null;
+  const multipvMatch = /\bmultipv\s+(\d+)\b/.exec(line);
+  const depthMatch = /\bdepth\s+(\d+)\b/.exec(line);
+  const multipv = multipvMatch ? parseInt(multipvMatch[1], 10) : 1;
+  const depth = depthMatch ? parseInt(depthMatch[1], 10) : 0;
+  const pvMatch = /\bpv\s+([a-i]\d[a-i]\d(?:\s+[a-i]\d[a-i]\d)*)/.exec(line);
+  if (!pvMatch) return null;
+  const tokens = pvMatch[1].trim().split(/\s+/).slice(0, 6);
+  const parsedPv = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const move = parseUciMove(tokens[i]);
+    if (!move) {
+      if (i === 0) return null;
+      break;
+    }
+    parsedPv.push(move);
+  }
+  if (parsedPv.length === 0) return null;
+  return {
+    multipv,
+    depth,
+    from: parsedPv[0].from,
+    to: parsedPv[0].to,
+    uci: parsedPv[0].uci,
+    score,
+    winratePct: scoreToWinratePct(score),
+    pv: parsedPv
   };
-  // 不打印坐标转换，减少日志
-  return result;
+}
+
+/**
+ * 校验 POST /api/xiangqi/analyze 入参（纯函数，供路由与单测复用）
+ * @param {*} body
+ * @returns {{ok:boolean,error?:string,board?:number[][],currentColor?:number}}
+ */
+function validateXiangqiAnalyzeRequest(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, error: '请求体格式不正确' };
+  }
+  const { board, currentColor } = body;
+  if (currentColor !== 1 && currentColor !== 2) {
+    return { ok: false, error: 'currentColor 必须为 1 或 2' };
+  }
+  if (!Array.isArray(board) || board.length !== 10) {
+    return { ok: false, error: 'board 必须为 10 行 × 9 列' };
+  }
+  const normalized = [];
+  for (let r = 0; r < 10; r++) {
+    const row = board[r];
+    if (!Array.isArray(row) || row.length !== 9) {
+      return { ok: false, error: `第 ${r + 1} 行必须为 9 列` };
+    }
+    const out = [];
+    for (let c = 0; c < 9; c++) {
+      const v = row[c];
+      if (!Number.isInteger(v) || v < 0 || v > 14) {
+        return { ok: false, error: `第 ${r + 1} 行第 ${c + 1} 列棋子值非法（0..14）` };
+      }
+      out.push(v);
+    }
+    normalized.push(out);
+  }
+  return { ok: true, board: normalized, currentColor };
 }
 
 class EnginePool extends BaseEnginePool {
@@ -339,6 +488,10 @@ class EnginePool extends BaseEnginePool {
 
   bestMove(board, color) {
     return this.run((engine) => engine.bestMove(board, color));
+  }
+
+  analyzePosition(board, color, options) {
+    return this.run((engine) => engine.analyzePosition(board, color, options));
   }
 }
 
@@ -376,6 +529,40 @@ async function findBestMove(board, color) {
       return move;
     } catch (e) {
       console.error(`[Pikafish] ${path.basename(bin)} 失败:`, e.message);
+      _pool = null;
+    }
+  }
+  return null;
+}
+
+/**
+ * 分析当前局面的候选走法（仅返回 Pikafish 真实引擎输出）
+ * @param {number[][]} board
+ * @param {number} color 1=红方，2=黑方
+ * @param {{maxCandidates?:number,maxTimeMs?:number}} [options]
+ * @returns {Promise<Array<object>|null>}
+ */
+async function analyzePosition(board, color, options = {}) {
+  if (_disabled) return null;
+  const candidates = listBinaryCandidates();
+  if (!candidates.length) return null;
+
+  const startIdx = _activeBinary ? Math.max(0, candidates.indexOf(_activeBinary)) : 0;
+
+  for (let i = startIdx; i < candidates.length; i++) {
+    const bin = candidates[i];
+    try {
+      if (!_pool || _pool.binaryPath !== bin) {
+        _pool = new EnginePool(bin, POOL_SIZE);
+      }
+      const result = await _pool.analyzePosition(board, color, options);
+      if (_activeBinary !== bin) {
+        console.log(`[Pikafish] 使用引擎: ${path.basename(bin)}`);
+        _activeBinary = bin;
+      }
+      return result;
+    } catch (e) {
+      console.error(`[Pikafish] ${path.basename(bin)} 分析失败:`, e.message);
       _pool = null;
     }
   }
@@ -448,6 +635,10 @@ module.exports = {
   getConfig,
   updateConfig,
   findBestMove,
+  analyzePosition,
+  parseUciMove,
+  parseUciInfoLine,
+  validateXiangqiAnalyzeRequest,
   scoreToWinratePct,
   parseInfoScore
 };

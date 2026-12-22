@@ -231,6 +231,192 @@
     return drawn;
   }
 
+  function formatEngineScore(score, firstSideLabel, secondSideLabel) {
+    if (!score || typeof score !== 'object') return '';
+    var first = firstSideLabel != null ? String(firstSideLabel) : '先手';
+    var second = secondSideLabel != null ? String(secondSideLabel) : '后手';
+    var value = Number(score.value);
+    if (!Number.isFinite(value)) return '';
+    if (score.type === 'mate') {
+      if (value > 0) return first + ' 杀' + Math.abs(value);
+      if (value < 0) return second + ' 杀' + Math.abs(value);
+      return '';
+    }
+    if (score.type === 'cp') {
+      var val = (value / 100).toFixed(1);
+      if (value >= 0) return first + ' +' + val;
+      return second + ' +' + Math.abs(value / 100).toFixed(1);
+    }
+    return '';
+  }
+
+  function resolveArrowPoint(pt) {
+    if (!pt) return null;
+    var x = Array.isArray(pt) ? Number(pt[0]) : Number(pt.x);
+    var y = Array.isArray(pt) ? Number(pt[1]) : Number(pt.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return { x: x, y: y };
+  }
+
+  function roundedRectPath(ctx, x, y, w, h, r) {
+    var rad = Math.min(r, w / 2, h / 2);
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+  }
+
+  function drawArrowBadge(ctx, x, y, text) {
+    if (typeof ctx.moveTo !== 'function') return;
+    ctx.save();
+    ctx.globalAlpha = 1;
+    ctx.font = 'bold 11px "Microsoft YaHei", "PingFang SC", sans-serif';
+    var hasMeasure = typeof ctx.measureText === 'function';
+    var textW = hasMeasure ? ctx.measureText(text).width : text.length * 7;
+    if (!Number.isFinite(textW)) textW = text.length * 7;
+    var w = Math.ceil(textW + 12);
+    var h = 18;
+    var rx = x - w / 2;
+    var ry = y - h / 2;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') ctx.roundRect(rx, ry, w, h, 9);
+    else roundedRectPath(ctx, rx, ry, w, h, 9);
+    ctx.fillStyle = 'rgba(17, 24, 39, 0.88)';
+    ctx.fill();
+    if (typeof ctx.fillText === 'function') {
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, x, y + 0.5);
+    }
+    ctx.restore();
+  }
+
+  function drawXiangqiArrow(ctx, fromPt, toPt, options) {
+    if (!ctx || typeof ctx.beginPath !== 'function' || typeof ctx.lineTo !== 'function') return;
+    var from = resolveArrowPoint(fromPt);
+    var to = resolveArrowPoint(toPt);
+    if (!from || !to) return;
+    var opts = options || {};
+    var color = typeof opts.color === 'string' && opts.color ? opts.color : '#22c55e';
+    var lineWidth = Number(opts.lineWidth) > 0 ? Number(opts.lineWidth) : 6;
+    var alpha = Number.isFinite(Number(opts.alpha)) ? Math.max(0, Math.min(1, Number(opts.alpha))) : 0.78;
+    var badgeText = opts.badgeText == null ? '' : String(opts.badgeText);
+    var headLen = Number(opts.headLen) > 0 ? Number(opts.headLen) : 14;
+    var dx = to.x - from.x;
+    var dy = to.y - from.y;
+    var len = Math.sqrt(dx * dx + dy * dy);
+    if (!Number.isFinite(len) || len < 1) return;
+    var ux = dx / len;
+    var uy = dy / len;
+    var endX = to.x - ux * 8;
+    var endY = to.y - uy * 8;
+    var bodyLen = len - 8;
+    if (bodyLen < 1) return;
+    var efHeadLen = Math.min(headLen, Math.max(6, bodyLen * 0.55));
+    var headBaseX = endX - ux * efHeadLen;
+    var headBaseY = endY - uy * efHeadLen;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (bodyLen > efHeadLen * 0.5 && typeof ctx.stroke === 'function') {
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(headBaseX, headBaseY);
+      ctx.stroke();
+    }
+    var halfW = Math.max(5, efHeadLen * 0.62);
+    var px = -uy;
+    var py = ux;
+    ctx.beginPath();
+    ctx.moveTo(endX, endY);
+    ctx.lineTo(headBaseX + px * halfW, headBaseY + py * halfW);
+    ctx.lineTo(headBaseX - px * halfW, headBaseY - py * halfW);
+    ctx.closePath();
+    if (typeof ctx.fill === 'function') ctx.fill();
+    ctx.restore();
+    if (badgeText) {
+      var bx = from.x + (endX - from.x) * 0.65;
+      var by = from.y + (endY - from.y) * 0.65;
+      drawArrowBadge(ctx, bx, by, badgeText);
+    }
+  }
+
+  function normalizeGomokuPvMoves(pvMoves, limit) {
+    if (!Array.isArray(pvMoves)) return [];
+    var out = [];
+    for (var i = 0; i < pvMoves.length && out.length < limit; i++) {
+      var m = pvMoves[i];
+      var row;
+      var col;
+      if (m && typeof m === 'object') {
+        row = Number(m.row);
+        col = Number(m.col);
+      } else if (typeof m === 'string') {
+        var mm = /^([a-oA-O])(\d{1,2})$/.exec(m.trim());
+        if (!mm) continue;
+        col = mm[1].toLowerCase().charCodeAt(0) - 97;
+        row = 15 - parseInt(mm[2], 10);
+      } else {
+        continue;
+      }
+      if (!Number.isInteger(row) || !Number.isInteger(col)) continue;
+      if (row < 0 || row >= 15 || col < 0 || col >= 15) continue;
+      out.push({ row: row, col: col });
+    }
+    return out;
+  }
+
+  function drawGomokuPv(ctx, pvMoves, startColor, cellToPixel, radius) {
+    if (!ctx || typeof cellToPixel !== 'function') return 0;
+    var moves = normalizeGomokuPvMoves(pvMoves, MAX_PV_MOVES);
+    if (!moves.length) return 0;
+    var r = Number(radius) > 0 ? Number(radius) : 12;
+    var color = startColor === 2 ? 2 : 1;
+    var drawn = 0;
+    ctx.save();
+    ctx.globalAlpha = 0.72;
+    for (var i = 0; i < moves.length; i++) {
+      var m = moves[i];
+      var tone = color;
+      color = color === 1 ? 2 : 1;
+      var pos = cellToPixel(m.row, m.col);
+      if (!pos) continue;
+      var x = Array.isArray(pos) ? pos[0] : pos.x;
+      var y = Array.isArray(pos) ? pos[1] : pos.y;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      ctx.save();
+      if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.26)';
+        ctx.beginPath();
+        ctx.arc(x + 1.5, y + 2, r + 0.3, 0, Math.PI * 2);
+        if (typeof ctx.fill === 'function') ctx.fill();
+        ctx.fillStyle = tone === 1 ? '#1f2329' : '#f7f7f4';
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        if (typeof ctx.fill === 'function') ctx.fill();
+        ctx.strokeStyle = tone === 1 ? 'rgba(0, 0, 0, 0.6)' : 'rgba(70, 62, 50, 0.45)';
+        ctx.lineWidth = 1;
+        if (typeof ctx.stroke === 'function') ctx.stroke();
+      }
+      ctx.restore();
+      drawMoveNumber(ctx, x, y, i + 1, tone, r);
+      drawn++;
+    }
+    ctx.restore();
+    return drawn;
+  }
+
   function setupHiDpiCanvas(canvas, ctx, logicalWidth, logicalHeight) {
     var dpr = Math.min(global.devicePixelRatio || 1, 2);
     if (!(dpr > 0)) dpr = 1;
@@ -550,6 +736,9 @@
     parseGtpCoord: parseGtpCoord,
     parsePvMoves: parsePvMoves,
     drawPvVariation: drawPvVariation,
+    formatEngineScore: formatEngineScore,
+    drawXiangqiArrow: drawXiangqiArrow,
+    drawGomokuPv: drawGomokuPv,
     setupHiDpiCanvas: setupHiDpiCanvas,
     drawBoardBackground: drawBoardBackground,
     mountSettingsControl: mountSettingsControl

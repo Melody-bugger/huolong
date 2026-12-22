@@ -1267,18 +1267,35 @@ function requireAdminGameSession(req, res, auth, userStore, game) {
   return sess;
 }
 
+function appendBoardEvalHistory(payload, room) {
+  const evalHistory = room && room.gameState && Array.isArray(room.gameState.evalHistory)
+    ? room.gameState.evalHistory
+    : [];
+  if (evalHistory.length > 0) {
+    payload.evalHistory = evalHistory.map(e => ({
+      moveCount: e && e.moveCount,
+      firstSideWinrate: e && e.firstSideWinrate,
+      score: e && e.score && typeof e.score === 'object'
+        ? { type: e.score.type, value: e.score.value }
+        : null
+    }));
+  }
+  return payload;
+}
+
 function buildBoardReplayPayload(game, room, reason = '') {
   const history = room && room.gameState && Array.isArray(room.gameState.moveHistory)
     ? room.gameState.moveHistory
     : [];
   if (history.length === 0) return null;
   if (game === 'gomoku') {
-    return {
+    const payload = {
       v: 1,
       boardSize: 15,
       reason: String(reason || ''),
       moves: history.map(m => [m.row, m.col, m.color])
     };
+    return appendBoardEvalHistory(payload, room);
   }
   if (game === 'go') {
     const payload = {
@@ -1301,12 +1318,13 @@ function buildBoardReplayPayload(game, room, reason = '') {
     return payload;
   }
   if (game === 'xiangqi') {
-    return {
+    const payload = {
       v: 1,
       boardSize: '9x10',
       reason: String(reason || ''),
       moves: history.map(m => [m.fromRow, m.fromCol, m.toRow, m.toCol, m.color])
     };
+    return appendBoardEvalHistory(payload, room);
   }
   return null;
 }

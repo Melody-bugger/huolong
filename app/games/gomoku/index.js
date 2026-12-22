@@ -19,6 +19,18 @@ const FAST_DISCONNECT_GRACE_MS = 5000;
 const GAME = 'gomoku';
 const DEFAULT_TURN_TIMEOUT_SEC = parseTurnTimeoutEnv('GOMOKU_TURN_TIMEOUT_SEC', 45);
 
+function toFirstSideScore(score, sideColor) {
+  if (!score || typeof score !== 'object') return null;
+  const value = Number(score.value);
+  if (!Number.isFinite(value)) return null;
+  const firstValue = sideColor === 2 ? -value : value;
+  return { type: score.type, value: firstValue === 0 ? 0 : firstValue };
+}
+
+function validateGomokuAnalyzeRequest(body) {
+  return rapfi.validateGomokuAnalyzeRequest(body);
+}
+
 function attach(app, server, deps) {
   const { auth, users: userStore, security } = deps;
   const antiCheat = security && security.antiCheat;
@@ -121,7 +133,8 @@ function attach(app, server, deps) {
       turnStartedAt: Date.now(),
       turnTimeoutSec: 0,
       turnDeadlineAt: null,
-      lastEval: null
+      lastEval: null,
+      evalHistory: []
     };
 
     broadcastToRoom(roomId, {
@@ -162,11 +175,31 @@ function attach(app, server, deps) {
     return Math.max(0, Math.min(100, Math.round(pct)));
   }
 
-  function setEvalFromEngine(gs, evalWinrate) {
-    if (!gs || evalWinrate === null) return;
+  function recordEvalHistory(gs, moveCount, firstSideWinrate, score) {
+    if (!Array.isArray(gs.evalHistory)) gs.evalHistory = [];
+    const entry = {
+      moveCount,
+      firstSideWinrate,
+      score: score && typeof score === 'object'
+        ? { type: score.type, value: score.value }
+        : null
+    };
+    const idx = gs.evalHistory.findIndex(e => e && e.moveCount === moveCount);
+    if (idx >= 0) {
+      gs.evalHistory[idx] = entry;
+    } else {
+      gs.evalHistory.push(entry);
+      gs.evalHistory.sort((a, b) => (a.moveCount || 0) - (b.moveCount || 0));
+    }
+  }
+
+  function setEvalFromEngine(gs, evalWinrate, score = null) {
+    if (!gs || evalWinrate === null || evalWinrate === undefined) return;
+    if (typeof evalWinrate !== 'number' || !Number.isFinite(evalWinrate)) return;
     const len = Array.isArray(gs.moveHistory) ? gs.moveHistory.length : 0;
     gs.lastEval = { firstSideWinrate: evalWinrate, moveCount: len };
     gs._engineEvalMove = len;
+    recordEvalHistory(gs, len, evalWinrate, score);
   }
 
   function clearStaleEvalAfterMove(gs) {
@@ -205,6 +238,58 @@ function attach(app, server, deps) {
 
   function clearPendingUndo(room) {
     if (room) room.pendingUndo = null;
+  }
+
+  function buildGomokuReplayPayload(room, reason = '') {
+    const gs = room && room.gameState;
+    const history = gs && Array.isArray(gs.moveHistory) ? gs.moveHistory : [];
+    if (history.length === 0) return null;
+    const payload = {
+      v: 1,
+      boardSize: BOARD_SIZE,
+      reason: String(reason || ''),
+      moves: history.map(m => [m.row, m.col, m.color])
+    };
+    if (Array.isArray(gs.evalHistory) && gs.evalHistory.length > 0) {
+      payload.evalHistory = gs.evalHistory.map(e => ({
+        moveCount: e && e.moveCount,
+        firstSideWinrate: e && e.firstSideWinrate,
+        score: e && e.score && typeof e.score === 'object'
+          ? { type: e.score.type, value: e.score.value }
+          : null
+      }));
+    }
+    return payload;
+  }
+
+  function recordGomokuMatch(room, { winnerName = '', scoreChanges = {}, reason = '' } = {}) {
+    if (!room) return null;
+    const gs = room.gameState;
+    if (!gs || !Array.isArray(gs.evalHistory) || gs.evalHistory.length === 0) {
+      return recordBoardMatch(userStore, { game: GAME, room, winnerName, scoreChanges, reason });
+    }
+    if (!userStore || typeof userStore.recordMatch !== 'function') return null;
+    try {
+      const moves = buildGomokuReplayPayload(room, reason);
+      const matchId = userStore.recordMatch({
+        game: GAME,
+        roomId: room.id,
+        winner: winnerName || '',
+        players: (room.players || []).map(p => ({ name: p.name, position: p.position, isBot: !!p.isBot })),
+        scoreChanges,
+        moves
+      });
+      if (typeof userStore.checkMatchAchievements === 'function') {
+        (room.players || []).forEach(p => {
+          if (!p || !p.name || p.isBot) return;
+          userStore.checkMatchAchievements(p.name, { game: GAME, won: winnerName === p.name });
+        });
+      }
+      return matchId;
+    } catch (e) {
+      console.error('[gomoku] 写入战绩失败', { roomId: room.id, error: e.message });
+      return null;
+    }
   }
 
   function computeUndoCount(gs, requesterColor) {
@@ -310,7 +395,7 @@ function attach(app, server, deps) {
         userStore.adjustUserScore(loser.name, -10);
         scoreChanges[loser.name] = -10;
       }
-      const matchId = recordBoardMatch(userStore, { game: GAME, room, winnerName: winner ? winner.name : '', scoreChanges, reason: 'five_in_row' });
+      const matchId = recordGomokuMatch(room, { winnerName: winner ? winner.name : '', scoreChanges, reason: 'five_in_row' });
       const endPayload = {
         type: 'gameEnd',
         winner: winner ? winner.name : null,
@@ -339,7 +424,7 @@ function attach(app, server, deps) {
       clearTurnTimer(room);
       clearRoomDisconnectTimers(room);
       resetDrawState(room);
-      const matchId = recordBoardMatch(userStore, { game: GAME, room, winnerName: 'draw', scoreChanges: {}, reason: 'board_full' });
+      const matchId = recordGomokuMatch(room, { winnerName: 'draw', scoreChanges: {}, reason: 'board_full' });
       const endPayload = {
         type: 'gameEnd',
         winner: null,
@@ -442,7 +527,7 @@ function attach(app, server, deps) {
         if (result) {
           let evalWinrate = firstSideWinrate(result.winratePct, color);
           if (evalWinrate !== null) {
-            setEvalFromEngine(curGs, evalWinrate);
+            setEvalFromEngine(curGs, evalWinrate, toFirstSideScore(result.score, color));
           } else {
             evalWinrate = null;
           }
@@ -478,6 +563,102 @@ function attach(app, server, deps) {
       sendTo(ws, { type: 'error', message: 'AI 计算失败，请稍后再试' });
     } finally {
       player._hintInFlight = false;
+    }
+  }
+
+  async function handleRequestAnalysis(ws, _msg) {
+    if (!ws.roomId) return sendTo(ws, { type: 'error', message: '未进入房间' });
+    const room = rooms[ws.roomId];
+    if (!room) return sendTo(ws, { type: 'error', message: '房间不存在' });
+    const gs = room.gameState || (room.lastFinishedState && room.lastFinishedState.gameState) || null;
+    if (!gs) return sendTo(ws, { type: 'error', message: '对局未进行中' });
+
+    const isBotRoom = Array.isArray(room.players) && room.players.some(p => p && p.isBot);
+    const isSpectator = Boolean(ws.isSpectator);
+    const isFinished = room.status !== 'playing' || Boolean(gs.winner);
+    if (!isBotRoom && !isSpectator && !isFinished) {
+      return sendTo(ws, { type: 'error', message: '人人对局进行中暂不开放持续 AI 分析' });
+    }
+    if (ws._analysisInFlight) return;
+    ws._analysisInFlight = true;
+
+    const expectedGs = gs;
+    const expectedMoves = Array.isArray(expectedGs.moveHistory) ? expectedGs.moveHistory.length : 0;
+    const expectedColor = expectedGs.currentColor === 2 ? 2 : 1;
+    const expectedStatus = room.status;
+    const expectedWinner = expectedGs.winner || null;
+
+    try {
+      let rawCandidates = null;
+      try {
+        if (typeof rapfi.analyzePosition === 'function') {
+          rawCandidates = await rapfi.analyzePosition(expectedGs.moveHistory || [], {
+            maxCandidates: 3,
+            maxTimeMs: 500
+          });
+        }
+      } catch (error) {
+        console.error('[gomoku] 候选分析失败:', error && error.message ? error.message : error);
+        rawCandidates = null;
+      }
+
+      const cur = rooms[ws.roomId];
+      if (!cur) return;
+      const curGs = cur.gameState || (cur.lastFinishedState && cur.lastFinishedState.gameState) || null;
+      const curMoves = curGs && Array.isArray(curGs.moveHistory) ? curGs.moveHistory.length : -1;
+      if (
+        !curGs ||
+        cur.status !== expectedStatus ||
+        curGs !== expectedGs ||
+        curMoves !== expectedMoves ||
+        (curGs.currentColor === 2 ? 2 : 1) !== expectedColor ||
+        (curGs.winner || null) !== expectedWinner
+      ) {
+        return;
+      }
+
+      const toFirstWinratePct = (v) => {
+        if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+        const first = expectedColor === 2 ? 100 - v : v;
+        return Math.max(0, Math.min(100, Math.round(first * 10) / 10));
+      };
+      const rawList = Array.isArray(rawCandidates)
+        ? rawCandidates.filter(c => c && Number.isInteger(c.row) && Number.isInteger(c.col))
+        : [];
+      if (rawList.length === 0) {
+        return sendTo(ws, {
+          type: 'aiAnalysis',
+          moveCount: expectedMoves,
+          evalWinrate: null,
+          score: null,
+          candidates: [],
+          source: null
+        });
+      }
+      const candidates = rawList.map(c => ({
+        row: c.row,
+        col: c.col,
+        winratePct: toFirstWinratePct(c.winratePct),
+        score: toFirstSideScore(c.score, expectedColor),
+        pv: Array.isArray(c.pv)
+          ? c.pv.map(p => ({ row: p.row, col: p.col, label: p.label }))
+          : []
+      }));
+      const evalWinrate = candidates[0].winratePct;
+      const score = candidates[0].score;
+      if (evalWinrate !== null) {
+        setEvalFromEngine(expectedGs, evalWinrate, score);
+      }
+      return sendTo(ws, {
+        type: 'aiAnalysis',
+        moveCount: expectedMoves,
+        evalWinrate,
+        score,
+        candidates,
+        source: 'rapfi'
+      });
+    } finally {
+      ws._analysisInFlight = false;
     }
   }
 
@@ -912,7 +1093,7 @@ function attach(app, server, deps) {
     clearTurnTimer(room);
     clearRoomDisconnectTimers(room);
     resetDrawState(room);
-    const matchId = recordBoardMatch(userStore, { game: GAME, room, winnerName, scoreChanges, reason: 'resign' });
+    const matchId = recordGomokuMatch(room, { winnerName, scoreChanges, reason: 'resign' });
 
     const endPayload = {
       type: 'gameEnd',
@@ -953,6 +1134,7 @@ function attach(app, server, deps) {
       case 'setTimeControl': return handleSetTimeControl(ws, msg);
       case 'placeStone': return handlePlaceStone(ws, msg);
       case 'requestAiHint': return handleRequestAiHint(ws, msg);
+      case 'requestAnalysis': return handleRequestAnalysis(ws, msg);
       case 'requestUndo': return handleRequestUndo(ws);
       case 'respondUndo': return handleRespondUndo(ws, msg);
       case 'rematch': return handleRematch(ws, msg);
@@ -978,4 +1160,4 @@ function attach(app, server, deps) {
   return { name: 'gomoku', wss, rooms, getAllRooms, checkReconnect, createInviteRoom: findOrCreateEmptyRoom };
 }
 
-module.exports = { attach };
+module.exports = { attach, toFirstSideScore, validateGomokuAnalyzeRequest };

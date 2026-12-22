@@ -532,6 +532,146 @@ if (gamesMap.go && engineRefs.katago) {
   });
 }
 
+function createAnalyzeSlotTaker(minIntervalMs) {
+  const lastAt = new Map();
+  return function take(key) {
+    const now = Date.now();
+    const k = String(key || '');
+    const last = lastAt.get(k);
+    if (last !== undefined && now - last < minIntervalMs) return false;
+    lastAt.set(k, now);
+    if (lastAt.size > 500) {
+      for (const [itemKey, ts] of lastAt.entries()) {
+        if (now - ts >= minIntervalMs) lastAt.delete(itemKey);
+      }
+    }
+    return true;
+  };
+}
+
+const takeGomokuAnalyzeSlot = createAnalyzeSlotTaker(500);
+const takeXiangqiAnalyzeSlot = createAnalyzeSlotTaker(500);
+
+function convertScoreToFirstSide(score, sideColor) {
+  if (!score || typeof score !== 'object') return null;
+  const value = Number(score.value);
+  if (!Number.isFinite(value)) return null;
+  const first = sideColor === 2 ? -value : value;
+  return { type: score.type, value: first === 0 ? 0 : first };
+}
+
+if (gamesMap.gomoku && engineRefs.rapfi) {
+  const gomokuAnalyzeEngine = engineRefs.rapfi;
+  app.post('/api/gomoku/analyze', async (req, res) => {
+    const sess = auth.getSession(req);
+    if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+    const validated = gomokuAnalyzeEngine.validateGomokuAnalyzeRequest(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ ok: false, message: validated.error });
+    }
+    if (!takeGomokuAnalyzeSlot(sess.username || sess.token)) {
+      return res.status(429).json({ ok: false, message: '分析过于频繁，请稍后再试' });
+    }
+    let rawCandidates = null;
+    try {
+      rawCandidates = await gomokuAnalyzeEngine.analyzePosition(
+        validated.moves,
+        { maxCandidates: 3, maxTimeMs: 500 }
+      );
+    } catch (error) {
+      console.error('[gomoku/analyze] 分析失败:', error && error.message ? error.message : error);
+      rawCandidates = null;
+    }
+    const rawList = Array.isArray(rawCandidates)
+      ? rawCandidates.filter(c => c && Number.isInteger(c.row) && Number.isInteger(c.col))
+      : [];
+    if (rawList.length === 0) {
+      return res.json({ ok: true, evalWinrate: null, score: null, candidates: [], source: null });
+    }
+    const currentColor = validated.currentColor;
+    const toBlackWinratePct = (v) => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+      const black = currentColor === 2 ? 100 - v : v;
+      return Math.max(0, Math.min(100, Math.round(black * 10) / 10));
+    };
+    const candidates = rawList.map(c => ({
+      row: c.row,
+      col: c.col,
+      winratePct: toBlackWinratePct(c.winratePct),
+      score: convertScoreToFirstSide(c.score, currentColor),
+      pv: Array.isArray(c.pv)
+        ? c.pv.map(p => ({ row: p.row, col: p.col, label: p.label }))
+        : []
+    }));
+    return res.json({
+      ok: true,
+      evalWinrate: candidates[0].winratePct,
+      score: candidates[0].score,
+      candidates,
+      source: 'rapfi'
+    });
+  });
+}
+
+if (gamesMap.xiangqi && engineRefs.pikafish) {
+  const xiangqiAnalyzeEngine = engineRefs.pikafish;
+  app.post('/api/xiangqi/analyze', async (req, res) => {
+    const sess = auth.getSession(req);
+    if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+    const validated = xiangqiAnalyzeEngine.validateXiangqiAnalyzeRequest(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ ok: false, message: validated.error });
+    }
+    if (!takeXiangqiAnalyzeSlot(sess.username || sess.token)) {
+      return res.status(429).json({ ok: false, message: '分析过于频繁，请稍后再试' });
+    }
+    let rawCandidates = null;
+    try {
+      rawCandidates = await xiangqiAnalyzeEngine.analyzePosition(
+        validated.board,
+        validated.currentColor,
+        { maxCandidates: 3, maxTimeMs: 600 }
+      );
+    } catch (error) {
+      console.error('[xiangqi/analyze] 分析失败:', error && error.message ? error.message : error);
+      rawCandidates = null;
+    }
+    const rawList = Array.isArray(rawCandidates)
+      ? rawCandidates.filter(c => c && c.from && c.to)
+      : [];
+    if (rawList.length === 0) {
+      return res.json({ ok: true, evalWinrate: null, score: null, candidates: [], source: null });
+    }
+    const currentColor = validated.currentColor;
+    const toRedWinratePct = (v) => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+      const red = currentColor === 2 ? 100 - v : v;
+      return Math.max(0, Math.min(100, Math.round(red * 10) / 10));
+    };
+    const candidates = rawList.map(c => ({
+      from: { row: c.from.row, col: c.from.col },
+      to: { row: c.to.row, col: c.to.col },
+      uci: c.uci,
+      winratePct: toRedWinratePct(c.winratePct),
+      score: convertScoreToFirstSide(c.score, currentColor),
+      pv: Array.isArray(c.pv)
+        ? c.pv.map(p => ({
+          from: { row: p.from.row, col: p.from.col },
+          to: { row: p.to.row, col: p.to.col },
+          uci: p.uci
+        }))
+        : []
+    }));
+    return res.json({
+      ok: true,
+      evalWinrate: candidates[0].winratePct,
+      score: candidates[0].score,
+      candidates,
+      source: 'pikafish'
+    });
+  });
+}
+
 app.post('/api/reconnectState', (req, res) => {
   const sess = auth.getSession(req);
   if (!sess) return res.status(401).json({ ok: false, message: '未登录' });

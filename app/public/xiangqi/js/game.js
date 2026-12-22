@@ -31,6 +31,15 @@ let hoverCell = null;
 let boardPrefs = null;
 let boardPanels = null;
 let previewMove = null;
+let aiAnalysisEnabled = false;
+let aiCandidates = [];
+let hoveredCandidateIdx = -1;
+let lastEngineScore = null;
+let analysisTimer = null;
+let analysisRequestedMoveCount = -1;
+let analysisInFlightMoveCount = null;
+let analysisResultMoveCount = -1;
+let lastBoardMoveCount = -1;
 
 function getBoardPrefs() {
   if (typeof BoardVisuals === 'undefined' || !BoardVisuals) {
@@ -71,6 +80,10 @@ window.addEventListener('DOMContentLoaded', () => {
   }
   canvas.addEventListener('click', onBoardClick);
   initBoardPanels();
+  updateEngineScoreDisplay();
+  updateAiAnalysisButton();
+  const aiAnalysisToggleBtn = document.getElementById('aiAnalysisToggleBtn');
+  if (aiAnalysisToggleBtn) aiAnalysisToggleBtn.addEventListener('click', toggleAiAnalysis);
   canvas.addEventListener('mousemove', onBoardMouseMove);
   canvas.addEventListener('mouseleave', onBoardMouseLeave);
   if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.mountSettingsControl === 'function') {
@@ -211,6 +224,7 @@ function onMessage(msg) {
       drawOfferPending = false;
       hideDrawOfferBar();
       hideGameEndOverlay();
+      resetAiAnalysisForNewGame();
       applyState(msg.gameState, msg.roomInfo);
       if (typeof SoundFX !== 'undefined' && SoundFX && gameState && !gameState.winner && myColor && gameState.currentColor === myColor) {
         SoundFX.playTurn();
@@ -329,7 +343,11 @@ function onMessage(msg) {
     case 'error':
       drawOfferPending = false;
       updateDrawButton();
+      handleAnalysisError(msg && msg.message);
       xqShowNotification(msg.message, 'error');
+      break;
+    case 'aiAnalysis':
+      handleAiAnalysis(msg);
       break;
   }
   syncChatHistoryFromMsg(msg);
@@ -362,6 +380,247 @@ function clearPlayerHintEval() {
   if (!isSpectatingNow() && !hasBotInGame() && boardPanels && typeof boardPanels.updateEval === 'function') {
     boardPanels.updateEval(null, false);
   }
+}
+
+function getGameMoveCount(state) {
+  const s = state || gameState;
+  return s && Array.isArray(s.moveHistory) ? s.moveHistory.length : 0;
+}
+
+function clearAnalysisTimer() {
+  if (analysisTimer) {
+    clearTimeout(analysisTimer);
+    analysisTimer = null;
+  }
+}
+
+function updateAiAnalysisButton() {
+  const btn = document.getElementById('aiAnalysisToggleBtn');
+  if (!btn) return;
+  const busy = analysisInFlightMoveCount !== null;
+  btn.textContent = busy ? 'AI 分析中...' : (aiAnalysisEnabled ? '关闭 AI 分析' : '开启 AI 分析');
+  btn.setAttribute('aria-pressed', aiAnalysisEnabled ? 'true' : 'false');
+  btn.classList.toggle('active', aiAnalysisEnabled);
+  btn.title = aiAnalysisEnabled
+    ? '持续分析：轮到你走棋自动刷新 Top-3 候选着法，悬停候选显示变化箭头'
+    : '开启持续 AI 候选着法分析（人机局/观战可用）';
+}
+
+function updateEngineScoreDisplay() {
+  const wrap = document.querySelector('.bp-eval-wrap');
+  if (!wrap) return;
+  let el = document.getElementById('engineScoreText');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'engineScoreText';
+    el.className = 'bp-eval-text';
+    el.setAttribute('aria-live', 'polite');
+    wrap.appendChild(el);
+  }
+  let text = '';
+  if (lastEngineScore && typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.formatEngineScore === 'function') {
+    text = BoardVisuals.formatEngineScore(lastEngineScore, '红', '黑');
+  }
+  el.textContent = text;
+  el.classList.toggle('hidden', !text);
+}
+
+function resetAiAnalysisForNewGame() {
+  aiAnalysisEnabled = false;
+  clearAnalysisTimer();
+  aiCandidates = [];
+  hoveredCandidateIdx = -1;
+  lastEngineScore = null;
+  analysisRequestedMoveCount = -1;
+  analysisInFlightMoveCount = null;
+  analysisResultMoveCount = -1;
+  lastBoardMoveCount = -1;
+  updateEngineScoreDisplay();
+  updateAiAnalysisButton();
+}
+
+function handleAnalysisError(message) {
+  if (analysisInFlightMoveCount !== null) {
+    analysisInFlightMoveCount = null;
+    analysisRequestedMoveCount = -1;
+    updateAiAnalysisButton();
+  }
+  const text = String(message || '');
+  if (aiAnalysisEnabled && /人人对局|持续 AI 分析|未进入房间|房间不存在|对局未进行中/.test(text)) {
+    aiAnalysisEnabled = false;
+    clearAnalysisTimer();
+    analysisRequestedMoveCount = -1;
+    analysisResultMoveCount = -1;
+    analysisInFlightMoveCount = null;
+    aiCandidates = [];
+    hoveredCandidateIdx = -1;
+    lastEngineScore = null;
+    updateEngineScoreDisplay();
+    updateAiAnalysisButton();
+    drawBoard();
+  }
+}
+
+function toggleAiAnalysis() {
+  if (aiAnalysisEnabled) disableAiAnalysis();
+  else enableAiAnalysis();
+}
+
+function enableAiAnalysis() {
+  if (!gameState) {
+    xqShowNotification('对局尚未开始', 'error');
+    updateAiAnalysisButton();
+    return;
+  }
+  aiAnalysisEnabled = true;
+  hoveredCandidateIdx = -1;
+  analysisRequestedMoveCount = -1;
+  analysisInFlightMoveCount = null;
+  analysisResultMoveCount = -1;
+  updateAiAnalysisButton();
+  scheduleAutoAnalysis(true);
+}
+
+function disableAiAnalysis() {
+  aiAnalysisEnabled = false;
+  clearAnalysisTimer();
+  analysisRequestedMoveCount = -1;
+  analysisInFlightMoveCount = null;
+  analysisResultMoveCount = -1;
+  aiCandidates = [];
+  hoveredCandidateIdx = -1;
+  lastEngineScore = null;
+  updateEngineScoreDisplay();
+  updateAiAnalysisButton();
+  drawBoard();
+}
+
+function scheduleAutoAnalysis(immediate, expectedMoveCount) {
+  if (!aiAnalysisEnabled) return;
+  if (!gameState || gameState.winner) return;
+  if (!isSpectatingNow() && hasBotInGame()) {
+    if (!myColor || gameState.currentColor !== myColor) return;
+  }
+  clearAnalysisTimer();
+  const delay = immediate ? 0 : (isSpectatingNow() ? 150 : 120);
+  const moveCount = expectedMoveCount !== undefined && expectedMoveCount !== null ? expectedMoveCount : getGameMoveCount();
+  const run = () => {
+    analysisTimer = null;
+    if (!aiAnalysisEnabled) return;
+    if (!gameState || gameState.winner) return;
+    if (getGameMoveCount() !== moveCount) return;
+    requestAnalysis();
+  };
+  if (delay > 0) analysisTimer = setTimeout(run, delay);
+  else run();
+}
+
+function scheduleAutoAnalysisForState(state) {
+  if (!aiAnalysisEnabled || !state || state.winner) return;
+  const moveCount = getGameMoveCount(state);
+  if (analysisInFlightMoveCount === moveCount || analysisResultMoveCount === moveCount || analysisRequestedMoveCount === moveCount) return;
+  if (isSpectatingNow()) {
+    scheduleAutoAnalysis(false, moveCount);
+    return;
+  }
+  if (hasBotInGame()) {
+    if (!myColor || state.currentColor !== myColor) return;
+    scheduleAutoAnalysis(false, moveCount);
+  }
+}
+
+function requestAnalysis() {
+  if (!aiAnalysisEnabled) return;
+  const moveCount = getGameMoveCount();
+  if (analysisInFlightMoveCount === moveCount || analysisResultMoveCount === moveCount || analysisRequestedMoveCount === moveCount) return;
+  if (!socket) {
+    analysisInFlightMoveCount = null;
+    updateAiAnalysisButton();
+    xqShowNotification('连接已断开，请稍后重试', 'error');
+    return;
+  }
+  const ok = socket.send('requestAnalysis', {});
+  if (!ok) {
+    analysisInFlightMoveCount = null;
+    aiAnalysisEnabled = false;
+    updateAiAnalysisButton();
+    xqShowNotification('连接已断开，请稍后重试', 'error');
+    return;
+  }
+  analysisInFlightMoveCount = moveCount;
+  analysisRequestedMoveCount = moveCount;
+  updateAiAnalysisButton();
+}
+
+function normalizeEngineScore(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const type = raw.type === 'cp' || raw.type === 'mate' ? raw.type : null;
+  const value = Number(raw.value);
+  if (!type || !Number.isFinite(value)) return null;
+  return { type, value };
+}
+
+function normalizeXiangqiPoint(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const row = Number(raw.row);
+  const col = Number(raw.col);
+  if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row >= BOARD_ROWS || col < 0 || col >= BOARD_COLS) return null;
+  return { row, col };
+}
+
+function normalizeXiangqiPv(rawPv, fallbackFrom, fallbackTo) {
+  const out = [];
+  if (Array.isArray(rawPv)) {
+    for (let i = 0; i < rawPv.length && out.length < 6; i++) {
+      const m = rawPv[i];
+      if (!m || typeof m !== 'object') continue;
+      const from = normalizeXiangqiPoint(m.from || { row: m.fromRow, col: m.fromCol });
+      const to = normalizeXiangqiPoint(m.to || { row: m.toRow, col: m.toCol });
+      if (!from || !to) continue;
+      out.push({ from, to, uci: typeof m.uci === 'string' ? m.uci : '' });
+    }
+  }
+  if (!out.length && fallbackFrom && fallbackTo) {
+    out.push({ from: fallbackFrom, to: fallbackTo, uci: '' });
+  }
+  return out;
+}
+
+function handleAiAnalysis(msg) {
+  analysisInFlightMoveCount = null;
+  updateAiAnalysisButton();
+  if (!aiAnalysisEnabled) return;
+  const currentMoveCount = getGameMoveCount();
+  const msgMoveCount = msg && msg.moveCount != null && Number.isFinite(Number(msg.moveCount))
+    ? Number(msg.moveCount)
+    : currentMoveCount;
+  if (msgMoveCount !== currentMoveCount) return;
+  const wr = msg && typeof msg.evalWinrate === 'number' && Number.isFinite(msg.evalWinrate) ? msg.evalWinrate : null;
+  if (boardPanels && typeof boardPanels.updateEval === 'function') {
+    boardPanels.updateEval(wr, true);
+  }
+  const raw = msg && Array.isArray(msg.candidates) ? msg.candidates : [];
+  aiCandidates = [];
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (!c) continue;
+    const from = normalizeXiangqiPoint(c.from);
+    const to = normalizeXiangqiPoint(c.to);
+    if (!from || !to) continue;
+    aiCandidates.push({
+      from,
+      to,
+      uci: typeof c.uci === 'string' ? c.uci : '',
+      winratePct: typeof c.winratePct === 'number' && Number.isFinite(c.winratePct) ? c.winratePct : null,
+      score: normalizeEngineScore(c.score),
+      pv: normalizeXiangqiPv(c.pv, from, to)
+    });
+  }
+  hoveredCandidateIdx = -1;
+  lastEngineScore = normalizeEngineScore(msg && msg.score);
+  analysisResultMoveCount = msgMoveCount;
+  updateEngineScoreDisplay();
+  drawBoard();
 }
 
 function refreshBoardPanels() {
@@ -575,7 +834,28 @@ function hideGameEndOverlay() {
 }
 
 function applyState(state, roomInfo) {
+  const prevMoveCount = lastBoardMoveCount;
+  const nextMoveCount = getGameMoveCount(state);
+  const moveCountChanged = nextMoveCount !== prevMoveCount;
   gameState = state;
+  lastBoardMoveCount = nextMoveCount;
+  if (moveCountChanged) {
+    clearAnalysisTimer();
+    analysisInFlightMoveCount = null;
+    analysisRequestedMoveCount = -1;
+    analysisResultMoveCount = -1;
+    aiCandidates = [];
+    hoveredCandidateIdx = -1;
+    lastEngineScore = null;
+    updateEngineScoreDisplay();
+  }
+  if (state && state.winner) {
+    clearAnalysisTimer();
+    analysisInFlightMoveCount = null;
+    aiCandidates = [];
+    hoveredCandidateIdx = -1;
+  }
+  updateAiAnalysisButton();
   if (roomInfo && roomInfo.players) {
     lastRoomPlayers = roomInfo.players;
     const me = roomInfo.players.find(p => p.name === getXqPlayerName());
@@ -598,6 +878,7 @@ function applyState(state, roomInfo) {
     const evalInfo = state && state.lastEval;
     boardPanels.updateEval(evalInfo ? evalInfo.firstSideWinrate : null, true);
   }
+  scheduleAutoAnalysisForState(state);
 }
 
 function updateStatus() {
@@ -744,7 +1025,92 @@ function drawBoard() {
   if (hintMove) {
     drawHintIndicator(hintMove.from, hintMove.to);
   }
+  drawAiCandidates();
+  drawHoveredPvVariation();
   drawPreviewOverlay();
+}
+
+function cellPoint(row, col) {
+  return { x: CELL_SIZE + col * CELL_SIZE, y: CELL_SIZE + row * CELL_SIZE };
+}
+
+function formatXqBadge(cand) {
+  if (cand && cand.score && cand.score.type === 'mate' && Number.isFinite(Number(cand.score.value))) {
+    return `杀${Math.abs(Number(cand.score.value))}`;
+  }
+  if (cand && typeof cand.winratePct === 'number' && Number.isFinite(cand.winratePct)) {
+    return `${Math.round(cand.winratePct)}%`;
+  }
+  if (cand && cand.score && cand.score.type === 'cp' && Number.isFinite(Number(cand.score.value))) {
+    const pawn = Number(cand.score.value) / 100;
+    return `${pawn >= 0 ? '+' : '-'}${Math.abs(pawn).toFixed(1)}`;
+  }
+  return '';
+}
+
+function drawAiCandidates() {
+  if (!aiAnalysisEnabled || !aiCandidates.length || !gameState || gameState.winner) return;
+  if (hoveredCandidateIdx >= 0 && aiCandidates[hoveredCandidateIdx]) return;
+  if (typeof BoardVisuals === 'undefined' || !BoardVisuals || typeof BoardVisuals.drawXiangqiArrow !== 'function') return;
+  const palette = [
+    { color: '#22c55e', lineWidth: 7 },
+    { color: '#3b82f6', lineWidth: 5 },
+    { color: '#f97316', lineWidth: 4.5 }
+  ];
+  for (let i = 0; i < aiCandidates.length; i++) {
+    const cand = aiCandidates[i];
+    if (!cand || !cand.from || !cand.to) continue;
+    const from = normalizeXiangqiPoint(cand.from);
+    const to = normalizeXiangqiPoint(cand.to);
+    if (!from || !to) continue;
+    const colors = palette[Math.min(i, palette.length - 1)];
+    BoardVisuals.drawXiangqiArrow(
+      ctx,
+      cellPoint(from.row, from.col),
+      cellPoint(to.row, to.col),
+      {
+        color: colors.color,
+        lineWidth: colors.lineWidth,
+        alpha: 0.78,
+        badgeText: formatXqBadge(cand),
+        headLen: 14
+      }
+    );
+  }
+}
+
+function drawHoveredPvVariation() {
+  if (!aiAnalysisEnabled || hoveredCandidateIdx < 0 || !aiCandidates.length || !gameState || gameState.winner) return;
+  const cand = aiCandidates[hoveredCandidateIdx];
+  if (!cand) return;
+  let pv = normalizeXiangqiPv(cand.pv);
+  if (!pv.length && cand.from && cand.to) {
+    const from = normalizeXiangqiPoint(cand.from);
+    const to = normalizeXiangqiPoint(cand.to);
+    if (from && to) pv = [{ from, to, uci: cand.uci || '' }];
+  }
+  if (!pv.length) return;
+  if (typeof BoardVisuals === 'undefined' || !BoardVisuals || typeof BoardVisuals.drawXiangqiArrow !== 'function') return;
+  const startSide = gameState.currentColor === 2 ? 2 : 1;
+  const maxMoves = Math.min(6, pv.length);
+  for (let i = 0; i < maxMoves; i++) {
+    const m = pv[i];
+    if (!m || !m.from || !m.to) continue;
+    const side = i % 2 === 0 ? startSide : (startSide === 1 ? 2 : 1);
+    const color = side === 1 ? '#ef4444' : '#38bdf8';
+    BoardVisuals.drawXiangqiArrow(
+      ctx,
+      cellPoint(m.from.row, m.from.col),
+      cellPoint(m.to.row, m.to.col),
+      {
+        color: color,
+        lineWidth: 4,
+        alpha: 0.72,
+        badgeText: String(i + 1),
+        headLen: 12
+      }
+    );
+  }
 }
 
 function drawPositionMarks(theme) {
@@ -918,19 +1284,59 @@ function highlightHint(from, to) {
   }, 3000);
 }
 
+function eventToLogicalPoint(e) {
+  if (!canvas) return null;
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  return {
+    x: (e.clientX - rect.left) * (LOGICAL_W / rect.width),
+    y: (e.clientY - rect.top) * (LOGICAL_H / rect.height)
+  };
+}
+
+function findCandidateAtPoint(pt) {
+  if (!pt || !aiAnalysisEnabled || !aiCandidates.length) return -1;
+  const threshold = CELL_SIZE * 0.45;
+  for (let i = 0; i < aiCandidates.length; i++) {
+    const c = aiCandidates[i];
+    if (!c || !c.from || !c.to) continue;
+    const from = normalizeXiangqiPoint(c.from);
+    const to = normalizeXiangqiPoint(c.to);
+    if (!from || !to) continue;
+    const fp = cellPoint(from.row, from.col);
+    const tp = cellPoint(to.row, to.col);
+    const df = Math.hypot(pt.x - fp.x, pt.y - fp.y);
+    const dt = Math.hypot(pt.x - tp.x, pt.y - tp.y);
+    if (df < threshold || dt < threshold) return i;
+  }
+  return -1;
+}
+
 function onBoardMouseMove(e) {
   const prefs = boardPrefs || getBoardPrefs();
-  if (!prefs.showHover) return;
   const cell = eventToCell(e);
   const prev = hoverCell;
-  if (cell ? (prev && prev.row === cell.row && prev.col === cell.col) : !prev) return;
-  hoverCell = cell;
-  drawBoard();
+  const prevCand = hoveredCandidateIdx;
+  let needRedraw = false;
+  if (prefs.showHover) {
+    const cellChanged = cell ? !(prev && prev.row === cell.row && prev.col === cell.col) : !!prev;
+    if (cellChanged) {
+      hoverCell = cell;
+      needRedraw = true;
+    }
+  }
+  const candIdx = findCandidateAtPoint(eventToLogicalPoint(e));
+  if (candIdx !== prevCand) {
+    hoveredCandidateIdx = candIdx;
+    needRedraw = true;
+  }
+  if (needRedraw) drawBoard();
 }
 
 function onBoardMouseLeave() {
-  if (!hoverCell) return;
+  if (!hoverCell && hoveredCandidateIdx < 0) return;
   hoverCell = null;
+  hoveredCandidateIdx = -1;
   drawBoard();
 }
 
@@ -1021,6 +1427,7 @@ function drawHoverHighlight() {
 function onBoardClick(e) {
   if (!gameState || gameState.winner) return;
   if (myColor !== gameState.currentColor) return;
+  hoveredCandidateIdx = -1;
 
   const cell = eventToCell(e);
   if (!cell) return;

@@ -322,16 +322,16 @@
     <main class="replay-stage">
       <div class="replay-step-banner" id="replayStepBanner"></div>
       <canvas id="replayBoard" class="hidden"></canvas>
-      <div id="replayEvalWrap" class="replay-eval-wrap hidden" aria-label="胜率与目差曲线">
+      <div id="replayEvalWrap" class="replay-eval-wrap hidden" aria-label="胜率曲线">
         <div class="replay-eval-head">
-          <span>黑方胜率曲线</span>
+          <span id="replayEvalTitle">黑方胜率曲线</span>
           <span id="replayEvalInfo" class="replay-eval-info"></span>
           <span class="replay-eval-nav">
             <button type="button" class="replay-btn replay-btn-sm hidden" id="btnPrevBlunder" title="跳到上一处恶手（胜率波动 ≥10%）">上一恶手</button>
             <button type="button" class="replay-btn replay-btn-sm hidden" id="btnNextBlunder" title="跳到下一处恶手（胜率波动 ≥10%）">下一恶手</button>
           </span>
         </div>
-        <svg id="replayEvalChart" class="replay-eval-chart" viewBox="0 0 640 160" role="img" aria-label="黑方胜率折线图"></svg>
+        <svg id="replayEvalChart" class="replay-eval-chart" viewBox="0 0 640 160" role="img" aria-label="胜率折线图"></svg>
       </div>
       <div id="replayTrialTree" class="replay-trial-tree hidden" aria-label="变化树"></div>
       <div id="replayEmpty" class="replay-empty">正在拉取对局棋谱...</div>
@@ -350,7 +350,7 @@
         <button type="button" class="replay-btn" id="btnLast" title="终局 (End)">⏭ 终局</button>
         <button type="button" class="replay-btn" id="btnSpeed" title="切换自动播放速度">⚡ 0.8s</button>
         <button type="button" class="replay-btn hidden" id="btnToggleNumbers" title="切换手数显示模式">🔢 手数：关</button>
-        <button type="button" class="replay-btn hidden" id="btnAiAnalysis" title="开启持续 AI 候选点分析（仅围棋复盘可用）" aria-pressed="false">开启 AI 分析</button>
+        <button type="button" class="replay-btn hidden" id="btnAiAnalysis" title="开启持续 AI 候选分析（围棋/五子棋/中国象棋复盘可用）" aria-pressed="false">开启 AI 分析</button>
         <button type="button" class="replay-btn hidden" id="btnFlipBoard" title="翻转中国象棋视角">🔄 翻转棋盘</button>
         <button type="button" class="replay-btn hidden" id="btnTrialMode" title="开启或关闭支线试下模式" aria-pressed="false">试下模式</button>
         <button type="button" class="replay-btn hidden" id="btnTrialUndo" title="撤销支线最后一手" disabled>撤销一手</button>

@@ -1567,6 +1567,37 @@ const { EventEmitter } = require('events');
         false,
         '无 evalHistory 的旧棋谱不得新增该字段'
       );
+
+      for (const game of ['gomoku', 'xiangqi']) {
+        const evalHistory = [
+          { moveCount: 0, firstSideWinrate: 55, score: { type: 'cp', value: 20 } },
+          { moveCount: 1, firstSideWinrate: null, score: null }
+        ];
+        const history = game === 'gomoku'
+          ? [{ row: 3, col: 3, color: 1 }]
+          : [{ fromRow: 9, fromCol: 4, toRow: 8, toCol: 4, color: 1 }];
+        const room = { id: 11, players: [], gameState: { moveHistory: history, evalHistory } };
+        let cap = null;
+        const reason = game === 'gomoku' ? 'timeout' : 'draw_agreed';
+        boardCommon.recordBoardMatch(
+          { recordMatch: (rec) => { cap = rec; return 7; } },
+          { game, room, winnerName: '', scoreChanges: {}, reason }
+        );
+        assert.ok(cap && cap.moves && Array.isArray(cap.moves.evalHistory), `${game} 超时/和棋路径应写入 replay.evalHistory`);
+        assert.deepStrictEqual(cap.moves.evalHistory, evalHistory, `${game} 应合并 { moveCount, firstSideWinrate, score }`);
+
+        const roomNoEval = { id: 12, players: [], gameState: { moveHistory: history } };
+        let capNo = null;
+        boardCommon.recordBoardMatch(
+          { recordMatch: (rec) => { capNo = rec; return 8; } },
+          { game, room: roomNoEval, winnerName: '', scoreChanges: {}, reason }
+        );
+        assert.strictEqual(
+          Object.prototype.hasOwnProperty.call(capNo.moves, 'evalHistory'),
+          false,
+          `${game} 无 evalHistory 的旧棋谱不得新增该字段`
+        );
+      }
     }
 
     {
@@ -1722,6 +1753,104 @@ const { EventEmitter } = require('events');
     assert.strictEqual(validate({ moves: [{ row: 0, col: 18, color: 2, pass: true }], currentColor: 2 }).ok, true, 'pass:true 应允许不带坐标');
     assert.strictEqual(validate({ moves: [{ row: 18, col: 18, color: 1 }], currentColor: 1 }).ok, true, '边界坐标 18 应合法');
     assert.strictEqual(validate({ moves: [{ row: 19, col: 0, color: 1, pass: true }], currentColor: 1 }).ok, true, 'pass:true 时忽略坐标');
+  });
+
+  await runAsyncTest('阶段 87：Pikafish UCI 解析（parseUciInfoLine / parseUciMove）', async () => {
+    const pf = require('../engines/pikafish');
+    assert.strictEqual(typeof pf.parseUciInfoLine, 'function', '应导出 parseUciInfoLine');
+    assert.strictEqual(typeof pf.parseUciMove, 'function', '应导出 parseUciMove');
+    const parsed = pf.parseUciInfoLine('info depth 16 multipv 2 score mate 4 pv h2e2 h9g7 b0c2');
+    assert.ok(parsed, '合法 info 行应解析成功');
+    assert.strictEqual(parsed.multipv, 2);
+    assert.deepStrictEqual(parsed.score, { type: 'mate', value: 4 });
+    assert.strictEqual(parsed.winratePct, 99);
+    assert.deepStrictEqual(parsed.from, { row: 7, col: 7 });
+    assert.deepStrictEqual(parsed.to, { row: 7, col: 4 });
+    assert.strictEqual(parsed.pv.length, 3);
+    assert.strictEqual(parsed.depth, 16);
+    assert.strictEqual(parsed.uci, 'h2e2');
+    assert.strictEqual(pf.parseUciInfoLine('info depth 16 multipv 2 score mate 4'), null, '缺少 pv 应返回 null');
+    assert.strictEqual(pf.parseUciInfoLine('info depth 16 multipv 2 score mate 4 pv z9a0'), null, '越界坐标 z9a0 应返回 null');
+    assert.strictEqual(pf.parseUciInfoLine('info depth 16 score cp 20 upperbound pv h2e2'), null, '不精确界值行应跳过');
+    assert.deepStrictEqual(pf.parseUciMove('h2e2'), {
+      from: { row: 7, col: 7 }, to: { row: 7, col: 4 }, uci: 'h2e2'
+    });
+    assert.strictEqual(pf.parseUciMove('z9a0'), null);
+    assert.strictEqual(pf.parseUciMove('h2e'), null);
+  });
+
+  await runAsyncTest('阶段 87：Rapfi MESSAGE 解析与 I 列不跳过', async () => {
+    const rp = require('../engines/rapfi');
+    assert.strictEqual(typeof rp.parseRapfiMessage, 'function', '应导出 parseRapfiMessage');
+    assert.strictEqual(typeof rp.parseGomokuAlgebraic, 'function', '应导出 parseGomokuAlgebraic');
+    const msg = rp.parseRapfiMessage('MESSAGE depth 14 ev +M5 pv h8 i9 g7');
+    assert.ok(msg, '合法 MESSAGE 行应解析成功');
+    assert.deepStrictEqual(msg.score, { type: 'mate', value: 5 });
+    assert.strictEqual(msg.winratePct, 99);
+    assert.deepStrictEqual(msg.pvTokens, ['h8', 'i9', 'g7']);
+    const i9 = rp.parseGomokuAlgebraic('i9', 15, false);
+    assert.ok(i9, 'i9 应为合法五子棋坐标');
+    assert.strictEqual(i9.col, 8, '五子棋不跳过 I 列，i9 的 col 应为 8');
+    assert.strictEqual(i9.row, 8);
+    assert.strictEqual(i9.label, 'I9');
+    assert.strictEqual(rp.parseGomokuAlgebraic('i9', 15, true).row, 6, 'invertRow 时 row 应为 15-9=6');
+    assert.strictEqual(rp.parseGomokuAlgebraic('p16', 15, false), null, '超出棋盘应返回 null');
+    assert.strictEqual(rp.parseRapfiMessage('MESSAGE depth 14 pv h8'), null, '无 score 应返回 null');
+    const realFormat = rp.parseRapfiMessage('MESSAGE Depth 15-26 | Eval -434 | Time 472ms | H7');
+    assert.ok(realFormat, 'Rapfi normal 模式 MESSAGE 行应可解析');
+    assert.deepStrictEqual(realFormat.score, { type: 'cp', value: -434 });
+    assert.deepStrictEqual(realFormat.pvTokens, ['H7']);
+  });
+
+  await runAsyncTest('阶段 87：toFirstSideScore 先手视角分数翻转', async () => {
+    const gomokuModule = require('../games/gomoku/index.js');
+    const xiangqiModule = require('../games/xiangqi/index.js');
+    for (const mod of [gomokuModule, xiangqiModule]) {
+      assert.strictEqual(typeof mod.toFirstSideScore, 'function', '应导出 toFirstSideScore');
+      assert.deepStrictEqual(mod.toFirstSideScore({ type: 'mate', value: 3 }, 2), { type: 'mate', value: -3 });
+      assert.deepStrictEqual(mod.toFirstSideScore({ type: 'cp', value: 120 }, 2), { type: 'cp', value: -120 });
+      assert.deepStrictEqual(mod.toFirstSideScore({ type: 'mate', value: 3 }, 1), { type: 'mate', value: 3 });
+      assert.deepStrictEqual(mod.toFirstSideScore({ type: 'cp', value: 120 }, 1), { type: 'cp', value: 120 });
+      assert.strictEqual(mod.toFirstSideScore(null, 2), null);
+    }
+  });
+
+  await runAsyncTest('阶段 87：复盘分析接口入参校验（五子/象棋）', async () => {
+    const rp = require('../engines/rapfi');
+    const pf = require('../engines/pikafish');
+    const gomokuModule = require('../games/gomoku/index.js');
+    const xiangqiModule = require('../games/xiangqi/index.js');
+    assert.strictEqual(typeof rp.validateGomokuAnalyzeRequest, 'function', '应导出 validateGomokuAnalyzeRequest');
+    assert.strictEqual(typeof pf.validateXiangqiAnalyzeRequest, 'function', '应导出 validateXiangqiAnalyzeRequest');
+    assert.strictEqual(typeof gomokuModule.validateGomokuAnalyzeRequest, 'function', 'game 模块应可访问校验函数');
+    assert.strictEqual(typeof xiangqiModule.validateXiangqiAnalyzeRequest, 'function', 'game 模块应可访问校验函数');
+
+    const validateGomoku = rp.validateGomokuAnalyzeRequest;
+    assert.strictEqual(validateGomoku({ moves: [{ row: 0, col: 14, color: 1 }], currentColor: 2 }).ok, true);
+    assert.strictEqual(validateGomoku({ moves: [], currentColor: 1 }).ok, true);
+    assert.strictEqual(validateGomoku({ moves: [{ row: 15, col: 0, color: 1 }], currentColor: 1 }).ok, false, 'row:15 应拒绝');
+    assert.strictEqual(validateGomoku({ moves: [{ row: 0, col: 15, color: 1 }], currentColor: 1 }).ok, false, 'col:15 应拒绝');
+    assert.strictEqual(validateGomoku({
+      moves: Array.from({ length: 226 }, () => ({ row: 0, col: 0, color: 1 })),
+      currentColor: 1
+    }).ok, false, '>225 手应拒绝');
+    assert.strictEqual(validateGomoku({
+      moves: Array.from({ length: 225 }, () => ({ row: 0, col: 0, color: 1 })),
+      currentColor: 1
+    }).ok, true, '225 手应在边界内通过');
+    assert.strictEqual(validateGomoku({ moves: [{ row: 0, col: 0, color: 3 }], currentColor: 1 }).ok, false);
+    assert.strictEqual(validateGomoku({ moves: [], currentColor: 0 }).ok, false);
+
+    const validateXiangqi = pf.validateXiangqiAnalyzeRequest;
+    const makeBoard = (rows = 10, cols = 9, fill = 0) =>
+      Array.from({ length: rows }, () => Array(cols).fill(fill));
+    assert.strictEqual(validateXiangqi({ board: makeBoard(), currentColor: 1 }).ok, true);
+    assert.strictEqual(validateXiangqi({ board: makeBoard(9), currentColor: 1 }).ok, false, '行数非 10 应拒绝');
+    assert.strictEqual(validateXiangqi({ board: makeBoard(10, 8), currentColor: 1 }).ok, false, '列数非 9 应拒绝');
+    const badBoard = makeBoard();
+    badBoard[0][0] = 99;
+    assert.strictEqual(validateXiangqi({ board: badBoard, currentColor: 1 }).ok, false, '棋子值 99 应拒绝');
+    assert.strictEqual(validateXiangqi({ board: makeBoard(), currentColor: 3 }).ok, false);
   });
 
   try { require('../shared').users.closeStore(); } catch (_) {}

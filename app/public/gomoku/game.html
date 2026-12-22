@@ -272,6 +272,18 @@
     }
     .toolbar button.sound-muted { opacity: 0.68; }
     .toolbar button:disabled { opacity: 0.42; cursor: not-allowed; }
+    .toolbar button.active {
+      background: rgba(34, 197, 94, 0.3);
+      border-color: #22c55e;
+      color: #eafff2;
+    }
+    html[data-theme="light"] .toolbar button.active,
+    html[data-theme="eye"] .toolbar button.active,
+    html[data-theme="yellow"] .toolbar button.active {
+      background: rgba(22, 163, 74, 0.16);
+      border-color: #16a34a;
+      color: #14532d;
+    }
     #undoOverlay {
       display: none; position: fixed; inset: 0;
       background: rgba(3, 10, 18, 0.76);
@@ -352,6 +364,7 @@
   <div class="board-area">
     <div class="toolbar">
       <button id="soundToggleBtn" type="button">🔊 音效</button>
+      <button id="aiAnalysisToggleBtn" type="button" aria-pressed="false">开启 AI 分析</button>
       <button id="aiHintBtn" class="hidden">AI 提示</button>
       <button id="undoBtn" type="button">悔棋</button>
       <button id="drawBtn" type="button" class="hidden">🤝 求和</button>
