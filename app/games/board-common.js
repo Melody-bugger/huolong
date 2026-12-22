@@ -365,6 +365,10 @@ function createBoardRoomInfra({
   }
 
   function resetRoomPlayers(r) {
+    if (r._startTimer) {
+      clearTimeout(r._startTimer);
+      r._startTimer = null;
+    }
     clearTurnTimer(r);
     resetDrawState(r);
     r.chatHistory = [];
@@ -591,7 +595,7 @@ function createBoardRoomInfra({
           if (parsed && parsed.type === 'leaveSpectate') {
             return leaveBoardSpectate(ws);
           }
-          if (ws.isSpectator && parsed && !['identify', 'setPage', 'getRooms', 'clientPing', 'chat'].includes(parsed.type)) {
+          if (ws.isSpectator && parsed && !['identify', 'setPage', 'getRooms', 'clientPing', 'chat', 'requestAnalysis'].includes(parsed.type)) {
             return sendTo(ws, { type: 'error', message: '观战模式下不可执行对局操作' });
           }
           handleMessage(ws, parsed);
@@ -628,6 +632,21 @@ function createBoardRoomInfra({
 
     function isHumanVsHuman(room) {
       return !!(room && Array.isArray(room.players) && room.players.length === 2 && room.players.every(p => p && !p.isBot));
+    }
+
+    function scheduleBoardStart(roomId, room, delay) {
+      if (!roomId || !room) return;
+      if (room._startTimer) return;
+      const timer = setTimeout(() => {
+        if (room._startTimer === timer) room._startTimer = null;
+        const r = rooms[roomId];
+        if (!r) return;
+        if (r.status === 'playing' && r.gameState) return;
+        if (r.players.length === 2 && r.players.every(p => p.ready)) {
+          startGame(roomId);
+        }
+      }, delay);
+      room._startTimer = timer;
     }
 
     function resetTurnTimer(roomId) {
@@ -1029,11 +1048,7 @@ function createBoardRoomInfra({
 
       const targetRoomId = ws.roomId;
       if (room.players.length === 2) {
-        setTimeout(() => {
-          if (room.players.length === 2 && room.players.every(p => p.ready)) {
-            startGame(targetRoomId);
-          }
-        }, botStartDelayMs);
+        scheduleBoardStart(targetRoomId, room, botStartDelayMs);
       }
     }
 
@@ -1063,7 +1078,7 @@ function createBoardRoomInfra({
 
       const targetRoomId = ws.roomId;
       if (room.players.length === 2 && room.players.every(x => x.ready)) {
-        setTimeout(() => startGame(targetRoomId), 800);
+        scheduleBoardStart(targetRoomId, room, 800);
       }
     }
 
@@ -1266,13 +1281,24 @@ function buildBoardReplayPayload(game, room, reason = '') {
     };
   }
   if (game === 'go') {
-    return {
+    const payload = {
       v: 1,
       boardSize: 19,
       komi: 7.5,
       reason: String(reason || ''),
       moves: history.map(m => (m && m.pass ? [-1, -1, m.color] : [m.row, m.col, m.color]))
     };
+    const evalHistory = room && room.gameState && Array.isArray(room.gameState.evalHistory)
+      ? room.gameState.evalHistory
+      : [];
+    if (evalHistory.length > 0) {
+      payload.evalHistory = evalHistory.map(e => ({
+        moveCount: e && e.moveCount,
+        firstSideWinrate: e && e.firstSideWinrate,
+        scoreLead: e && typeof e.scoreLead === 'number' && Number.isFinite(e.scoreLead) ? e.scoreLead : null
+      }));
+    }
+    return payload;
   }
   if (game === 'xiangqi') {
     return {

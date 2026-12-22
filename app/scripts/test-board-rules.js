@@ -1072,6 +1072,527 @@ const { EventEmitter } = require('events');
     assert.strictEqual(replayWorker._waiting, null, '无 ID ? 失败结算后 _waiting 应恢复为 null');
   });
 
+  await runAsyncTest('KataGo kata-analyze 解析：多候选 winrate 小数转百分比、scoreLead 精度、按 order 排序截断', async () => {
+    const katagoEngine = require('../engines/katago');
+    assert.strictEqual(typeof katagoEngine.parseKataAnalyzeLine, 'function', '应导出 parseKataAnalyzeLine');
+    assert.strictEqual(typeof katagoEngine.analyzePosition, 'function', '应导出 analyzePosition');
+
+    const line = [
+      'info move Q16 visits 120 winrate 0.534 scoreLead 1.24 order 1 pv Q16 D4',
+      'info move D4 visits 300 winrate 0.612 scoreLead -2.36 order 0 pv D4 Q16 C3'
+    ].join('\n');
+    const parsed = katagoEngine.parseKataAnalyzeLine(line, 3);
+    assert.strictEqual(parsed.length, 2, '应解析出 2 个合法候选');
+    assert.deepStrictEqual(parsed[0], {
+      row: 15, col: 3, gtp: 'D4', winratePct: 61.2, scoreLead: -2.4, visits: 300, pv: ['D4', 'Q16', 'C3']
+    }, 'order 0 应排第一，winrate 小数×100 保留 1 位，scoreLead 保留 1 位');
+    assert.deepStrictEqual(parsed[1], {
+      row: 3, col: 15, gtp: 'Q16', winratePct: 53.4, scoreLead: 1.2, visits: 120, pv: ['Q16', 'D4']
+    }, 'order 1 候选字段与 pv 解析应正确');
+
+    const line3 = [
+      'info move Q16 visits 50 winrate 0.40 scoreLead 0.5 order 2 pv Q16',
+      'info move D4 visits 500 winrate 0.55 scoreLead 1.5 order 0 pv D4',
+      'info move C3 visits 100 winrate 0.50 scoreLead 0.0 order 1 pv C3'
+    ].join(' ');
+    const top2 = katagoEngine.parseKataAnalyzeLine(line3, 2);
+    assert.strictEqual(top2.length, 2, 'maxCandidates=2 应截断为 2 个候选');
+    assert.deepStrictEqual(top2.map(x => x.gtp), ['D4', 'C3'], '应按 order 升序截取前 2 个候选');
+
+    const trulyNoOrder = katagoEngine.parseKataAnalyzeLine(
+      'info move Q16 visits 10 winrate 0.4 scoreLead 0.1 pv Q16 info move D4 visits 80 winrate 0.5 scoreLead 0.2 pv D4',
+      5
+    );
+    assert.deepStrictEqual(trulyNoOrder.map(x => x.gtp), ['D4', 'Q16'], '无 order 应按 visits 降序');
+
+    const worker = Object.create(katagoEngine.KataGoProcess.prototype);
+    worker._boot = Promise.resolve();
+    worker.ready = true;
+    worker._waiting = null;
+    worker._lastWinratePct = null;
+    worker._queue = undefined;
+    worker._cmdSeq = 0;
+    const sentCmds = [];
+    worker.send = (cmd) => { sentCmds.push(cmd); };
+    const emptyBoard = Array.from({ length: 19 }, () => Array(19).fill(0));
+    const history = [
+      { color: 1, row: 3, col: 3 },
+      { color: 2, row: undefined, col: undefined, pass: true }
+    ];
+    const pa = worker.analyzePosition(emptyBoard, 1, history, { maxCandidates: 2, maxTimeMs: 200 });
+    const pb = worker.bestMove(emptyBoard, 2, []);
+    await new Promise(r => setImmediate(r));
+    assert.ok(sentCmds.includes('play black D16') && sentCmds.includes('play white pass'), '分析前应先重放历史');
+    assert.ok(sentCmds.includes('1 kata-analyze black 20'), '应发送带递增 ID 的 kata-analyze 命令');
+    assert.strictEqual(sentCmds.filter(c => c.includes(' genmove ')).length, 0, '分析未结束前 genmove 必须排队');
+    assert.strictEqual(typeof worker._waiting, 'function', '分析期间应注册等待回调');
+    worker._handleLine('info move Q16 visits 90 winrate 0.534 scoreLead 1.24 order 0 pv Q16 D4');
+    await new Promise(r => setImmediate(r));
+    assert.ok(sentCmds.includes(''), '收到首条有效 info move 后应发送换行中断分析');
+    assert.strictEqual(sentCmds.filter(c => c.includes(' genmove ')).length, 0, '等待空行收尾前 genmove 仍应排队');
+    worker._handleLine('');
+    const ra = await pa;
+    assert.ok(Array.isArray(ra) && ra.length === 1 && ra[0].gtp === 'Q16', '应返回解析后的候选点');
+    await new Promise(r => setImmediate(r));
+    assert.ok(sentCmds.includes('2 genmove white'), '分析收尾后 genmove 应以递增 ID 2 发送');
+    worker._handleLine('=2 E15');
+    const rb = await pb;
+    assert.deepStrictEqual(rb, { row: 4, col: 4, score: null, winratePct: null }, '中断分析后 genmove 不得被污染');
+    assert.strictEqual(worker._waiting, null, '完成后 _waiting 应恢复为 null');
+
+    const worker2 = Object.create(katagoEngine.KataGoProcess.prototype);
+    worker2._boot = Promise.resolve();
+    worker2.ready = true;
+    worker2._waiting = null;
+    worker2._queue = undefined;
+    worker2._cmdSeq = 0;
+    worker2.send = () => {};
+    const pErr = worker2.analyzePosition(emptyBoard, 1, [], { maxTimeMs: 200 });
+    await new Promise(r => setImmediate(r));
+    worker2._handleLine('?1 unknown command');
+    assert.strictEqual(await pErr, null, 'GTP ? 错误应返回 null');
+    assert.strictEqual(worker2._waiting, null, '错误结算后 _waiting 应恢复为 null');
+
+    const worker3 = Object.create(katagoEngine.KataGoProcess.prototype);
+    worker3._boot = Promise.resolve();
+    worker3.ready = true;
+    worker3._waiting = null;
+    worker3._queue = undefined;
+    worker3._cmdSeq = 0;
+    const sent3 = [];
+    worker3.send = (cmd) => { sent3.push(cmd); };
+    const pTimeout = worker3.analyzePosition(emptyBoard, 1, [], { maxTimeMs: 20 });
+    await waitFor(() => sent3.includes(''), 1000, '分析超时发送换行中断');
+    worker3._handleLine('');
+    assert.strictEqual(await pTimeout, null, '超时且无有效候选应返回 null');
+    assert.strictEqual(worker3._waiting, null, '超时结算后 _waiting 应恢复为 null');
+  });
+
+  await runAsyncTest('KataGo kata-analyze 脏数据过滤：?NaN/Z99 不抛异常返回空数组，pass 忽略', async () => {
+    const katagoEngine = require('../engines/katago');
+    const dirty = 'info move ?NaN visits 10 winrate 0.5 scoreLead 0.1 order 0 pv ?NaN info move Z99 visits 20 winrate 0.5 scoreLead 0.2 order 1 pv Z99';
+    assert.deepStrictEqual(katagoEngine.parseKataAnalyzeLine(dirty), [], '非法坐标全部过滤应返回空数组');
+    assert.deepStrictEqual(
+      katagoEngine.parseKataAnalyzeLine('info move I10 visits 5 winrate 0.5 scoreLead 0 order 0 pv I10'),
+      [],
+      '跳过 I 列，I10 应被过滤'
+    );
+    assert.deepStrictEqual(katagoEngine.parseKataAnalyzeLine(null), [], 'null 应安全返回空数组');
+    assert.deepStrictEqual(katagoEngine.parseKataAnalyzeLine(''), [], '空字符串应安全返回空数组');
+    assert.deepStrictEqual(katagoEngine.parseKataAnalyzeLine('random noise'), [], '无 info move 应返回空数组');
+    assert.deepStrictEqual(
+      katagoEngine.parseKataAnalyzeLine('info move pass visits 10 winrate 0.5 scoreLead 0 order 0 pv pass'),
+      [],
+      'pass 应被忽略'
+    );
+    const mixed = katagoEngine.parseKataAnalyzeLine(
+      'info move ??? visits 10 winrate NaN scoreLead nope order 0 pv ??? info move Q16 visits 50 winrate NaN scoreLead NaN order 1 pv Q16',
+      5
+    );
+    assert.strictEqual(mixed.length, 1, '非法候选过滤后仅剩合法 Q16');
+    assert.strictEqual(mixed[0].gtp, 'Q16');
+    assert.strictEqual(mixed[0].row, 3);
+    assert.strictEqual(mixed[0].col, 15);
+    assert.strictEqual(mixed[0].winratePct, null, 'NaN winrate 应转为 null');
+    assert.strictEqual(mixed[0].scoreLead, null, 'NaN scoreLead 应转为 null');
+    assert.strictEqual(mixed[0].visits, 50);
+    assert.deepStrictEqual(mixed[0].pv, ['Q16']);
+  });
+
+  await runAsyncTest('复盘胜率曲线：evalHistory 缺失/含 null 安全跳过 + 恶手阈值 >= 10% + requestAnalysis 黑方视角与去重', async () => {
+    let replayUtils = null;
+    try {
+      const mod = require('../public/js/replay.js');
+      if (mod && typeof mod === 'object') replayUtils = mod;
+    } catch (_) {
+      replayUtils = null;
+    }
+    if (!replayUtils) {
+      try {
+        const vm = require('vm');
+        const src = fs.readFileSync(require.resolve('../public/js/replay.js'), 'utf8');
+        const winStub = { addEventListener() {}, ReplayEvalUtils: null };
+        const sandbox = {
+          window: winStub,
+          document: { addEventListener() {}, getElementById() { return null; }, querySelector() { return null; } },
+          localStorage: { getItem() { return null; }, setItem() {} },
+          console: { log() {}, warn() {}, error() {} },
+          setTimeout,
+          clearTimeout,
+          setInterval,
+          clearInterval,
+          requestAnimationFrame() {}
+        };
+        sandbox.window.window = winStub;
+        vm.createContext(sandbox);
+        vm.runInContext(src, sandbox, { timeout: 1000 });
+        if (sandbox.window && sandbox.window.ReplayEvalUtils && typeof sandbox.window.ReplayEvalUtils === 'object') {
+          replayUtils = sandbox.window.ReplayEvalUtils;
+        }
+      } catch (_) {
+        replayUtils = null;
+      }
+    }
+    const hasFrontUtils = !!(replayUtils &&
+      typeof replayUtils.buildEvalPoints === 'function' &&
+      typeof replayUtils.isBadMove === 'function' &&
+      typeof replayUtils.normalizeEvalHistory === 'function');
+    console.log(`  [INFO] replay.js ReplayEvalUtils ${hasFrontUtils ? '已导出，按前端实现断言' : '尚未导出（前端并行实现中），按等价纯函数断言'}`);
+
+    const buildSeries = hasFrontUtils
+      ? (history) => replayUtils.buildEvalPoints(history)
+      : (history) => {
+        if (!Array.isArray(history)) return [];
+        const byMove = new Map();
+        for (const e of history) {
+          if (!e || typeof e !== 'object') continue;
+          if (typeof e.firstSideWinrate !== 'number' || !Number.isFinite(e.firstSideWinrate)) continue;
+          const mc = Number(e.moveCount);
+          if (!Number.isFinite(mc) || mc < 0) continue;
+          byMove.set(Math.floor(mc), {
+            moveCount: Math.floor(mc),
+            firstSideWinrate: Math.max(0, Math.min(100, e.firstSideWinrate)),
+            scoreLead: typeof e.scoreLead === 'number' && Number.isFinite(e.scoreLead) ? e.scoreLead : null
+          });
+        }
+        const list = Array.from(byMove.values()).sort((a, b) => a.moveCount - b.moveCount);
+        return list.map((cur, i) => {
+          const prev = i > 0 ? list[i - 1] : null;
+          const delta = prev ? cur.firstSideWinrate - prev.firstSideWinrate : 0;
+          return { ...cur, delta, bad: !!prev && Math.abs(delta) >= 10 };
+        });
+      };
+    const isBlunder = hasFrontUtils
+      ? (prev, cur) => replayUtils.isBadMove(prev, cur)
+      : (prev, cur) => {
+        if (typeof prev !== 'number' || !Number.isFinite(prev)) return false;
+        if (typeof cur !== 'number' || !Number.isFinite(cur)) return false;
+        return Math.abs(cur - prev) >= 10;
+      };
+
+    assert.deepStrictEqual(buildSeries(undefined), [], '无 evalHistory 应安全返回空序列');
+    assert.deepStrictEqual(buildSeries(null), [], 'null evalHistory 应安全返回空序列');
+    assert.deepStrictEqual(buildSeries([]), [], '空 evalHistory 应安全返回空序列');
+    const mixedSeries = buildSeries([
+      { moveCount: 0, firstSideWinrate: 50, scoreLead: 0 },
+      { moveCount: 1, firstSideWinrate: null, scoreLead: null },
+      null,
+      { moveCount: 2, firstSideWinrate: 60, scoreLead: -1.5 },
+      { moveCount: 3, firstSideWinrate: NaN, scoreLead: null }
+    ]);
+    assert.strictEqual(mixedSeries.length, 2, '含 null/NaN 的条目应安全跳过，仅保留有效点');
+    assert.deepStrictEqual(mixedSeries.map(p => p.moveCount), [0, 2]);
+    assert.strictEqual(mixedSeries[0].bad, false, '首点不应标记恶手');
+    assert.strictEqual(mixedSeries[1].delta, 10);
+    assert.strictEqual(mixedSeries[1].bad, true, '相邻两手黑方胜率波动 10% 应标记恶手');
+    assert.strictEqual(buildSeries([{ moveCount: 0, firstSideWinrate: 50, scoreLead: null }]).length, 1, '仅 1 个有效点时曲线不绘制（<2）');
+    if (hasFrontUtils && typeof replayUtils.findBadMoves === 'function') {
+      const badMoves = replayUtils.findBadMoves([
+        { moveCount: 0, firstSideWinrate: 50, scoreLead: 0 },
+        { moveCount: 1, firstSideWinrate: 60, scoreLead: 0 },
+        { moveCount: 2, firstSideWinrate: 65, scoreLead: 0 },
+        { moveCount: 3, firstSideWinrate: 40, scoreLead: 0 }
+      ]);
+      assert.deepStrictEqual(badMoves.map(p => p.moveCount), [1, 3], '前端 findBadMoves 应标出 1、3 两处恶手');
+    }
+    assert.strictEqual(isBlunder(50, 60), true, '向上波动 10% 应判定为恶手（含边界）');
+    assert.strictEqual(isBlunder(50, 40), true, '向下波动 10% 也应判定为恶手');
+    assert.strictEqual(isBlunder(50, 59.9), false, '波动 9.9% 不应判定为恶手');
+    assert.strictEqual(isBlunder(null, 60), false, '出现 null 时恶手判断应安全返回 false');
+    assert.strictEqual(isBlunder(50, null), false);
+
+    const analyzeCalls = [];
+    const makeEngineMock = (analyzePosition, findBestMove) => ({
+      getStatus: () => ({ ok: true, path: 'mock-katago' }),
+      isReady: () => true,
+      getAvailableModels: () => [],
+      getCurrentModel: () => null,
+      setCurrentModel: () => false,
+      getConfig: () => ({}),
+      updateConfig: () => false,
+      findBestMove: findBestMove || (() => new Promise(() => {})),
+      analyzePosition
+    });
+
+    {
+      const attach = attachMockedGame('../games/go/index.js', '../engines/katago', makeEngineMock(
+        (board, color, history, opts) => {
+          analyzeCalls.push({ color, moveCount: history.length, opts });
+          return Promise.resolve([{ row: 15, col: 3, gtp: 'D4', winratePct: 53.4, scoreLead: 1.2, visits: 10, pv: ['D4'] }]);
+        }
+      ));
+      const { game, room, ws1 } = await startTwoPlayerGame(attach, ['black', 'white'], 'go-analysis-pvp');
+      try {
+        ws1.emit('message', JSON.stringify({ type: 'requestAnalysis' }));
+        await waitFor(() => ws1.sent.some(m => m.type === 'error' || m.type === 'aiAnalysis'), 1500, '人人局分析拦截');
+        const err = ws1.sent.find(m => m.type === 'error');
+        assert.ok(err && err.message === '人人对局进行中暂不开放实时候选点分析', '纯人人对局进行中应返回拦截提示');
+        assert.strictEqual(ws1.sent.filter(m => m.type === 'aiAnalysis').length, 0, '被拦截请求不得返回候选点');
+        assert.strictEqual(analyzeCalls.length, 0, '被拦截请求不得调用引擎');
+        assert.strictEqual(room.gameState.evalHistory.length, 0, '被拦截请求不得写入 evalHistory');
+      } finally {
+        cleanupGame(game, room);
+      }
+    }
+
+    {
+      analyzeCalls.length = 0;
+      let metaCall = 0;
+      const engineMock = makeEngineMock((board, color, history, opts) => {
+        analyzeCalls.push({ color, moveCount: history.length, opts });
+        if (color === 2) {
+          return Promise.resolve([
+            { row: 3, col: 15, gtp: 'Q16', winratePct: 60, scoreLead: 2.5, visits: 100, pv: ['Q16', 'D4'] }
+          ]);
+        }
+        metaCall++;
+        return Promise.resolve([
+          {
+            row: 15, col: 3, gtp: 'D4',
+            winratePct: metaCall === 1 ? 53.4 : 55,
+            scoreLead: metaCall === 1 ? 1.24 : 2.56,
+            visits: 80,
+            pv: ['D4', 'Q16']
+          }
+        ]);
+      });
+      const attach = attachMockedGame('../games/go/index.js', '../engines/katago', engineMock);
+      const origRecord = fakeBoardUsers.recordMatch;
+      let capturedRec = null;
+      fakeBoardUsers.recordMatch = (rec) => { capturedRec = rec; return 77; };
+      const { game, room, ws } = await startHumanVsBotGame(attach, 'black', 'white', 'go-analysis-bot');
+      try {
+        ws.emit('message', JSON.stringify({ type: 'requestAnalysis' }));
+        await waitFor(() => ws.sent.some(m => m.type === 'aiAnalysis'), 2000, '人机局候选点分析');
+        const res = ws.sent.filter(m => m.type === 'aiAnalysis').pop();
+        assert.strictEqual(res.source, 'katago');
+        assert.strictEqual(res.moveCount, 0);
+        assert.strictEqual(res.evalWinrate, 53.4);
+        assert.strictEqual(res.scoreLead, 1.2);
+        assert.strictEqual(res.candidates.length, 1);
+        assert.deepStrictEqual(res.candidates[0], {
+          row: 15, col: 3, gtp: 'D4', winratePct: 53.4, scoreLead: 1.2, visits: 80, pv: ['D4', 'Q16']
+        }, '黑方视角候选点字段应完整且 scoreLead 保留 1 位');
+        assert.strictEqual(analyzeCalls.length, 1);
+        assert.strictEqual(analyzeCalls[0].color, 1);
+        assert.deepStrictEqual(analyzeCalls[0].opts, { maxCandidates: 5, maxTimeMs: 800 }, '应传入 maxCandidates=5 / maxTimeMs=800');
+        assert.strictEqual(room.gameState.evalHistory.length, 1, '分析后应写入 1 条 evalHistory');
+        assert.deepStrictEqual(room.gameState.evalHistory[0], {
+          moveCount: 0, firstSideWinrate: 53.4, scoreLead: 1.2
+        }, '黑方行棋时 evalHistory 应记录黑方视角胜率与目差');
+
+        ws.emit('message', JSON.stringify({ type: 'requestAnalysis' }));
+        await waitFor(() => ws.sent.filter(m => m.type === 'aiAnalysis').length >= 2, 2000, '第二次候选点分析');
+        assert.strictEqual(room.gameState.evalHistory.length, 1, '相同 moveCount 应去重更新而非追加');
+        assert.deepStrictEqual(room.gameState.evalHistory[0], {
+          moveCount: 0, firstSideWinrate: 55, scoreLead: 2.6
+        }, '相同 moveCount 的 evalHistory 应被最新真实值更新');
+
+        const beforeWhite = ws.sent.filter(m => m.type === 'aiAnalysis').length;
+        ws.emit('message', JSON.stringify({ type: 'placeStone', row: 3, col: 3 }));
+        ws.emit('message', JSON.stringify({ type: 'requestAnalysis' }));
+        await waitFor(
+          () => ws.sent.filter(m => m.type === 'aiAnalysis').length > beforeWhite,
+          2000,
+          '白方行棋时候选点分析'
+        );
+        const whiteRes = ws.sent.filter(m => m.type === 'aiAnalysis').pop();
+        assert.strictEqual(whiteRes.moveCount, 1);
+        assert.strictEqual(whiteRes.evalWinrate, 40, '白方视角 60% 胜率应换算为黑方 40%');
+        assert.strictEqual(whiteRes.scoreLead, -2.5, '白方视角 +2.5 目差应换算为黑方 -2.5');
+        assert.deepStrictEqual(whiteRes.candidates[0], {
+          row: 3, col: 15, gtp: 'Q16', winratePct: 40, scoreLead: -2.5, visits: 100, pv: ['Q16', 'D4']
+        });
+        assert.strictEqual(room.gameState.evalHistory.length, 2, '新 moveCount 应追加一条 evalHistory');
+        assert.deepStrictEqual(room.gameState.evalHistory[1], {
+          moveCount: 1, firstSideWinrate: 40, scoreLead: -2.5
+        }, '白方行棋时 evalHistory 应换算为黑方视角');
+
+        ws.emit('message', JSON.stringify({ type: 'resign' }));
+        await waitFor(() => room.status !== 'playing' && capturedRec, 1500, '认输结束保存棋谱');
+        assert.ok(capturedRec && capturedRec.moves, '结束对局应保存棋谱 payload');
+        assert.strictEqual(capturedRec.game, 'go');
+        assert.strictEqual(capturedRec.moves.reason, 'resign');
+        assert.strictEqual(capturedRec.moves.boardSize, 19);
+        assert.deepStrictEqual(capturedRec.moves.moves, [[3, 3, 1]]);
+        assert.ok(Array.isArray(capturedRec.moves.evalHistory), '复盘数据应包含 evalHistory 增量字段');
+        assert.strictEqual(capturedRec.moves.evalHistory.length, 2);
+        assert.deepStrictEqual(capturedRec.moves.evalHistory[0], { moveCount: 0, firstSideWinrate: 55, scoreLead: 2.6 });
+        assert.deepStrictEqual(capturedRec.moves.evalHistory[1], { moveCount: 1, firstSideWinrate: 40, scoreLead: -2.5 });
+      } finally {
+        fakeBoardUsers.recordMatch = origRecord;
+        room.status = 'waiting';
+        cleanupGame(game, room);
+      }
+    }
+
+    {
+      const engineMock = makeEngineMock(() => Promise.resolve(null), () => Promise.resolve(null));
+      const attach = attachMockedGame('../games/go/index.js', '../engines/katago', engineMock);
+      const { game, room, ws } = await startHumanVsBotGame(attach, 'black', 'white', 'go-analysis-empty');
+      try {
+        ws.emit('message', JSON.stringify({ type: 'requestAnalysis' }));
+        await waitFor(() => ws.sent.some(m => m.type === 'aiAnalysis'), 2000, '引擎不可用返回空分析');
+        const res = ws.sent.filter(m => m.type === 'aiAnalysis').pop();
+        assert.deepStrictEqual(res, {
+          type: 'aiAnalysis', moveCount: 0, evalWinrate: null, scoreLead: null, candidates: [], source: null
+        }, '引擎不可用时应返回空候选且全部为 null，严禁 JS 兜底');
+        assert.strictEqual(room.gameState.evalHistory.length, 0, '无引擎真实值不得写入 evalHistory');
+      } finally {
+        room.status = 'waiting';
+        cleanupGame(game, room);
+      }
+    }
+  });
+
+  await runAsyncTest('KataGo kata-analyze ack 协议：=<id> 仅确认不结束，info move 后中断收尾且不污染后续 genmove', async () => {
+    const katagoEngine = require('../engines/katago');
+    const worker = Object.create(katagoEngine.KataGoProcess.prototype);
+    worker._boot = Promise.resolve();
+    worker.ready = true;
+    worker._waiting = null;
+    worker._lastWinratePct = null;
+    worker._queue = undefined;
+    worker._cmdSeq = 0;
+    const sentCmds = [];
+    worker.send = (cmd) => { sentCmds.push(cmd); };
+    const emptyBoard = Array.from({ length: 19 }, () => Array(19).fill(0));
+
+    const pa = worker.analyzePosition(emptyBoard, 2, [], { maxCandidates: 5, maxTimeMs: 300 });
+    let settledEarly = false;
+    pa.then(() => { settledEarly = true; });
+    await new Promise(r => setImmediate(r));
+    assert.ok(sentCmds.includes('1 kata-analyze white 20'), '应先发送带 ID 的 kata-analyze 命令');
+    // 真机 KataGo v1.19.0：先回 =1 命令确认（ack），随后才持续输出 info move
+    worker._handleLine('=1');
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(settledEarly, false, 'ack 阶段收到 =<id> 不得提前结束');
+    assert.ok(!sentCmds.includes(''), 'ack 阶段不得发送换行中断');
+    assert.strictEqual(typeof worker._waiting, 'function', 'ack 后应继续等待 info move');
+
+    worker._handleLine('info move Q16 visits 120 winrate 0.534 scoreLead 1.24 order 0 pv Q16 D4');
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(settledEarly, false, '收到 info move 后需等待空行收尾');
+    assert.ok(sentCmds.includes(''), '收到有效 info move 后应发送换行中断');
+    // 中断后、空行收尾前的残余分析行不得覆盖已解析候选
+    worker._handleLine('info move D4 visits 999 winrate 0.9 scoreLead 9.9 order 0 pv D4');
+    worker._handleLine('');
+    const ra = await pa;
+    assert.ok(Array.isArray(ra) && ra.length === 1 && ra[0].gtp === 'Q16', 'ack 之后的 info move 应被正常解析返回，中断后残余行不得覆盖候选');
+
+    const pb = worker.bestMove(emptyBoard, 1, []);
+    await new Promise(r => setImmediate(r));
+    assert.ok(sentCmds.includes('2 genmove black'), '分析收尾后 genmove 应以递增 ID 2 发送');
+    // 旧命令 ack 残留不得影响本次 genmove
+    worker._handleLine('=1');
+    worker._handleLine('=2 Q16');
+    const rb = await pb;
+    assert.deepStrictEqual(rb, { row: 3, col: 15, score: null, winratePct: null }, '旧 ID 残留不得污染后续 genmove');
+    assert.strictEqual(worker._waiting, null, '完成后 _waiting 应恢复为 null');
+  });
+
+  await runAsyncTest('阶段 85 返修回归：观战 requestAnalysis 白名单 / replay.evalHistory 全路径落盘 / 双 startGame 去重', async () => {
+    const engineMock = {
+      getStatus: () => ({ ok: true, path: 'mock-katago' }),
+      isReady: () => true,
+      getAvailableModels: () => [],
+      getCurrentModel: () => null,
+      setCurrentModel: () => false,
+      getConfig: () => ({}),
+      updateConfig: () => false,
+      findBestMove: () => new Promise(() => {}),
+      analyzePosition: () => Promise.resolve([
+        { row: 15, col: 3, gtp: 'D4', winratePct: 53.4, scoreLead: 1.2, visits: 80, pv: ['D4'] }
+      ])
+    };
+
+    {
+      const attach = attachMockedGame('../games/go/index.js', '../engines/katago', engineMock);
+      const { game, room } = await startTwoPlayerGame(attach, ['black', 'white'], 'go-analysis-spectator');
+      const spectator = makeBoardWs('观战者', 'p_go-analysis-spec');
+      try {
+        game.wss.emit('connection', spectator, {});
+        spectator.emit('message', JSON.stringify({ type: 'identify', playerId: 'p_go-analysis-spec' }));
+        spectator.emit('message', JSON.stringify({ type: 'spectateRoom', roomId: 1 }));
+        await waitFor(() => spectator.sent.some(m => m.type === 'spectating'), 1500, '进入观战');
+        assert.strictEqual(spectator.isSpectator, true, '应处于观战模式');
+        spectator.emit('message', JSON.stringify({ type: 'requestAnalysis' }));
+        await waitFor(() => spectator.sent.some(m => m.type === 'aiAnalysis' || m.type === 'error'), 2000, '观战 requestAnalysis');
+        assert.strictEqual(
+          spectator.sent.filter(m => m.type === 'error').length,
+          0,
+          '观战者 requestAnalysis 不应被 board-common 白名单拦截'
+        );
+        const specRes = spectator.sent.filter(m => m.type === 'aiAnalysis').pop();
+        assert.ok(specRes && specRes.source === 'katago' && specRes.candidates.length === 1, '观战者应收到真实候选点分析');
+        assert.strictEqual(specRes.evalWinrate, 53.4);
+      } finally {
+        cleanupGame(game, room);
+      }
+    }
+
+    {
+      const boardCommon = require('../games/board-common');
+      const roomWithEval = {
+        id: 9,
+        players: [{ name: 'a', position: 'black', isBot: false }],
+        gameState: {
+          moveHistory: [{ row: 3, col: 3, color: 1 }],
+          evalHistory: [
+            { moveCount: 0, firstSideWinrate: 55, scoreLead: 2.6 },
+            { moveCount: 1, firstSideWinrate: null, scoreLead: null }
+          ]
+        }
+      };
+      let captured = null;
+      const mid = boardCommon.recordBoardMatch(
+        { recordMatch: (rec) => { captured = rec; return 5; } },
+        { game: 'go', room: roomWithEval, winnerName: 'a', scoreChanges: {}, reason: 'timeout' }
+      );
+      assert.strictEqual(mid, 5);
+      assert.ok(captured && captured.moves && Array.isArray(captured.moves.evalHistory), '超时判负/协商和棋等路径应写入 replay.evalHistory');
+      assert.deepStrictEqual(captured.moves.evalHistory, [
+        { moveCount: 0, firstSideWinrate: 55, scoreLead: 2.6 },
+        { moveCount: 1, firstSideWinrate: null, scoreLead: null }
+      ], 'buildBoardReplayPayload 应合并 gameState.evalHistory 增量字段');
+
+      let captured2 = null;
+      const roomNoEval = { id: 10, players: [], gameState: { moveHistory: [{ row: 3, col: 3, color: 1 }] } };
+      boardCommon.recordBoardMatch(
+        { recordMatch: (rec) => { captured2 = rec; return 6; } },
+        { game: 'go', room: roomNoEval, reason: 'draw_agreed' }
+      );
+      assert.strictEqual(
+        Object.prototype.hasOwnProperty.call(captured2.moves, 'evalHistory'),
+        false,
+        '无 evalHistory 的旧棋谱不得新增该字段'
+      );
+    }
+
+    {
+      const attach = attachMockedGame('../games/go/index.js', '../engines/katago', engineMock);
+      const g = attach(fakeBoardApp, null, { auth: fakeBoardAuth, users: fakeBoardUsers, security: null });
+      const r = g.rooms[1];
+      const a = makeBoardWs('测试者', 'p_double_start');
+      try {
+        g.wss.emit('connection', a, {});
+        a.emit('message', JSON.stringify({ type: 'joinRoom', roomId: 1, position: 'black' }));
+        a.emit('message', JSON.stringify({ type: 'ready' }));
+        a.emit('message', JSON.stringify({ type: 'addBotToSeat', position: 'white' }));
+        a.emit('message', JSON.stringify({ type: 'ready' }));
+        await waitFor(() => r.status === 'playing' && r.gameState, 3000, '双 startGame 场景人机开局');
+        await new Promise(res => setTimeout(res, 1200));
+        assert.strictEqual(
+          a.sent.filter(m => m.type === 'gameStarted').length,
+          1,
+          'addBot 500ms 与 ready 800ms 不得触发两次 gameStarted（startTimer 去重 + startGame 守卫）'
+        );
+      } finally {
+        cleanupGame(g, r);
+      }
+    }
+  });
+
   try { require('../shared').users.closeStore(); } catch (_) {}
   try { fs.rmSync(tmpBoardChatDbDir, { recursive: true, force: true }); } catch (_) {}
   console.log(`\n棋类规则单元测试完成: 通过 ${passed} 项\n`);

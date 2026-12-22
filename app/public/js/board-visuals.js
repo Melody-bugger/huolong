@@ -4,12 +4,25 @@
 
   var STORAGE_KEY = 'boardVisualPrefs';
 
+  var MOVE_NUMBER_MODES = [
+    { value: 'none', label: '不显示' },
+    { value: 'last1', label: '仅最后' },
+    { value: 'last10', label: '近10手' },
+    { value: 'all', label: '全部' }
+  ];
+
   var DEFAULT_PREFS = {
     theme: 'kaya',
     showCoords: null,
     showHover: true,
-    pieceStyle: 'wood'
+    pieceStyle: 'wood',
+    moveNumberMode: 'none'
   };
+
+  function normalizeMoveNumberMode(mode) {
+    if (mode === 'last1' || mode === 'last10' || mode === 'all') return mode;
+    return 'none';
+  }
 
   var THEMES = {
     kaya: {
@@ -52,13 +65,15 @@
       theme: DEFAULT_PREFS.theme,
       showCoords: DEFAULT_PREFS.showCoords,
       showHover: DEFAULT_PREFS.showHover,
-      pieceStyle: DEFAULT_PREFS.pieceStyle
+      pieceStyle: DEFAULT_PREFS.pieceStyle,
+      moveNumberMode: DEFAULT_PREFS.moveNumberMode
     };
     if (!raw || typeof raw !== 'object') return out;
     if (typeof raw.theme === 'string' && THEMES[raw.theme]) out.theme = raw.theme;
     if (raw.showCoords === true || raw.showCoords === false || raw.showCoords === null) out.showCoords = raw.showCoords;
     if (typeof raw.showHover === 'boolean') out.showHover = raw.showHover;
     if (raw.pieceStyle === 'wood' || raw.pieceStyle === 'contrast') out.pieceStyle = raw.pieceStyle;
+    out.moveNumberMode = normalizeMoveNumberMode(raw.moveNumberMode);
     return out;
   }
 
@@ -100,6 +115,7 @@
       if (patch.showCoords === true || patch.showCoords === false || patch.showCoords === null) cur.showCoords = patch.showCoords;
       if (typeof patch.showHover === 'boolean') cur.showHover = patch.showHover;
       if (patch.pieceStyle === 'wood' || patch.pieceStyle === 'contrast') cur.pieceStyle = patch.pieceStyle;
+      if (patch.moveNumberMode !== undefined) cur.moveNumberMode = normalizeMoveNumberMode(patch.moveNumberMode);
     }
     writeRaw(cur);
     return cur;
@@ -115,6 +131,32 @@
 
   function getTheme(id) {
     return THEMES[id] || THEMES[DEFAULT_PREFS.theme];
+  }
+
+  function shouldShowMoveNumber(moveIndex, totalMoves, mode) {
+    var m = normalizeMoveNumberMode(mode);
+    var idx = Number(moveIndex);
+    var total = Number(totalMoves);
+    if (m === 'none' || !Number.isFinite(idx) || !Number.isFinite(total) || idx <= 0 || total <= 0 || idx > total) return false;
+    if (m === 'all') return true;
+    if (m === 'last1') return idx === total;
+    return idx >= Math.max(1, total - 9);
+  }
+
+  function drawMoveNumber(ctx, x, y, num, stoneColor, radius) {
+    if (!ctx || typeof ctx.fillText !== 'function') return;
+    var n = Number(num);
+    if (!Number.isFinite(n) || n <= 0) return;
+    var text = String(Math.round(n));
+    var r = Number(radius) > 0 ? Number(radius) : 12;
+    var size = Math.max(7, Math.round(r * (text.length >= 3 ? 0.68 : 0.86)));
+    ctx.save();
+    ctx.fillStyle = stoneColor === 1 ? '#ffffff' : '#111111';
+    ctx.font = 'bold ' + size + 'px "Microsoft YaHei", "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y + 0.5);
+    ctx.restore();
   }
 
   function setupHiDpiCanvas(canvas, ctx, logicalWidth, logicalHeight) {
@@ -279,6 +321,16 @@
       for (var j = 0; j < styleInputs.length; j++) {
         styleInputs[j].checked = styleInputs[j].value === p.pieceStyle;
       }
+      var modeBtns = panel.querySelectorAll('[data-move-mode]');
+      for (var k = 0; k < modeBtns.length; k++) {
+        var mb = modeBtns[k];
+        var mOn = mb.getAttribute('data-move-mode') === p.moveNumberMode;
+        mb.classList.toggle('active', mOn);
+        mb.setAttribute('aria-pressed', mOn ? 'true' : 'false');
+        mb.style.borderColor = mOn ? 'var(--panel-title, #f0d47e)' : 'rgba(128, 128, 128, 0.35)';
+        mb.style.background = mOn ? 'rgba(128, 128, 128, 0.22)' : 'transparent';
+        mb.style.fontWeight = mOn ? '700' : '400';
+      }
     }
 
     function emit() {
@@ -336,6 +388,34 @@
     addCheck('showCoords', '显示坐标刻度');
     addCheck('showHover', '落子悬停预览');
 
+    var moveRow = document.createElement('div');
+    moveRow.className = 'bsp-styles bsp-move-modes';
+    var moveTitle = document.createElement('div');
+    moveTitle.className = 'bsp-subtitle';
+    moveTitle.textContent = '手数显示';
+    moveRow.appendChild(moveTitle);
+    var segWrap = document.createElement('div');
+    segWrap.className = 'bsp-move-mode-group';
+    segWrap.setAttribute('role', 'group');
+    segWrap.setAttribute('aria-label', '手数显示模式');
+    segWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;';
+    MOVE_NUMBER_MODES.forEach(function (o) {
+      var mb = document.createElement('button');
+      mb.type = 'button';
+      mb.className = 'bsp-move-mode-btn';
+      mb.setAttribute('data-move-mode', o.value);
+      mb.setAttribute('aria-pressed', 'false');
+      mb.textContent = o.label;
+      mb.style.cssText = 'flex:1 1 auto;min-width:0;padding:4px 6px;border-radius:8px;border:1px solid rgba(128,128,128,0.35);background:transparent;color:inherit;font:inherit;font-size:11px;line-height:1.3;cursor:pointer;white-space:nowrap;';
+      mb.addEventListener('click', function () {
+        savePrefs({ moveNumberMode: o.value });
+        emit();
+      });
+      segWrap.appendChild(mb);
+    });
+    moveRow.appendChild(segWrap);
+    panel.appendChild(moveRow);
+
     if (game === 'xiangqi') {
       var styleRow = document.createElement('div');
       styleRow.className = 'bsp-styles';
@@ -385,10 +465,14 @@
     DEFAULT_PREFS: DEFAULT_PREFS,
     THEMES: THEMES,
     THEME_ORDER: THEME_ORDER,
+    MOVE_NUMBER_MODES: MOVE_NUMBER_MODES,
     getPrefs: getPrefs,
     savePrefs: savePrefs,
     resetPrefs: resetPrefs,
     getTheme: getTheme,
+    normalizeMoveNumberMode: normalizeMoveNumberMode,
+    shouldShowMoveNumber: shouldShowMoveNumber,
+    drawMoveNumber: drawMoveNumber,
     setupHiDpiCanvas: setupHiDpiCanvas,
     drawBoardBackground: drawBoardBackground,
     mountSettingsControl: mountSettingsControl

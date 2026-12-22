@@ -190,6 +190,69 @@
       font-size: 11px;
       color: var(--panel-dim, #8899aa);
     }
+    .replay-eval-wrap {
+      width: 100%;
+      max-width: 680px;
+      box-sizing: border-box;
+      padding: 6px 4px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .replay-eval-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 4px 10px;
+      font-size: 12px;
+      color: var(--panel-dim, #9db2c4);
+    }
+    .replay-eval-info {
+      font-variant-numeric: tabular-nums;
+      color: var(--panel-text, #e8eef4);
+      overflow-wrap: anywhere;
+    }
+    .replay-eval-chart {
+      display: block;
+      width: 100%;
+      max-width: 100%;
+      height: auto;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    .replay-trial-tree {
+      width: 100%;
+      max-width: 680px;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--panel-border, rgba(200, 168, 75, 0.32));
+      background: rgba(128, 128, 128, 0.10);
+      color: var(--panel-text, #e8eef4);
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+    .replay-trial-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      line-height: 1.6;
+      padding-left: 8px;
+    }
+    .replay-trial-node {
+      padding: 4px 9px !important;
+      font-size: 12px !important;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    .replay-trial-arrow,
+    .replay-trial-tag,
+    .replay-trial-empty {
+      color: var(--panel-dim, #9db2c4);
+      font-size: 12px;
+    }
     .replay-winner-text {
       color: var(--accent-strong, #ffe28a);
       font-weight: 700;
@@ -223,6 +286,9 @@
       .replay-stage { padding: 10px 8px; }
       .replay-btn { padding: 6px 10px; font-size: 12px; }
       .replay-title { font-size: 15px; }
+      .replay-eval-head { font-size: 11px; }
+      .replay-trial-tree { padding: 6px 8px; font-size: 11px; }
+      .replay-trial-line { gap: 4px; padding-left: 4px; font-size: 11px; }
     }
   </style>
 </head>
@@ -246,6 +312,14 @@
     <main class="replay-stage">
       <div class="replay-step-banner" id="replayStepBanner"></div>
       <canvas id="replayBoard" class="hidden"></canvas>
+      <div id="replayEvalWrap" class="replay-eval-wrap hidden" aria-label="胜率与目差曲线">
+        <div class="replay-eval-head">
+          <span>黑方胜率曲线</span>
+          <span id="replayEvalInfo" class="replay-eval-info"></span>
+        </div>
+        <svg id="replayEvalChart" class="replay-eval-chart" viewBox="0 0 640 160" role="img" aria-label="黑方胜率折线图"></svg>
+      </div>
+      <div id="replayTrialTree" class="replay-trial-tree hidden" aria-label="变化树"></div>
       <div id="replayEmpty" class="replay-empty">正在拉取对局棋谱...</div>
     </main>
 
@@ -261,8 +335,11 @@
         <button type="button" class="replay-btn" id="btnNext" title="下一手 (→)">▶ 下一手</button>
         <button type="button" class="replay-btn" id="btnLast" title="终局 (End)">⏭ 终局</button>
         <button type="button" class="replay-btn" id="btnSpeed" title="切换自动播放速度">⚡ 0.8s</button>
-        <button type="button" class="replay-btn hidden" id="btnToggleNumbers" title="显示或隐藏手数编号">🔢 手数：开</button>
+        <button type="button" class="replay-btn hidden" id="btnToggleNumbers" title="切换手数显示模式">🔢 手数：关</button>
         <button type="button" class="replay-btn hidden" id="btnFlipBoard" title="翻转中国象棋视角">🔄 翻转棋盘</button>
+        <button type="button" class="replay-btn hidden" id="btnTrialMode" title="开启或关闭支线试下模式" aria-pressed="false">试下模式</button>
+        <button type="button" class="replay-btn hidden" id="btnTrialUndo" title="撤销支线最后一手" disabled>撤销一手</button>
+        <button type="button" class="replay-btn hidden" id="btnTrialMain" title="退出试下并回到主线" disabled>回到主线</button>
       </div>
       <div class="replay-kb-hint">快捷键：← 上一手 · → 下一手 · Space 播放/暂停</div>
     </section>

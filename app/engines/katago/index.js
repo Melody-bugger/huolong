@@ -196,6 +196,102 @@ function extractWinratePct(line) {
 }
 
 /**
+ * 解析 KataGo kata-analyze 输出的 `info move ...` 行（可包含多个 info move 片段）
+ * @param {string} line
+ * @param {number} [maxCandidates=5]
+ * @returns {Array<{row:number,col:number,gtp:string,winratePct:number|null,scoreLead:number|null,visits:number,pv:string[]}>}
+ */
+function parseKataAnalyzeLine(line, maxCandidates = 5) {
+  if (typeof line !== 'string' || !line) return [];
+  const limitRaw = Number(maxCandidates);
+  const limit = Number.isFinite(limitRaw) ? Math.max(0, Math.trunc(limitRaw)) : 5;
+  if (limit === 0) return [];
+
+  const segRe = /\binfo\s+move\b/gi;
+  const segments = [];
+  let segMatch;
+  while ((segMatch = segRe.exec(line)) !== null) {
+    segments.push({ start: segMatch.index, bodyStart: segMatch.index + segMatch[0].length });
+  }
+  if (segments.length === 0) return [];
+
+  const items = [];
+  for (let i = 0; i < segments.length; i++) {
+    const end = i + 1 < segments.length ? segments[i + 1].start : line.length;
+    const seg = line.slice(segments[i].bodyStart, end).trim();
+    if (!seg) continue;
+    const first = seg.split(/\s+/)[0];
+    if (!first || /^pass$/i.test(first)) continue;
+    const coord = gtpToCoord(first);
+    if (!coord) continue;
+
+    const visitsMatch = /\bvisits\s+(-?\d+(?:\.\d+)?)/i.exec(seg);
+    let visits = visitsMatch ? parseInt(visitsMatch[1], 10) : 0;
+    if (!Number.isFinite(visits)) visits = 0;
+
+    let winratePct = null;
+    const winMatch = /\bwinrate\s+([^\s]+)/i.exec(seg);
+    if (winMatch) {
+      const raw = parseFloat(winMatch[1]);
+      if (Number.isFinite(raw)) {
+        const pct = raw >= 0 && raw <= 1 ? raw * 100 : raw;
+        winratePct = Math.max(0, Math.min(100, Math.round(pct * 10) / 10));
+      }
+    }
+
+    let scoreLead = null;
+    const leadMatch = /\bscoreLead\s+([^\s]+)/i.exec(seg);
+    if (leadMatch) {
+      const raw = parseFloat(leadMatch[1]);
+      if (Number.isFinite(raw)) scoreLead = Math.round(raw * 10) / 10;
+    }
+
+    const orderMatch = /\border\s+(-?\d+)/i.exec(seg);
+    const order = orderMatch ? parseInt(orderMatch[1], 10) : null;
+
+    const pv = [];
+    const pvMatch = /\bpv\b([\s\S]*)$/i.exec(seg);
+    if (pvMatch) {
+      for (const tk of pvMatch[1].trim().split(/\s+/).filter(Boolean)) {
+        if (/^pass$/i.test(tk)) {
+          pv.push('pass');
+          continue;
+        }
+        if (gtpToCoord(tk)) pv.push(tk.toUpperCase());
+      }
+    }
+
+    items.push({
+      row: coord.row,
+      col: coord.col,
+      gtp: first.toUpperCase(),
+      winratePct,
+      scoreLead,
+      visits,
+      pv,
+      order: Number.isFinite(order) ? order : null
+    });
+  }
+
+  items.sort((a, b) => {
+    if (a.order !== null && b.order !== null) return a.order - b.order;
+    if (a.order !== null) return -1;
+    if (b.order !== null) return 1;
+    return b.visits - a.visits;
+  });
+
+  return items.slice(0, limit).map(it => ({
+    row: it.row,
+    col: it.col,
+    gtp: it.gtp,
+    winratePct: it.winratePct,
+    scoreLead: it.scoreLead,
+    visits: it.visits,
+    pv: it.pv
+  }));
+}
+
+/**
  * 将内部棋盘转为 GTP 格式的落子序列
  * @param {number[][]} board 19x19 数组，0=空，1=黑棋，2=白棋
  * @param {Array<{row:number, col:number, color:number}>} moveHistory
@@ -524,6 +620,133 @@ class KataGoProcess {
     this._queue = next.catch(() => {});
     return next;
   }
+
+  /**
+   * 分析当前局面的候选点（复用 _queue 串行，绝不与 genmove 并发抢 stdio）
+   * @param {number[][]} board
+   * @param {number} color 当前行棋方 1=黑 2=白
+   * @param {Array<{row:number, col:number, color:number}>} moveHistory
+   * @param {{maxCandidates?: number, maxTimeMs?: number}} [options]
+   * @returns {Promise<Array<{row:number,col:number,gtp:string,winratePct:number|null,scoreLead:number|null,visits:number,pv:string[]}>|null>}
+   */
+  async analyzePosition(board, color, moveHistory, options = {}) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const maxCandidates = Number.isInteger(opts.maxCandidates) && opts.maxCandidates > 0 ? opts.maxCandidates : 5;
+    const maxTimeMs = Number.isFinite(opts.maxTimeMs) && opts.maxTimeMs > 0 ? opts.maxTimeMs : 800;
+
+    const run = async () => {
+      await this._boot;
+      if (!this.ready) {
+        console.error('[KataGo] 引擎未就绪，无法分析');
+        return null;
+      }
+
+      const origWaiting = this._waiting;
+      if (!Number.isInteger(this._cmdSeq)) this._cmdSeq = 0;
+      const id = ++this._cmdSeq;
+      const idRespRe = new RegExp(`^=\\s*${id}\\s*$`);
+      const analysisPrefixRe = new RegExp(`^=\\s*${id}\\s+`);
+      let waitTimer = null;
+      let interruptTimer = null;
+
+      try {
+        this.send('clear_board');
+        this.send(`boardsize ${BOARD_SIZE}`);
+        const history = Array.isArray(moveHistory) ? moveHistory : [];
+        for (const m of history) {
+          const c = m.color === 1 ? 'black' : 'white';
+          if (m.pass || !Number.isInteger(m.row) || !Number.isInteger(m.col)) {
+            this.send(`play ${c} pass`);
+          } else {
+            this.send(`play ${c} ${coordToGtp(m.row, m.col)}`);
+          }
+        }
+
+        const side = color === 1 ? 'black' : 'white';
+        this.send(`${id} kata-analyze ${side} 20`);
+
+        return await new Promise((resolve) => {
+          let settled = false;
+          let interruptSent = false;
+          let gotValid = false;
+          let candidates = null;
+
+          const clearTimers = () => {
+            if (waitTimer) {
+              clearTimeout(waitTimer);
+              waitTimer = null;
+            }
+            if (interruptTimer) {
+              clearTimeout(interruptTimer);
+              interruptTimer = null;
+            }
+          };
+          const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            clearTimers();
+            resolve(value);
+          };
+          const interruptAndWait = () => {
+            if (settled || interruptSent) return;
+            interruptSent = true;
+            if (waitTimer) {
+              clearTimeout(waitTimer);
+              waitTimer = null;
+            }
+            try { this.send(''); } catch (_) {}
+            interruptTimer = setTimeout(() => {
+              finish(gotValid ? candidates : null);
+            }, 500);
+          };
+
+          this._waiting = (line) => {
+            if (settled) return;
+            const trimmed = String(line || '').trim();
+
+            if (interruptSent) {
+              if (trimmed === '' || idRespRe.test(trimmed)) {
+                finish(gotValid ? candidates : null);
+              }
+              return;
+            }
+
+            if (trimmed.startsWith('?')) {
+              console.error(`[KataGo] 分析 GTP 错误: ${trimmed}`);
+              finish(null);
+              return;
+            }
+
+            if (idRespRe.test(trimmed)) {
+              // KataGo 发送 kata-analyze 后先回 `=<id>` 作为命令确认（ack），
+              // 随后才持续输出 info move；ack 阶段绝不结束请求，继续等待分析行或 maxTimeMs 超时中断。
+              return;
+            }
+
+            const body = trimmed.replace(analysisPrefixRe, '');
+            if (!/info\s+move/i.test(body)) return;
+            const parsed = parseKataAnalyzeLine(body, maxCandidates);
+            if (parsed.length === 0) return;
+            candidates = parsed;
+            gotValid = true;
+            interruptAndWait();
+          };
+
+          waitTimer = setTimeout(() => {
+            if (!settled) interruptAndWait();
+          }, maxTimeMs);
+        });
+      } finally {
+        if (waitTimer) clearTimeout(waitTimer);
+        if (interruptTimer) clearTimeout(interruptTimer);
+        this._waiting = origWaiting;
+      }
+    };
+
+    const next = (this._queue || Promise.resolve()).then(run, run);
+    this._queue = next.catch(() => {});
+    return next;
+  }
 }
 
 class EnginePool extends BaseEnginePool {
@@ -539,6 +762,10 @@ class EnginePool extends BaseEnginePool {
 
   async bestMove(board, color, moveHistory) {
     return this.run((engine) => engine.bestMove(board, color, moveHistory));
+  }
+
+  async analyzePosition(board, color, moveHistory, options) {
+    return this.run((engine) => engine.analyzePosition(board, color, moveHistory, options));
   }
 }
 
@@ -602,6 +829,52 @@ async function findBestMove(board, color, moveHistory) {
     }
   }
   console.log('[KataGo] 所有引擎都失败，返回 null');
+  return null;
+}
+
+/**
+ * 分析当前局面的候选点（仅返回 KataGo 真实分析结果，不可用时返回 null）
+ * @param {number[][]} board
+ * @param {number} color 1=黑方，2=白方
+ * @param {Array<{row:number, col:number, color:number}>} moveHistory
+ * @param {{maxCandidates?: number, maxTimeMs?: number}} [options]
+ * @returns {Promise<Array<object>|null>}
+ */
+async function analyzePosition(board, color, moveHistory, options = {}) {
+  if (_disabled) return null;
+  const candidates = listBinaryCandidates();
+  if (!candidates.length) return null;
+
+  const currentModel = getCurrentModel();
+  if (!currentModel) {
+    console.error('[KataGo] 没有可用的模型');
+    return null;
+  }
+
+  const modelPath = path.join(ENGINE_DIR, currentModel);
+  const startIdx = _activeBinary ? Math.max(0, candidates.indexOf(_activeBinary)) : 0;
+
+  for (let i = startIdx; i < candidates.length; i++) {
+    const bin = candidates[i];
+    try {
+      if (!_pool || _pool.binaryPath !== bin || _pool.modelPath !== modelPath) {
+        console.log(`[KataGo] 创建新引擎池: ${path.basename(bin)} + ${currentModel}`);
+        if (_pool) _pool.shutdown();
+        _pool = new EnginePool(bin, modelPath, POOL_SIZE);
+      }
+      const result = await _pool.analyzePosition(board, color, moveHistory, options);
+      if (_activeBinary !== bin || _activeModel !== currentModel) {
+        console.log(`[KataGo] 使用引擎: ${path.basename(bin)} + 模型: ${currentModel}`);
+        _activeBinary = bin;
+        _activeModel = currentModel;
+      }
+      return result;
+    } catch (e) {
+      console.error(`[KataGo] 分析失败 ${path.basename(bin)}:`, e.message);
+      shutdown();
+    }
+  }
+  console.log('[KataGo] 所有引擎都失败，分析返回 null');
   return null;
 }
 
@@ -710,6 +983,8 @@ module.exports = {
   getConfig,
   updateConfig,
   findBestMove,
+  analyzePosition,
+  parseKataAnalyzeLine,
   extractWinratePct,
   gtpToCoord,
   coordToGtp,

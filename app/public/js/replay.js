@@ -28,8 +28,19 @@
   let currentStep = 0;
   let playingTimer = null;
   let playSpeedMs = 800;
-  let showMoveNumbers = true;
   let flippedXiangqi = false;
+  let fallbackMoveNumberMode = 'none';
+
+  let evalHistory = [];
+  let evalPointsCache = null;
+  let trialMode = false;
+  let trialBaseStep = 0;
+  let trialBranch = [];
+  let trialDepth = 0;
+  let trialBoard = null;
+  let trialNumbers = null;
+  let trialLastMove = null;
+  let trialNextColor = 1;
 
   let canvas = null;
   let ctx = null;
@@ -69,6 +80,90 @@
 
   function createEmptyBoard(rows, cols) {
     return Array.from({ length: rows }, () => new Array(cols).fill(0));
+  }
+
+  // ===================== 阶段 85：胜率曲线纯函数（可单测复用） =====================
+  const BAD_MOVE_THRESHOLD = 10;
+
+  function toFiniteNumber(value) {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  }
+
+  function normalizeEvalHistory(raw) {
+    if (!Array.isArray(raw)) return [];
+    const byMove = new Map();
+    for (let i = 0; i < raw.length; i++) {
+      const entry = raw[i];
+      if (!entry || typeof entry !== 'object') continue;
+      const winrate = toFiniteNumber(entry.firstSideWinrate);
+      if (winrate === null) continue;
+      const rawMove = Number(entry.moveCount);
+      if (!Number.isFinite(rawMove) || rawMove < 0) continue;
+      const moveCount = Math.floor(rawMove);
+      byMove.set(moveCount, {
+        moveCount,
+        firstSideWinrate: Math.max(0, Math.min(100, winrate)),
+        scoreLead: toFiniteNumber(entry.scoreLead)
+      });
+    }
+    return Array.from(byMove.values()).sort((a, b) => a.moveCount - b.moveCount);
+  }
+
+  function badMoveThreshold(delta) {
+    const d = Number(delta);
+    return Number.isFinite(d) && Math.abs(d) >= BAD_MOVE_THRESHOLD;
+  }
+
+  function isBadMove(prevWinrate, nextWinrate) {
+    const a = toFiniteNumber(prevWinrate);
+    const b = toFiniteNumber(nextWinrate);
+    if (a === null || b === null) return false;
+    return badMoveThreshold(b - a);
+  }
+
+  function buildEvalPoints(raw) {
+    const list = normalizeEvalHistory(raw);
+    const points = [];
+    for (let i = 0; i < list.length; i++) {
+      const cur = list[i];
+      const prev = i > 0 ? list[i - 1] : null;
+      const delta = prev ? cur.firstSideWinrate - prev.firstSideWinrate : 0;
+      points.push({
+        moveCount: cur.moveCount,
+        firstSideWinrate: cur.firstSideWinrate,
+        scoreLead: cur.scoreLead,
+        delta,
+        bad: prev ? badMoveThreshold(delta) : false
+      });
+    }
+    return points;
+  }
+
+  function findBadMoves(raw) {
+    return buildEvalPoints(raw).filter((p) => p.bad);
+  }
+
+  function stepFromChartClick(clientX, rectLeft, rectWidth, totalMoves) {
+    const total = Number(totalMoves);
+    const width = Number(rectWidth);
+    if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(width) || width <= 0) return 0;
+    const ratio = Math.max(0, Math.min(1, (Number(clientX) - Number(rectLeft)) / width));
+    return Math.round(ratio * total);
+  }
+
+  function formatScoreLeadText(scoreLead) {
+    const n = toFiniteNumber(scoreLead);
+    if (n === null) return '';
+    if (n > 0) return `黑 +${n.toFixed(1)} 目`;
+    if (n < 0) return `白 +${Math.abs(n).toFixed(1)} 目`;
+    return '黑 0.0 目';
+  }
+
+  function extractEvalHistory(match) {
+    if (!match || typeof match !== 'object') return [];
+    if (match.replay && Array.isArray(match.replay.evalHistory)) return match.replay.evalHistory;
+    if (Array.isArray(match.evalHistory)) return match.evalHistory;
+    return [];
   }
 
   function createXiangqiInitialBoard() {
@@ -124,7 +219,7 @@
       const size = 15;
       const board = createEmptyBoard(size, size);
       const numbers = createEmptyBoard(size, size);
-      snapshots.push({ board: cloneBoard(board), numbers: cloneBoard(numbers), lastMove: null, note: '初始空盘' });
+      snapshots.push({ board: cloneBoard(board), numbers: cloneBoard(numbers), lastMove: null, note: '初始空盘', moveCount: 0 });
       moves.forEach((raw, idx) => {
         const row = Number(raw.row ?? raw.r ?? (Array.isArray(raw) ? raw[0] : -1));
         const col = Number(raw.col ?? raw.c ?? (Array.isArray(raw) ? raw[1] : -1));
@@ -138,6 +233,7 @@
           board: cloneBoard(board),
           numbers: cloneBoard(numbers),
           lastMove: { row, col, color },
+          moveCount: idx + 1,
           note: `第 ${idx + 1} 手 · ${side} (${row + 1}, ${col + 1})`
         });
       });
@@ -148,7 +244,7 @@
       const size = 19;
       const board = createEmptyBoard(size, size);
       const numbers = createEmptyBoard(size, size);
-      snapshots.push({ board: cloneBoard(board), numbers: cloneBoard(numbers), lastMove: null, note: '初始空盘' });
+      snapshots.push({ board: cloneBoard(board), numbers: cloneBoard(numbers), lastMove: null, note: '初始空盘', moveCount: 0 });
 
       const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
       moves.forEach((raw, idx) => {
@@ -160,6 +256,7 @@
             board: cloneBoard(board),
             numbers: cloneBoard(numbers),
             lastMove: { pass: true, color },
+            moveCount: idx + 1,
             note: `第 ${idx + 1} 手 · ${side} 弃权 (Pass)`
           });
           return;
@@ -200,6 +297,7 @@
           board: cloneBoard(board),
           numbers: cloneBoard(numbers),
           lastMove: { row, col, color, capturedCount },
+          moveCount: idx + 1,
           note: `第 ${idx + 1} 手 · ${side} (${row + 1}, ${col + 1})${capTip}`
         });
       });
@@ -244,7 +342,37 @@
     if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.getPrefs === 'function') {
       return BoardVisuals.getPrefs(game);
     }
-    return { theme: 'kaya', showCoords: game === 'go', showHover: true, pieceStyle: 'wood' };
+    return { theme: 'kaya', showCoords: game === 'go', showHover: true, pieceStyle: 'wood', moveNumberMode: fallbackMoveNumberMode };
+  }
+
+  function currentMoveNumberMode(game) {
+    const prefs = getBoardPrefs(game || gameType || 'go');
+    const mode = prefs && prefs.moveNumberMode ? prefs.moveNumberMode : 'none';
+    return ['none', 'last1', 'last10', 'all'].includes(mode) ? mode : 'none';
+  }
+
+  function shouldShowReplayNumber(num, total, mode) {
+    if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.shouldShowMoveNumber === 'function') {
+      return BoardVisuals.shouldShowMoveNumber(num, total, mode);
+    }
+    if (mode === 'none') return false;
+    if (mode === 'all') return true;
+    if (mode === 'last1') return num === total;
+    return num >= Math.max(1, total - 9) && num <= total;
+  }
+
+  function drawReplayMoveNumber(x, y, num, color, radius) {
+    if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.drawMoveNumber === 'function') {
+      BoardVisuals.drawMoveNumber(ctx, x, y, num, color, radius);
+      return;
+    }
+    ctx.save();
+    ctx.fillStyle = color === 1 ? '#ffffff' : '#111111';
+    ctx.font = `bold ${Math.max(7, Math.round(radius * 0.86))}px "Microsoft YaHei", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(num), x, y + 0.5);
+    ctx.restore();
   }
 
   function currentBoardTheme(game) {
@@ -376,6 +504,8 @@
     const radius = cell * (size === 19 ? 0.42 : 0.4);
     const board = snap.board;
     const nums = snap.numbers;
+    const moveMode = currentMoveNumberMode(game);
+    const totalMoves = typeof snap.moveCount === 'number' ? snap.moveCount : Math.max(0, snapshots.length - 1);
     for (let r = 0; r < size; r++) {
       for (let c = 0; c < size; c++) {
         const v = board[r][c];
@@ -383,15 +513,8 @@
         const x = pad + c * cell;
         const y = pad + r * cell;
         drawStone(x, y, radius, v);
-        if (showMoveNumbers && nums && nums[r][c] > 0) {
-          const isLast = snap.lastMove && !snap.lastMove.pass && snap.lastMove.row === r && snap.lastMove.col === c;
-          ctx.fillStyle = isLast
-            ? (theme.id === 'ink' ? lastMovePalette(theme, v === 2) : '#ff5252')
-            : (v === 1 ? '#f5f5f5' : '#1b1b1b');
-          ctx.font = `bold ${Math.round(cell * (nums[r][c] >= 100 ? 0.3 : 0.36))}px "Microsoft YaHei", sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(String(nums[r][c]), x, y + 0.5);
+        if (nums && nums[r][c] > 0 && shouldShowReplayNumber(nums[r][c], totalMoves, moveMode)) {
+          drawReplayMoveNumber(x, y, nums[r][c], v, radius);
         }
       }
     }
@@ -404,7 +527,9 @@
         const y = pad + row * cell;
         const onWhite = board[row] && board[row][col] === 2;
         const markColor = lastMovePalette(theme, onWhite);
-        if (!showMoveNumbers) {
+        const lastNum = nums && nums[row] && nums[row][col] ? nums[row][col] : 0;
+        const lastNumberShown = lastNum > 0 && shouldShowReplayNumber(lastNum, totalMoves, moveMode);
+        if (!lastNumberShown) {
           ctx.fillStyle = markColor;
           ctx.beginPath();
           ctx.arc(x, y, cell * 0.14, 0, Math.PI * 2);
@@ -642,15 +767,347 @@
     }
   }
 
+  // ===================== 阶段 85：手数模式 / 胜率曲线 / 变化树 =====================
+  const MOVE_MODE_ORDER = ['none', 'last1', 'last10', 'all'];
+  const MOVE_MODE_TEXT = { none: '🔢 手数：关', last1: '🔢 手数：最后', last10: '🔢 手数：近10', all: '🔢 手数：全部' };
+
+  function updateNumberToggleBtn() {
+    const btn = document.getElementById('btnToggleNumbers');
+    if (!btn) return;
+    const mode = currentMoveNumberMode(gameType || 'go');
+    btn.textContent = MOVE_MODE_TEXT[mode] || MOVE_MODE_TEXT.none;
+    btn.classList.toggle('active', mode !== 'none');
+  }
+
+  function setMoveNumberMode(mode) {
+    const next = MOVE_MODE_ORDER.includes(mode) ? mode : 'none';
+    if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.savePrefs === 'function') {
+      BoardVisuals.savePrefs({ moveNumberMode: next });
+    } else {
+      fallbackMoveNumberMode = next;
+    }
+    updateNumberToggleBtn();
+    renderCurrentStep(false);
+  }
+
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    if (attrs) {
+      Object.keys(attrs).forEach((k) => el.setAttribute(k, attrs[k]));
+    }
+    return el;
+  }
+
+  function renderEvalChart() {
+    const wrap = document.getElementById('replayEvalWrap');
+    const svg = document.getElementById('replayEvalChart');
+    const info = document.getElementById('replayEvalInfo');
+    if (!wrap || !svg) return;
+    if (evalPointsCache === null) evalPointsCache = buildEvalPoints(evalHistory);
+    const points = evalPointsCache;
+    const total = Math.max(0, snapshots.length - 1);
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    if (gameType !== 'go' || points.length < 2 || total <= 0) {
+      wrap.classList.add('hidden');
+      if (info) info.textContent = '';
+      return;
+    }
+    wrap.classList.remove('hidden');
+    const W = 640;
+    const H = 160;
+    const left = 10;
+    const right = 10;
+    const top = 14;
+    const bottom = 22;
+    const plotW = W - left - right;
+    const plotH = H - top - bottom;
+    const xAt = (move) => left + (Math.max(0, Math.min(total, move)) / total) * plotW;
+    const yAt = (wr) => top + (1 - Math.max(0, Math.min(100, wr)) / 100) * plotH;
+    const yMid = yAt(50);
+    svg.appendChild(svgEl('line', {
+      x1: left, y1: yMid, x2: W - right, y2: yMid,
+      stroke: 'rgba(128,128,128,0.65)', 'stroke-width': '1', 'stroke-dasharray': '4 4',
+      class: 'replay-eval-mid'
+    }));
+    [['100%', top], ['50%', yMid], ['0%', H - bottom]].forEach(([txt, y]) => {
+      const t = svgEl('text', { x: left + 2, y: Math.max(9, y - 3), 'font-size': '10', class: 'replay-eval-axis' });
+      t.setAttribute('style', 'fill: var(--panel-dim, #9db2c4);');
+      t.textContent = txt;
+      svg.appendChild(t);
+    });
+    const x0 = svgEl('text', { x: left, y: H - 6, 'font-size': '10', class: 'replay-eval-axis' });
+    x0.setAttribute('style', 'fill: var(--panel-dim, #9db2c4);');
+    x0.textContent = '0';
+    svg.appendChild(x0);
+    const xT = svgEl('text', { x: W - right, y: H - 6, 'font-size': '10', 'text-anchor': 'end', class: 'replay-eval-axis' });
+    xT.setAttribute('style', 'fill: var(--panel-dim, #9db2c4);');
+    xT.textContent = String(total);
+    svg.appendChild(xT);
+    const coords = points.map((p) => `${xAt(p.moveCount).toFixed(1)},${yAt(p.firstSideWinrate).toFixed(1)}`);
+    svg.appendChild(svgEl('polyline', {
+      points: coords.join(' '), fill: 'none', stroke: '#3b82f6', 'stroke-width': '2',
+      'stroke-linejoin': 'round', 'stroke-linecap': 'round', class: 'replay-eval-line'
+    }));
+    points.forEach((p) => {
+      const cx = xAt(p.moveCount);
+      const cy = yAt(p.firstSideWinrate);
+      const scoreText = formatScoreLeadText(p.scoreLead);
+      const tip = `第 ${p.moveCount} 手 · 黑方胜率 ${p.firstSideWinrate.toFixed(1)}%${scoreText ? ' · ' + scoreText : ''}${p.bad ? ` · 波动 ${p.delta.toFixed(1)}%` : ''}`;
+      if (p.bad) {
+        const dot = svgEl('circle', {
+          cx: cx.toFixed(1), cy: cy.toFixed(1), r: '4', fill: '#ef4444', stroke: '#ffffff',
+          'stroke-width': '1', class: 'replay-eval-bad'
+        });
+        const title = svgEl('title');
+        title.textContent = tip;
+        dot.appendChild(title);
+        svg.appendChild(dot);
+      } else {
+        const dot = svgEl('circle', { cx: cx.toFixed(1), cy: cy.toFixed(1), r: '2', fill: '#3b82f6', class: 'replay-eval-dot' });
+        const title = svgEl('title');
+        title.textContent = tip;
+        dot.appendChild(title);
+        svg.appendChild(dot);
+      }
+    });
+    const curX = xAt(currentStep);
+    svg.appendChild(svgEl('line', {
+      x1: curX.toFixed(1), y1: top, x2: curX.toFixed(1), y2: H - bottom,
+      stroke: '#d4a017', 'stroke-width': '1.5', 'stroke-dasharray': '3 3', class: 'replay-eval-current'
+    }));
+    if (info) {
+      const curPoint = points.filter((p) => p.moveCount <= currentStep).pop();
+      let text = `第 ${currentStep} 手`;
+      if (curPoint) {
+        text += ` · 黑方胜率 ${Math.round(curPoint.firstSideWinrate)}%`;
+        const sl = formatScoreLeadText(curPoint.scoreLead);
+        if (sl) text += ` · ${sl}`;
+      }
+      const badCount = points.filter((p) => p.bad).length;
+      if (badCount > 0) text += ` · 恶手 ${badCount} 处`;
+      info.textContent = text;
+    }
+  }
+
+  function goCoordText(row, col) {
+    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row > 18 || col < 0 || col > 18) return '';
+    return `${GO_COLS[col]}${19 - row}`;
+  }
+
+  function placeGoStone(board, numbers, row, col, color, num) {
+    const size = 19;
+    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row >= size || col < 0 || col >= size) return null;
+    if (!board || board[row][col] !== 0) return null;
+    const nextBoard = cloneBoard(board);
+    const nextNumbers = numbers ? cloneBoard(numbers) : createEmptyBoard(size, size);
+    nextBoard[row][col] = color;
+    nextNumbers[row][col] = num;
+    const opp = color === 1 ? 2 : 1;
+    const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+    let captured = 0;
+    for (let i = 0; i < 4; i++) {
+      const nr = row + dirs[i][0];
+      const nc = col + dirs[i][1];
+      if (nr < 0 || nr >= size || nc < 0 || nc >= size) continue;
+      if (nextBoard[nr][nc] === opp) {
+        const g = getGoGroup(nextBoard, nr, nc, size);
+        if (g.liberties === 0) {
+          g.stones.forEach(([sr, sc]) => {
+            nextBoard[sr][sc] = 0;
+            nextNumbers[sr][sc] = 0;
+          });
+          captured += g.stones.length;
+        }
+      }
+    }
+    const selfG = getGoGroup(nextBoard, row, col, size);
+    if (selfG.liberties === 0) return null;
+    return { board: nextBoard, numbers: nextNumbers, captured };
+  }
+
+  function rebuildTrialBoard() {
+    if (!snapshots.length) return;
+    const base = snapshots[Math.max(0, Math.min(snapshots.length - 1, trialBaseStep))];
+    let board = cloneBoard(base.board);
+    let numbers = base.numbers ? cloneBoard(base.numbers) : createEmptyBoard(19, 19);
+    let lastMove = base.lastMove ? { ...base.lastMove } : null;
+    const depth = Math.max(0, Math.min(trialBranch.length, trialDepth));
+    for (let i = 0; i < depth; i++) {
+      const m = trialBranch[i];
+      const placed = placeGoStone(board, numbers, m.row, m.col, m.color, m.num);
+      if (placed) {
+        board = placed.board;
+        numbers = placed.numbers;
+        lastMove = { row: m.row, col: m.col, color: m.color, capturedCount: placed.captured };
+      }
+    }
+    trialBoard = board;
+    trialNumbers = numbers;
+    trialLastMove = lastMove;
+    trialNextColor = ((trialBaseStep + depth) % 2 === 0) ? 1 : 2;
+  }
+
+  function buildTrialSnapshot() {
+    const lastB = trialDepth > 0 ? trialBranch[trialDepth - 1] : null;
+    let note = `试下模式 · 主线第 ${trialBaseStep} 手 · 支线第 ${trialDepth} 手`;
+    if (lastB) note += ` · ${lastB.color === 1 ? '黑棋' : '白棋'} ${goCoordText(lastB.row, lastB.col)}`;
+    return {
+      board: trialBoard,
+      numbers: trialNumbers,
+      lastMove: trialLastMove,
+      moveCount: trialBaseStep + trialDepth,
+      note
+    };
+  }
+
+  function clearTrialFlags() {
+    trialMode = false;
+    trialBranch = [];
+    trialDepth = 0;
+    trialBoard = null;
+    trialNumbers = null;
+    trialLastMove = null;
+    trialNextColor = 1;
+  }
+
+  function resetTrialState() {
+    clearTrialFlags();
+    trialBaseStep = 0;
+  }
+
+  function updateTrialControls() {
+    const isGo = gameType === 'go' && snapshots.length > 0;
+    const btnMode = document.getElementById('btnTrialMode');
+    const btnUndo = document.getElementById('btnTrialUndo');
+    const btnMain = document.getElementById('btnTrialMain');
+    [btnMode, btnUndo, btnMain].forEach((b) => { if (b) b.classList.toggle('hidden', !isGo); });
+    if (btnMode) {
+      btnMode.classList.toggle('active', trialMode);
+      btnMode.setAttribute('aria-pressed', trialMode ? 'true' : 'false');
+    }
+    if (btnUndo) btnUndo.disabled = !trialMode || trialDepth <= 0;
+    if (btnMain) btnMain.disabled = !trialMode;
+  }
+
+  function renderTrialTree() {
+    const el = document.getElementById('replayTrialTree');
+    if (!el) return;
+    if (!trialMode || gameType !== 'go') {
+      el.classList.add('hidden');
+      el.textContent = '';
+      return;
+    }
+    el.classList.remove('hidden');
+    el.textContent = '';
+    const line = document.createElement('div');
+    line.className = 'replay-trial-line';
+    const root = document.createElement('button');
+    root.type = 'button';
+    root.className = `replay-btn replay-trial-node${trialDepth === 0 ? ' active' : ''}`;
+    root.textContent = `主线 第${trialBaseStep}手`;
+    root.addEventListener('click', () => setTrialDepth(0));
+    line.appendChild(root);
+    const arrow = document.createElement('span');
+    arrow.className = 'replay-trial-arrow';
+    arrow.textContent = '→';
+    line.appendChild(arrow);
+    const tag = document.createElement('span');
+    tag.className = 'replay-trial-tag';
+    tag.textContent = '支线:';
+    line.appendChild(tag);
+    if (!trialBranch.length) {
+      const empty = document.createElement('span');
+      empty.className = 'replay-trial-empty';
+      empty.textContent = '点击棋盘空交叉点落子';
+      line.appendChild(empty);
+    }
+    trialBranch.forEach((m, i) => {
+      const depth = i + 1;
+      const node = document.createElement('button');
+      node.type = 'button';
+      node.className = `replay-btn replay-trial-node${depth === trialDepth ? ' active' : ''}`;
+      node.textContent = goCoordText(m.row, m.col);
+      node.title = `第 ${m.num} 手 ${m.color === 1 ? '黑棋' : '白棋'}`;
+      node.addEventListener('click', () => setTrialDepth(depth));
+      line.appendChild(node);
+      if (i < trialBranch.length - 1) {
+        const a = document.createElement('span');
+        a.className = 'replay-trial-arrow';
+        a.textContent = '→';
+        line.appendChild(a);
+      }
+    });
+    el.appendChild(line);
+  }
+
+  function setTrialDepth(depth) {
+    if (!trialMode) return;
+    trialDepth = Math.max(0, Math.min(trialBranch.length, depth));
+    rebuildTrialBoard();
+    renderCurrentStep(false);
+  }
+
+  function enterTrialMode() {
+    if (gameType !== 'go' || !snapshots.length) return;
+    stopAutoPlay();
+    trialMode = true;
+    trialBaseStep = Math.max(0, Math.min(snapshots.length - 1, currentStep));
+    trialBranch = [];
+    trialDepth = 0;
+    rebuildTrialBoard();
+    updateTrialControls();
+    renderTrialTree();
+    renderCurrentStep(false);
+  }
+
+  function exitTrialMode(restoreMain) {
+    if (!trialMode) return;
+    clearTrialFlags();
+    if (restoreMain) currentStep = Math.max(0, Math.min(snapshots.length - 1, trialBaseStep));
+    updateTrialControls();
+    renderTrialTree();
+    renderCurrentStep(false);
+  }
+
+  function handleTrialBoardClick(e) {
+    if (!trialMode || gameType !== 'go' || !trialBoard || !canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const cell = 34;
+    const pad = 34;
+    const total = pad * 2 + cell * 18;
+    const x = (e.clientX - rect.left) * (total / rect.width);
+    const y = (e.clientY - rect.top) * (total / rect.height);
+    const col = Math.round((x - pad) / cell);
+    const row = Math.round((y - pad) / cell);
+    if (row < 0 || row >= 19 || col < 0 || col >= 19) return;
+    if (trialDepth < trialBranch.length) trialBranch = trialBranch.slice(0, trialDepth);
+    const color = trialNextColor;
+    const num = trialBaseStep + trialDepth + 1;
+    const placed = placeGoStone(trialBoard, trialNumbers, row, col, color, num);
+    if (!placed) return;
+    trialBranch.push({ row, col, color, num });
+    trialDepth = trialBranch.length;
+    trialBoard = placed.board;
+    trialNumbers = placed.numbers;
+    trialLastMove = { row, col, color, capturedCount: placed.captured };
+    trialNextColor = ((trialBaseStep + trialDepth) % 2 === 0) ? 1 : 2;
+    renderCurrentStep(false);
+  }
+
   function renderCurrentStep(playSound) {
     if (!snapshots.length || !ctx) return;
     const idx = Math.max(0, Math.min(snapshots.length - 1, currentStep));
     currentStep = idx;
-    const snap = snapshots[idx];
+    const snap = (trialMode && gameType === 'go') ? buildTrialSnapshot() : snapshots[idx];
 
     if (gameType === 'gomoku') renderGomokuOrGo(snap, 15);
     else if (gameType === 'go') renderGomokuOrGo(snap, 19);
     else if (gameType === 'xiangqi') renderXiangqi(snap);
+
+    renderEvalChart();
+    renderTrialTree();
+    updateTrialControls();
 
     const banner = document.getElementById('replayStepBanner');
     if (banner) banner.textContent = snap.note || '';
@@ -712,6 +1169,7 @@
 
   function goToStep(step, playSound) {
     stopAutoPlay();
+    if (trialMode) clearTrialFlags();
     currentStep = Math.max(0, Math.min(snapshots.length - 1, step));
     renderCurrentStep(playSound);
   }
@@ -964,7 +1422,10 @@
     if (supported && host && typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.mountSettingsControl === 'function') {
       BoardVisuals.mountSettingsControl(host, {
         game: gameType,
-        onChange: () => renderCurrentStep(false)
+        onChange: () => {
+          updateNumberToggleBtn();
+          renderCurrentStep(false);
+        }
       });
     }
   }
@@ -976,6 +1437,14 @@
     if (boardEl) boardEl.classList.add('hidden');
     if (ctrlEl) ctrlEl.classList.add('hidden');
     setReplayBoardToolsVisible(false);
+    ['btnTrialMode', 'btnTrialUndo', 'btnTrialMain'].forEach((id) => {
+      const b = document.getElementById(id);
+      if (b) b.classList.add('hidden');
+    });
+    const treeEl = document.getElementById('replayTrialTree');
+    if (treeEl) treeEl.classList.add('hidden');
+    const evalWrap = document.getElementById('replayEvalWrap');
+    if (evalWrap) evalWrap.classList.add('hidden');
     if (emptyEl) {
       emptyEl.classList.remove('hidden');
       emptyEl.textContent = msg;
@@ -1009,6 +1478,9 @@
       } else {
         moves = [];
       }
+      evalHistory = extractEvalHistory(matchData);
+      evalPointsCache = null;
+      resetTrialState();
 
       renderMatchHeader(matchData);
 
@@ -1035,6 +1507,7 @@
       if (btnFlip) btnFlip.classList.toggle('hidden', gameType !== 'xiangqi');
 
       mountReplayBoardTools();
+      updateNumberToggleBtn();
       currentStep = snapshots.length - 1; // 默认先展示终局全貌，便于直接复盘或一键回到首手播放
       renderCurrentStep(false);
     } catch (_) {
@@ -1042,7 +1515,17 @@
     }
   }
 
-  window.ReplayExportUtils = {
+  const ReplayEvalUtils = {
+    BAD_MOVE_THRESHOLD,
+    badMoveThreshold,
+    isBadMove,
+    normalizeEvalHistory,
+    buildEvalPoints,
+    findBadMoves,
+    stepFromChartClick
+  };
+
+  const ReplayExportUtils = {
     buildSgfText,
     buildGomokuText,
     buildXiangqiText,
@@ -1050,10 +1533,23 @@
     sgfEscape
   };
 
+  if (typeof window !== 'undefined') {
+    window.ReplayEvalUtils = ReplayEvalUtils;
+    window.ReplayExportUtils = ReplayExportUtils;
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = ReplayEvalUtils;
+    module.exports.ReplayEvalUtils = ReplayEvalUtils;
+  }
+
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
   window.addEventListener('DOMContentLoaded', () => {
     applyUserTheme();
     canvas = document.getElementById('replayBoard');
     ctx = canvas ? canvas.getContext('2d') : null;
+    if (canvas) canvas.addEventListener('click', handleTrialBoardClick);
+    updateNumberToggleBtn();
 
     if (typeof SoundFX !== 'undefined' && SoundFX && typeof SoundFX.bindToggleButton === 'function') {
       SoundFX.bindToggleButton('soundToggleBtn');
@@ -1090,11 +1586,44 @@
 
     const btnNum = document.getElementById('btnToggleNumbers');
     btnNum.addEventListener('click', () => {
-      showMoveNumbers = !showMoveNumbers;
-      btnNum.textContent = showMoveNumbers ? '🔢 手数：开' : '🔢 手数：关';
-      btnNum.classList.toggle('active', showMoveNumbers);
-      renderCurrentStep(false);
+      const cur = currentMoveNumberMode(gameType || 'go');
+      const next = MOVE_MODE_ORDER[(MOVE_MODE_ORDER.indexOf(cur) + 1) % MOVE_MODE_ORDER.length];
+      setMoveNumberMode(next);
     });
+
+    const btnTrialMode = document.getElementById('btnTrialMode');
+    const btnTrialUndo = document.getElementById('btnTrialUndo');
+    const btnTrialMain = document.getElementById('btnTrialMain');
+    if (btnTrialMode) {
+      btnTrialMode.addEventListener('click', () => {
+        if (trialMode) exitTrialMode(true);
+        else enterTrialMode();
+      });
+    }
+    if (btnTrialUndo) {
+      btnTrialUndo.addEventListener('click', () => {
+        if (!trialMode || trialDepth <= 0) return;
+        setTrialDepth(trialDepth - 1);
+      });
+    }
+    if (btnTrialMain) {
+      btnTrialMain.addEventListener('click', () => {
+        if (trialMode) exitTrialMode(true);
+      });
+    }
+
+    const evalChart = document.getElementById('replayEvalChart');
+    if (evalChart) {
+      evalChart.addEventListener('click', (e) => {
+        if (gameType !== 'go' || !snapshots.length) return;
+        const total = Math.max(0, snapshots.length - 1);
+        if (total <= 0) return;
+        const rect = evalChart.getBoundingClientRect();
+        if (!rect.width) return;
+        const step = stepFromChartClick(e.clientX, rect.left, rect.width, total);
+        goToStep(step, true);
+      });
+    }
 
     const btnFlip = document.getElementById('btnFlipBoard');
     btnFlip.addEventListener('click', () => {

@@ -168,11 +168,34 @@ function attach(app, server, deps) {
     return Math.max(0, Math.min(100, Math.round(pct)));
   }
 
-  function setEvalFromEngine(gs, evalWinrate) {
-    if (!gs || evalWinrate === null) return;
+  function recordEvalHistory(gs, moveCount, firstSideWinrate, scoreLead, sideColor) {
+    if (!Array.isArray(gs.evalHistory)) gs.evalHistory = [];
+    let blackScoreLead = null;
+    if (typeof scoreLead === 'number' && Number.isFinite(scoreLead)) {
+      const black = sideColor === 2 ? -scoreLead : scoreLead;
+      blackScoreLead = Math.round(black * 10) / 10;
+    }
+    const entry = {
+      moveCount,
+      firstSideWinrate: Math.round(firstSideWinrate * 10) / 10,
+      scoreLead: blackScoreLead
+    };
+    const idx = gs.evalHistory.findIndex(e => e && e.moveCount === moveCount);
+    if (idx >= 0) {
+      gs.evalHistory[idx] = entry;
+    } else {
+      gs.evalHistory.push(entry);
+      gs.evalHistory.sort((a, b) => (a.moveCount || 0) - (b.moveCount || 0));
+    }
+  }
+
+  function setEvalFromEngine(gs, evalWinrate, scoreLead = null, sideColor = null) {
+    if (!gs || evalWinrate === null || evalWinrate === undefined) return;
+    if (typeof evalWinrate !== 'number' || !Number.isFinite(evalWinrate)) return;
     const len = Array.isArray(gs.moveHistory) ? gs.moveHistory.length : 0;
     gs.lastEval = { firstSideWinrate: evalWinrate, moveCount: len };
     gs._engineEvalMove = len;
+    recordEvalHistory(gs, len, evalWinrate, scoreLead, sideColor);
   }
 
   function clearStaleEvalAfterMove(gs) {
@@ -213,6 +236,7 @@ function attach(app, server, deps) {
     const room = rooms[roomId];
     if (!room || room.players.length !== 2) return false;
     if (!room.players.every(p => p.ready)) return false;
+    if (room.status === 'playing' && room.gameState) return false;
 
     const board = createEmptyBoard(BOARD_SIZE);
     const blackIdx = room.players.findIndex(p => p.position === 'black');
@@ -236,7 +260,8 @@ function attach(app, server, deps) {
       captures: { 1: 0, 2: 0 },
       turnTimeoutSec: 0,
       turnDeadlineAt: null,
-      lastEval: null
+      lastEval: null,
+      evalHistory: []
     };
 
     broadcastToRoom(roomId, {
@@ -419,7 +444,8 @@ function attach(app, server, deps) {
 
       let evalWinrate = firstSideWinrate(result.winratePct, curGs.currentColor);
       if (evalWinrate !== null) {
-        setEvalFromEngine(curGs, evalWinrate);
+        const lead = typeof result.scoreLead === 'number' && Number.isFinite(result.scoreLead) ? result.scoreLead : null;
+        setEvalFromEngine(curGs, evalWinrate, lead, curGs.currentColor);
       } else {
         evalWinrate = null;
       }
@@ -436,6 +462,156 @@ function attach(app, server, deps) {
       sendTo(ws, { type: 'error', message: 'AI 计算失败，请稍后再试' });
     } finally {
       player._hintInFlight = false;
+    }
+  }
+
+  async function handleRequestAnalysis(ws, _msg) {
+    if (!ws.roomId) return sendTo(ws, { type: 'error', message: '未进入房间' });
+    const room = rooms[ws.roomId];
+    if (!room) return sendTo(ws, { type: 'error', message: '房间不存在' });
+
+    const idx = findPlayerIndex(room, ws);
+    const isSpectator = idx === -1;
+    const hasBot = Array.isArray(room.players) && room.players.some(p => p && p.isBot);
+    if (room.status === 'playing' && !hasBot && !isSpectator) {
+      return sendTo(ws, { type: 'error', message: '人人对局进行中暂不开放实时候选点分析' });
+    }
+
+    const gs = room.gameState || (room.lastFinishedState && room.lastFinishedState.gameState) || null;
+    if (!gs) return sendTo(ws, { type: 'error', message: '对局未进行中' });
+
+    const expectedGs = gs;
+    const expectedMoves = Array.isArray(expectedGs.moveHistory) ? expectedGs.moveHistory.length : 0;
+    const expectedColor = expectedGs.currentColor === 2 ? 2 : 1;
+    const expectedStatus = room.status;
+    const expectedWinner = expectedGs.winner || null;
+
+    let rawCandidates = null;
+    try {
+      if (typeof katago.analyzePosition === 'function') {
+        rawCandidates = await katago.analyzePosition(
+          expectedGs.board,
+          expectedColor,
+          expectedGs.moveHistory,
+          { maxCandidates: 5, maxTimeMs: 800 }
+        );
+      }
+    } catch (error) {
+      console.error('[go] 候选点分析失败:', error && error.message ? error.message : error);
+      rawCandidates = null;
+    }
+
+    const cur = rooms[ws.roomId];
+    if (!cur) return;
+    const curGs = cur.gameState || (cur.lastFinishedState && cur.lastFinishedState.gameState) || null;
+    const curMoves = curGs && Array.isArray(curGs.moveHistory) ? curGs.moveHistory.length : -1;
+    if (
+      cur.status !== expectedStatus ||
+      curGs !== expectedGs ||
+      curMoves !== expectedMoves ||
+      (curGs.currentColor === 2 ? 2 : 1) !== expectedColor ||
+      (curGs.winner || null) !== expectedWinner
+    ) {
+      return;
+    }
+
+    const toBlackWinratePct = (v) => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+      const black = expectedColor === 2 ? 100 - v : v;
+      return Math.max(0, Math.min(100, Math.round(black * 10) / 10));
+    };
+    const toBlackScoreLead = (v) => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+      const black = expectedColor === 2 ? -v : v;
+      return Math.round(black * 10) / 10;
+    };
+
+    if (!Array.isArray(rawCandidates) || rawCandidates.length === 0) {
+      return sendTo(ws, {
+        type: 'aiAnalysis',
+        moveCount: expectedMoves,
+        evalWinrate: null,
+        scoreLead: null,
+        candidates: [],
+        source: null
+      });
+    }
+
+    const candidates = rawCandidates.map(c => ({
+      row: c.row,
+      col: c.col,
+      gtp: c.gtp,
+      winratePct: toBlackWinratePct(c.winratePct),
+      scoreLead: toBlackScoreLead(c.scoreLead),
+      visits: c.visits,
+      pv: Array.isArray(c.pv) ? c.pv.slice() : []
+    }));
+
+    const evalWinrate = candidates[0].winratePct;
+    const scoreLead = candidates[0].scoreLead;
+
+    if (evalWinrate !== null && cur.status === 'playing' && cur.gameState === expectedGs && !expectedGs.winner) {
+      setEvalFromEngine(expectedGs, evalWinrate, scoreLead, 1);
+    }
+
+    sendTo(ws, {
+      type: 'aiAnalysis',
+      moveCount: expectedMoves,
+      evalWinrate,
+      scoreLead,
+      candidates,
+      source: 'katago'
+    });
+  }
+
+  function buildGoReplayPayload(room, reason) {
+    const gs = room && room.gameState;
+    const history = gs && Array.isArray(gs.moveHistory) ? gs.moveHistory : [];
+    if (history.length === 0) return null;
+    const payload = {
+      v: 1,
+      boardSize: 19,
+      komi: 7.5,
+      reason: String(reason || ''),
+      moves: history.map(m => (m && m.pass ? [-1, -1, m.color] : [m.row, m.col, m.color]))
+    };
+    if (Array.isArray(gs.evalHistory) && gs.evalHistory.length > 0) {
+      payload.evalHistory = gs.evalHistory.map(e => ({
+        moveCount: e.moveCount,
+        firstSideWinrate: e.firstSideWinrate,
+        scoreLead: e.scoreLead
+      }));
+    }
+    return payload;
+  }
+
+  function recordGoMatch(room, { winnerName = '', scoreChanges = {}, reason = '' } = {}) {
+    if (!room) return null;
+    const gs = room.gameState;
+    if (!gs || !Array.isArray(gs.evalHistory) || gs.evalHistory.length === 0) {
+      return recordBoardMatch(userStore, { game: GAME, room, winnerName, scoreChanges, reason });
+    }
+    if (!userStore || typeof userStore.recordMatch !== 'function') return null;
+    try {
+      const moves = buildGoReplayPayload(room, reason);
+      const matchId = userStore.recordMatch({
+        game: GAME,
+        roomId: room.id,
+        winner: winnerName || '',
+        players: (room.players || []).map(p => ({ name: p.name, position: p.position, isBot: !!p.isBot })),
+        scoreChanges,
+        moves
+      });
+      if (typeof userStore.checkMatchAchievements === 'function') {
+        (room.players || []).forEach(p => {
+          if (!p || !p.name || p.isBot) return;
+          userStore.checkMatchAchievements(p.name, { game: GAME, won: winnerName === p.name });
+        });
+      }
+      return matchId;
+    } catch (e) {
+      console.error('[go] 写入战绩失败', { roomId: room.id, error: e.message });
+      return null;
     }
   }
 
@@ -480,7 +656,7 @@ function attach(app, server, deps) {
         scoreChanges[loser.name] = -10;
       }
     }
-    const matchId = recordBoardMatch(userStore, { game: GAME, room, winnerName: winner || 'draw', scoreChanges, reason: 'score' });
+    const matchId = recordGoMatch(room, { winnerName: winner || 'draw', scoreChanges, reason: 'score' });
 
     room.lastFinishedState = {
       winner,
@@ -681,6 +857,7 @@ function attach(app, server, deps) {
       case 'setTimeControl': return handleSetTimeControl(ws, msg);
       case 'placeStone': return handlePlaceStone(ws, msg);
       case 'requestAiHint': return handleRequestAiHint(ws, msg);
+      case 'requestAnalysis': return handleRequestAnalysis(ws, msg);
       case 'rematch': return handleSimpleRematch(ws);
       case 'offerDraw': return handleOfferDraw(ws);
       case 'respondDraw': return handleRespondDraw(ws, msg);
@@ -710,7 +887,7 @@ function attach(app, server, deps) {
             clearTurnTimer(room);
             clearRoomDisconnectTimers(room);
             resetDrawState(room);
-            const matchId = recordBoardMatch(userStore, { game: GAME, room, winnerName, scoreChanges, reason: 'resign' });
+            const matchId = recordGoMatch(room, { winnerName, scoreChanges, reason: 'resign' });
 
             const endPayload = {
               type: 'gameEnd',

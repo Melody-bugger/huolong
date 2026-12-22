@@ -18,6 +18,11 @@ let lastMove = null;
 let roomJoined = false;
 const disconnectCountdowns = {};
 let aiHintPosition = null;
+let aiCandidates = [];
+let showAiOverlay = true;
+let lastScoreLead = null;
+let analysisResetTimer = null;
+let moveNumbersCache = { key: '', grid: null };
 let hasVip = false;
 let lastRoomPlayers = null;
 let turnTimerInterval = null;
@@ -31,7 +36,7 @@ let previewMove = null;
 
 function getBoardPrefs() {
   if (typeof BoardVisuals === 'undefined' || !BoardVisuals) {
-    return { theme: 'kaya', showCoords: true, showHover: true, pieceStyle: 'wood' };
+    return { theme: 'kaya', showCoords: true, showHover: true, pieceStyle: 'wood', moveNumberMode: 'none' };
   }
   return BoardVisuals.getPrefs('go');
 }
@@ -62,6 +67,8 @@ window.addEventListener('DOMContentLoaded', () => {
   }
   canvas.addEventListener('click', onBoardClick);
   initBoardPanels();
+  mountGoAnalysisControls();
+  updateScoreLeadDisplay();
   canvas.addEventListener('mousemove', onBoardMouseMove);
   canvas.addEventListener('mouseleave', onBoardMouseLeave);
   if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.mountSettingsControl === 'function') {
@@ -93,6 +100,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('passBtn').addEventListener('click', () => {
     clearPlayerHintEval();
+    clearAnalysisOverlay();
     socket.send('placeStone', { pass: true });
   });
 
@@ -299,10 +307,14 @@ function onMessage(msg) {
     case 'error':
       drawOfferPending = false;
       updateDrawButton();
+      resetAnalysisButton();
       goShowNotification(msg.message, 'error');
       break;
     case 'aiHint':
       handleAiHint(msg);
+      break;
+    case 'aiAnalysis':
+      handleAiAnalysis(msg);
       break;
   }
   syncChatHistoryFromMsg(msg);
@@ -335,6 +347,95 @@ function clearPlayerHintEval() {
   if (!isSpectatingNow() && !hasBotInGame() && boardPanels && typeof boardPanels.updateEval === 'function') {
     boardPanels.updateEval(null, false);
   }
+}
+
+function clearAnalysisOverlay() {
+  aiCandidates = [];
+  aiHintPosition = null;
+  lastScoreLead = null;
+  updateScoreLeadDisplay();
+}
+
+function resetAnalysisButton() {
+  if (analysisResetTimer) {
+    clearTimeout(analysisResetTimer);
+    analysisResetTimer = null;
+  }
+  const btn = document.getElementById('aiAnalysisBtn');
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = '分析候选点';
+  }
+}
+
+function updateOverlayButton() {
+  const btn = document.getElementById('aiOverlayBtn');
+  if (!btn) return;
+  btn.textContent = showAiOverlay ? '隐藏 AI 点位' : '显示 AI 点位';
+  btn.setAttribute('aria-pressed', showAiOverlay ? 'true' : 'false');
+  btn.classList.toggle('active', showAiOverlay);
+}
+
+function mountGoAnalysisControls() {
+  const aiHintBtn = document.getElementById('aiHintBtn');
+  const host = (aiHintBtn && aiHintBtn.parentNode) || document.querySelector('.top-bar');
+  if (!host) return;
+  if (!document.getElementById('aiOverlayBtn')) {
+    const overlayBtn = document.createElement('button');
+    overlayBtn.id = 'aiOverlayBtn';
+    overlayBtn.type = 'button';
+    overlayBtn.setAttribute('aria-pressed', 'true');
+    overlayBtn.title = '切换棋盘 AI 候选点与提示标记显示（不影响胜率条）';
+    overlayBtn.addEventListener('click', () => {
+      showAiOverlay = !showAiOverlay;
+      updateOverlayButton();
+      drawBoard();
+    });
+    if (aiHintBtn && aiHintBtn.nextSibling) host.insertBefore(overlayBtn, aiHintBtn.nextSibling);
+    else host.appendChild(overlayBtn);
+    updateOverlayButton();
+  }
+  if (!document.getElementById('aiAnalysisBtn')) {
+    const analysisBtn = document.createElement('button');
+    analysisBtn.id = 'aiAnalysisBtn';
+    analysisBtn.type = 'button';
+    analysisBtn.textContent = '分析候选点';
+    analysisBtn.title = '请求引擎分析当前局面 Top-K 候选点（人机局/观战/终局可用）';
+    analysisBtn.addEventListener('click', requestAnalysis);
+    const overlayBtn = document.getElementById('aiOverlayBtn');
+    if (overlayBtn && overlayBtn.nextSibling) host.insertBefore(analysisBtn, overlayBtn.nextSibling);
+    else host.appendChild(analysisBtn);
+  }
+}
+
+function formatScoreLeadLabel(scoreLead) {
+  if (typeof scoreLead !== 'number' || !Number.isFinite(scoreLead)) return '';
+  if (scoreLead > 0) return `黑 +${scoreLead.toFixed(1)} 目`;
+  if (scoreLead < 0) return `白 +${Math.abs(scoreLead).toFixed(1)} 目`;
+  return '黑 0.0 目';
+}
+
+function formatSignedScoreLead(scoreLead) {
+  if (typeof scoreLead !== 'number' || !Number.isFinite(scoreLead)) return '';
+  if (scoreLead > 0) return `+${scoreLead.toFixed(1)}`;
+  if (scoreLead < 0) return scoreLead.toFixed(1);
+  return '0.0';
+}
+
+function updateScoreLeadDisplay() {
+  const wrap = document.querySelector('.bp-eval-wrap');
+  if (!wrap) return;
+  let el = document.getElementById('goScoreLead');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'goScoreLead';
+    el.className = 'bp-eval-text';
+    el.setAttribute('aria-live', 'polite');
+    wrap.appendChild(el);
+  }
+  const text = formatScoreLeadLabel(lastScoreLead);
+  el.textContent = text;
+  el.classList.toggle('hidden', !text);
 }
 
 function refreshBoardPanels() {
@@ -543,6 +644,10 @@ function hideGameEndOverlay() {
 function applyState(state, roomInfo) {
   gameState = state;
   aiHintPosition = null; // 清除 AI 提示
+  aiCandidates = [];
+  lastScoreLead = null;
+  updateScoreLeadDisplay();
+  resetAnalysisButton();
   const playerName = getGoPlayerName();
   
   if (roomInfo && roomInfo.players) {
@@ -677,16 +782,19 @@ function drawBoard() {
     }
   }
 
+  // 手数显示（全局 BoardVisuals 偏好，黑子白字 / 白子黑字）
+  drawMoveNumbers(prefs);
+
   // 悬停幽灵子
   drawGhostStone();
 
   // 绘制最后一手
   if (gameState && gameState.lastMove && !gameState.lastMove.pass) {
-    drawLastMoveIndicator(gameState.lastMove);
+    drawLastMoveIndicator(gameState.lastMove, prefs);
   }
 
-  // 绘制 AI 提示
-  if (aiHintPosition && gameState && !gameState.winner) {
+  // 绘制 AI 提示（可整体隐藏，不影响胜率条）
+  if (showAiOverlay && aiHintPosition && gameState && !gameState.winner) {
     const { row, col } = aiHintPosition;
     if (gameState.board && gameState.board[row] && gameState.board[row][col] === 0) {
       drawAiHint(row, col);
@@ -694,7 +802,164 @@ function drawBoard() {
       aiHintPosition = null;
     }
   }
+  drawAiCandidates();
   drawPreviewOverlay();
+}
+
+function collectGoGroup(board, startR, startC, size) {
+  const color = board[startR][startC];
+  const visited = new Set();
+  const stones = [];
+  let liberties = 0;
+  const libs = new Set();
+  const stack = [[startR, startC]];
+  const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+  while (stack.length) {
+    const [r, c] = stack.pop();
+    const key = `${r},${c}`;
+    if (visited.has(key)) continue;
+    visited.add(key);
+    stones.push([r, c]);
+    for (let i = 0; i < 4; i++) {
+      const nr = r + dirs[i][0];
+      const nc = c + dirs[i][1];
+      if (nr < 0 || nr >= size || nc < 0 || nc >= size) continue;
+      const v = board[nr][nc];
+      if (v === 0) {
+        libs.add(`${nr},${nc}`);
+      } else if (v === color && !visited.has(`${nr},${nc}`)) {
+        stack.push([nr, nc]);
+      }
+    }
+  }
+  liberties = libs.size;
+  return { stones, liberties };
+}
+
+function getMoveNumbersGrid() {
+  const hist = gameState && Array.isArray(gameState.moveHistory) ? gameState.moveHistory : [];
+  if (!hist.length) return null;
+  const last = hist[hist.length - 1] || {};
+  const key = `${hist.length}:${last.row}:${last.col}:${last.color}:${last.pass ? 1 : 0}`;
+  if (moveNumbersCache.key === key) return moveNumbersCache.grid;
+  const board = Array.from({ length: BOARD_SIZE }, () => new Array(BOARD_SIZE).fill(0));
+  const numbers = Array.from({ length: BOARD_SIZE }, () => new Array(BOARD_SIZE).fill(0));
+  const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+  for (let idx = 0; idx < hist.length; idx++) {
+    const mv = hist[idx];
+    if (!mv || mv.pass) continue;
+    const row = Number(mv.row);
+    const col = Number(mv.col);
+    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) continue;
+    let color = Number(mv.color);
+    if (color !== 1 && color !== 2) color = idx % 2 === 0 ? 1 : 2;
+    board[row][col] = color;
+    numbers[row][col] = idx + 1;
+    const opp = color === 1 ? 2 : 1;
+    for (let i = 0; i < 4; i++) {
+      const nr = row + dirs[i][0];
+      const nc = col + dirs[i][1];
+      if (nr < 0 || nr >= BOARD_SIZE || nc < 0 || nc >= BOARD_SIZE) continue;
+      if (board[nr][nc] === opp) {
+        const g = collectGoGroup(board, nr, nc, BOARD_SIZE);
+        if (g.liberties === 0) {
+          g.stones.forEach(([sr, sc]) => { board[sr][sc] = 0; numbers[sr][sc] = 0; });
+        }
+      }
+    }
+    const selfG = collectGoGroup(board, row, col, BOARD_SIZE);
+    if (selfG.liberties === 0) {
+      selfG.stones.forEach(([sr, sc]) => { board[sr][sc] = 0; numbers[sr][sc] = 0; });
+    }
+  }
+  moveNumbersCache = { key, grid: numbers };
+  return numbers;
+}
+
+function shouldShowStoneNumber(num, prefs) {
+  const p = prefs || boardPrefs || getBoardPrefs();
+  const mode = p && p.moveNumberMode ? p.moveNumberMode : 'none';
+  if (mode === 'none') return false;
+  const hist = gameState && Array.isArray(gameState.moveHistory) ? gameState.moveHistory : [];
+  if (typeof BoardVisuals !== 'undefined' && BoardVisuals && typeof BoardVisuals.shouldShowMoveNumber === 'function') {
+    return BoardVisuals.shouldShowMoveNumber(num, hist.length, mode);
+  }
+  return false;
+}
+
+function drawMoveNumbers(prefs) {
+  const p = prefs || boardPrefs || getBoardPrefs();
+  const mode = p && p.moveNumberMode ? p.moveNumberMode : 'none';
+  if (mode === 'none' || !gameState || !gameState.board) return;
+  if (typeof BoardVisuals === 'undefined' || !BoardVisuals || typeof BoardVisuals.drawMoveNumber !== 'function') return;
+  const nums = getMoveNumbersGrid();
+  if (!nums) return;
+  const radius = CELL_SIZE * 0.42;
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    for (let c = 0; c < BOARD_SIZE; c++) {
+      const num = nums[r][c];
+      const color = gameState.board[r] ? gameState.board[r][c] : 0;
+      if (num > 0 && color && shouldShowStoneNumber(num, p)) {
+        BoardVisuals.drawMoveNumber(ctx, CELL_SIZE + c * CELL_SIZE, CELL_SIZE + r * CELL_SIZE, num, color, radius);
+      }
+    }
+  }
+}
+
+function drawAiCandidates() {
+  if (!showAiOverlay || !aiCandidates.length || !gameState || gameState.winner) return;
+  const palette = [
+    { stroke: 'rgba(16, 185, 129, 0.95)', fill: 'rgba(16, 185, 129, 0.22)' },
+    { stroke: 'rgba(59, 130, 246, 0.95)', fill: 'rgba(59, 130, 246, 0.20)' },
+    { stroke: 'rgba(245, 158, 11, 0.95)', fill: 'rgba(245, 158, 11, 0.20)' },
+    { stroke: 'rgba(156, 163, 175, 0.95)', fill: 'rgba(156, 163, 175, 0.20)' }
+  ];
+  const radius = CELL_SIZE * 0.44;
+  const board = gameState.board;
+  for (let i = 0; i < aiCandidates.length; i++) {
+    const cand = aiCandidates[i];
+    if (!cand) continue;
+    const row = Number(cand.row);
+    const col = Number(cand.col);
+    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) continue;
+    if (board && board[row] && board[row][col] !== 0) continue;
+    const x = CELL_SIZE + col * CELL_SIZE;
+    const y = CELL_SIZE + row * CELL_SIZE;
+    const colors = palette[Math.min(i, palette.length - 1)];
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = colors.fill;
+    ctx.fill();
+    ctx.strokeStyle = colors.stroke;
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+    const hasWr = typeof cand.winratePct === 'number' && Number.isFinite(cand.winratePct);
+    const hasScore = typeof cand.scoreLead === 'number' && Number.isFinite(cand.scoreLead);
+    const wrText = hasWr ? `${Math.round(cand.winratePct)}%` : '';
+    const scText = hasScore ? formatSignedScoreLead(cand.scoreLead) : '';
+    if (wrText || scText) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      if (wrText && scText) {
+        drawCandidateText(wrText, x, y - 5, 9);
+        drawCandidateText(scText, x, y + 6, 8);
+      } else {
+        drawCandidateText(wrText || scText, x, y, 9);
+      }
+    }
+    ctx.restore();
+  }
+}
+
+function drawCandidateText(text, x, y, size) {
+  ctx.font = `bold ${size}px "Microsoft YaHei", "PingFang SC", sans-serif`;
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.68)';
+  ctx.lineWidth = Math.max(2, size * 0.26);
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(text, x, y);
 }
 
 function drawStone(row, col, color, alpha) {
@@ -768,13 +1033,23 @@ function onBoardMouseLeave() {
   drawBoard();
 }
 
-function drawLastMoveIndicator(move) {
+function drawLastMoveIndicator(move, prefs) {
   const x = CELL_SIZE + move.col * CELL_SIZE;
   const y = CELL_SIZE + move.row * CELL_SIZE;
   const theme = currentBoardTheme();
   const onWhite = !!(gameState && gameState.board && gameState.board[move.row] && gameState.board[move.row][move.col] === 2);
   // 墨玉深色盘且标记在白子上用深色环，其余用亮色环，保证清晰
   const color = (theme.id === 'ink' && onWhite) ? '#1e242b' : (theme.id === 'ink' ? '#f0f3f6' : '#c62828');
+  const nums = getMoveNumbersGrid();
+  const num = nums && nums[move.row] ? nums[move.row][move.col] : 0;
+  if (num > 0 && shouldShowStoneNumber(num, prefs)) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, CELL_SIZE * 0.46, 0, Math.PI * 2);
+    ctx.stroke();
+    return;
+  }
   ctx.strokeStyle = color;
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -803,6 +1078,7 @@ function onBoardClick(e) {
   if (!cell) return;
 
   clearPlayerHintEval();
+  clearAnalysisOverlay();
   socket.send('placeStone', { row: cell.row, col: cell.col });
 }
 
@@ -831,6 +1107,50 @@ function requestAiHint() {
       aiBtn.textContent = 'AI 提示';
     }
   }, 5000);
+}
+
+function requestAnalysis() {
+  const btn = document.getElementById('aiAnalysisBtn');
+  if (!socket) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '分析中...';
+  }
+  const ok = socket.send('requestAnalysis', {});
+  if (!ok) {
+    resetAnalysisButton();
+    goShowNotification('连接已断开，请稍后重试', 'error');
+    return;
+  }
+  if (analysisResetTimer) clearTimeout(analysisResetTimer);
+  analysisResetTimer = setTimeout(resetAnalysisButton, 8000);
+}
+
+function handleAiAnalysis(msg) {
+  resetAnalysisButton();
+  if (boardPanels && typeof boardPanels.updateEval === 'function') {
+    const wr = msg && typeof msg.evalWinrate === 'number' && Number.isFinite(msg.evalWinrate) ? msg.evalWinrate : null;
+    boardPanels.updateEval(wr, true);
+  }
+  const raw = msg && Array.isArray(msg.candidates) ? msg.candidates : [];
+  aiCandidates = raw.filter((c) => {
+    if (!c) return false;
+    const row = Number(c.row);
+    const col = Number(c.col);
+    return Number.isInteger(row) && Number.isInteger(col) && row >= 0 && row < BOARD_SIZE && col >= 0 && col < BOARD_SIZE;
+  }).map((c) => ({
+    row: Number(c.row),
+    col: Number(c.col),
+    gtp: typeof c.gtp === 'string' ? c.gtp : '',
+    winratePct: typeof c.winratePct === 'number' && Number.isFinite(c.winratePct) ? c.winratePct : null,
+    scoreLead: typeof c.scoreLead === 'number' && Number.isFinite(c.scoreLead) ? c.scoreLead : null
+  }));
+  lastScoreLead = msg && typeof msg.scoreLead === 'number' && Number.isFinite(msg.scoreLead) ? msg.scoreLead : null;
+  updateScoreLeadDisplay();
+  drawBoard();
+  if (!aiCandidates.length) {
+    goShowNotification('引擎暂不可用或暂无候选点', 'info', 3000);
+  }
 }
 
 function handleAiHint(msg) {
