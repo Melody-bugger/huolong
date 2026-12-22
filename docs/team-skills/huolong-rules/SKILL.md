@@ -16,10 +16,10 @@ description: huolong（攉龙游戏中心）全员通用项目规范、红线、
 - **双项目绝对隔离铁律**：**`huolong`（`F:/huolong/huolong`，攉龙大王负责）** 与 **`jinyong`（`F:\dream\jinyong`，金庸大王负责）** 是两个**完全独立**的项目！每次开工前必核对任务头标注的项目名与绝对路径，严禁混用代码、文档、规矩、数据库、分支或把一个项目的需求/修改带入另一个项目。
 
 ## 2. 协作与文件归属
-- **先读后改**：开工前必读 `AGENTS.md`、`README.md`、`CHANGELOG.md` 最近阶段及对应源码；涉及表结构必读 `DATABASE.md`。
+- **先读后改**：开工前必读 `AGENTS.md`、`README.md`、`git log -n 10 --stat` 及对应源码；涉及表结构必读 `docs/DATABASE.md`。
 - **独占编辑**：严格按任务书指定的文件范围修改，严禁同时改动他人负责或正在被其他 bot 编辑的文件；如需越界修改，先向攉龙大王报告。
 - **范围克制**：不夹带未审批的下一阶段功能（例如未经立项不要顺手开发新系统）。
-- **根目录整洁**：根目录仅保留说明文档（`README.md` / `DATABASE.md` / `DEPLOY.md` / `CHANGELOG.md` / `AGENTS.md`）、脚本（`start.bat` / `update-engines.bat`）、npm/git 必要文件与核心子目录（`app/` / `deploy/`）；不要遗留临时/备份垃圾文件。（原 `run.bat` 已停用删除。）
+- **根目录整洁**：根目录仅保留 2 份文档（`README.md` / `AGENTS.md`）、脚本（`start.bat` / `update-engines.bat`）、npm/git 必要文件与核心子目录（`app/` / `deploy/` / `docs/`）；技术文档在 `docs/DATABASE.md`、`docs/DEPLOY.md`；不要遗留临时/备份垃圾文件。（原 `run.bat` 已停用删除；`CHANGELOG.md`、`DESIGN.md`、`docs/archive/` 已移除，改动历史以 `git log` 为准。）
 
 ## 3. 核心业务与权限红线
 - **游戏范围**：「棋类」统一特指**围棋、中国象棋、五子棋**；主推核心游戏为**攉龙**。
@@ -32,12 +32,11 @@ description: huolong（攉龙游戏中心）全员通用项目规范、红线、
 - **攉龙 AI 零透视红线**：严禁偷看他人隐藏手牌或未公开底牌；无大王底牌仅庄家可见。
 
 ## 4. 前后端与文档全量同步
-- 改后端接口/权限/业务逻辑/WS 协议时，**必须同步核对并更新对应前端页面与脚本**，保证字段、校验、状态 100% 一致。
-- 每次改动同步检查并更新涉及的文档：
+- 改服务端接口/权限/业务逻辑/WS 协议时，**必须同步核对并更新对应前端页面与脚本**，保证字段、校验、状态 100% 一致。
+- 每次改动同步检查并更新涉及的文档（改动历史以 `git commit` 规范提交信息为准）：
   - `README.md`（功能细节与脚本说明）
-  - `CHANGELOG.md`（改动内容、涉及文件、真实测试指标与结果）
-  - `DATABASE.md`（表结构/字段变化）
-  - `DEPLOY.md` 与 `deploy/.env.example` / `ecosystem.config.js` / `nginx.conf.example`（环境变量/部署项变化）
+  - `docs/DATABASE.md`（表结构/字段变化）
+  - `docs/DEPLOY.md` 与 `deploy/.env.example` / `ecosystem.config.js` / `nginx.conf.example`（环境变量/部署项变化）
 
 ## 5. 界面与性能底线
 - 涉及前端/UI 必查 **4 套主题（深色/浅色/护眼/淡黄）** + **375px 手机竖屏**；颜色一律使用 CSS 变量，禁止硬编码深底/亮字。

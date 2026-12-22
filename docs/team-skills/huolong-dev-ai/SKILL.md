@@ -18,7 +18,7 @@ description: huolong 开发（服务端 + 安全 + AI）开发规范。包含服
 - SQLite（`node:sqlite`，默认库 `~/.huolong-data/huolong.db`）：保持 WAL 模式，并发写入使用 `BEGIN IMMEDIATE` 事务并妥善处理 `busy`。
 - 严格执行三级角色权限（`superadmin > admin > user`）与 VIP 边界；日志严禁打印明文密码/Token。
 - 改服务端接口/WS 协议/字段/表结构时，必须在汇报中列出**「接口/字段变更清单」**以便前端与文档同步。
-- **收尾校验流（verify-and-commit）**：改完代码后按顺序运行 `npm run lint` → `npm run test:rules` → `npm run verify`，全部通过后才更新文档（`CHANGELOG.md`、`README.md`，按需 `DATABASE.md` / `DEPLOY.md` / `deploy/` 模板）并输出 `git diff --stat` 确认改动范围；禁止跳过任何一步校验直接提交（Git 提交由攉龙大王统一执行）。
+- **收尾校验流（verify-and-commit）**：改完代码后按顺序运行 `npm run lint` → `npm run test:rules` → `npm run verify`，全部通过后才按需更新 `README.md`、`docs/DATABASE.md`、`docs/DEPLOY.md` 及 `deploy/` 模板，改动历史以 `git commit` 规范提交信息为准，并输出 `git diff --stat` 确认改动范围；禁止跳过任何一步校验直接提交（Git 提交由攉龙大王统一执行）。
 
 ## 2. 服务端安全开发红线（原 `huolong-security` 吸收）
 1. **零信任入参校验**：所有 HTTP 入参、WS 消息一律按白名单校验类型、长度、范围、枚举与归属（只接受自己的手牌/回合/房间），畸形 JSON 与越权字段直接拒绝；SQL 全参数化防注入；上传文件校验魔数与体积上限；严禁静态路由暴露 `data/` 下 `.db` / `-wal` / `-shm` / `backups/`。

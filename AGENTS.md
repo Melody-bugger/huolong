@@ -6,14 +6,14 @@
 
 1. **基础命令直接执行**：查看目录、检索代码、语法检查、自动化测试等常规命令无需反复确认。
 2. **长期记忆机制**：用户明确说「你要记住 xxx」时，必须把约定持久化写入本文件，确保跨会话、跨设备长期有效。
-3. **每次改动必须全量同步代码与文档**：改后端接口、权限或业务逻辑时，必须同步核对全部前端页面与脚本（前后端字段/校验/交互状态一致），并同步更新 `README.md`、`CHANGELOG.md`、`DATABASE.md`、`DEPLOY.md` 及 `deploy/` 下环境与运维模板（`.env.example` / `ecosystem.config.js` / `nginx.conf.example`）。
+3. **每次改动必须全量同步代码与文档**：改服务端接口、权限或业务逻辑时，必须同步核对全部前端页面与脚本（前后端字段/校验/交互状态一致），并同步更新 `README.md`、`docs/DATABASE.md`、`docs/DEPLOY.md` 及 `deploy/` 下环境与运维模板（`.env.example` / `ecosystem.config.js` / `nginx.conf.example`）；改动历史以 `git log`（规范 commit message）为准。
 4. **通用质量要求**：稳定性优先（成熟、低风险方案）；代码精简去重，发现无用代码/废弃脚本/冗余资源主动清理（覆盖根目录及全部子目录）；文档与回复简洁直观、只报事实不夸大。
 
 ## 二、目录结构与文件约定
 
-- 根目录仅保留：说明文档（`README.md`、`DATABASE.md`、`DEPLOY.md`、`CHANGELOG.md`、`AGENTS.md`、`DESIGN.md`）、启动/更新脚本（`start.bat`、`update-engines.bat`）、npm/git 必要文件、`app/`、`deploy/`、`docs/` 及本地忽略目录（`data/`、`logs/`、`node_modules/`）。
-- `docs/team-skills/<skill>/SKILL.md` 为全员 Skill 唯一源（随仓库版本化）；`docs/archive/` 为历史文档归档；`docs/plan.md` 为当轮执行方案（如有）。
-- AI 生成的报告、分析、计划类文档统一放在项目根目录（由负责人按需保留或删除）。
+- 根目录仅保留 2 份文档（`README.md`、`AGENTS.md`）、启动/更新脚本（`start.bat`、`update-engines.bat`）、npm/git 必要文件、`app/`、`deploy/`、`docs/` 及本地忽略目录（`data/`、`logs/`、`node_modules/`）。
+- `docs/` 下仅保留 `DATABASE.md`、`DEPLOY.md` 与 `team-skills/`（4 套 `SKILL.md`；`docs/team-skills/<skill>/SKILL.md` 为全员 Skill 唯一源，随仓库版本化）；不再保留 `CHANGELOG.md`、`DESIGN.md`、`docs/archive/`（改动历史以 `git log` 为准；视觉规范并入 `huolong-frontend-ui/SKILL.md`）；`docs/plan.md` 为当轮执行方案（如有，执行完即删）。
+- AI 生成的报告、分析、计划类文档统一放 `docs/` 或按负责人指定的位置（由负责人按需保留或删除），不堆在根目录。
 
 ## 三、测试与回归验证要求
 
@@ -32,15 +32,15 @@
 
 1. **产品定位**：公网多人注册联机平台，以**攉龙**为核心；**「棋类」统一特指围棋、中国象棋、五子棋**。
 2. **权限体系**：已启用游戏对全部注册用户开放；**VIP（`users.vip`）统一控制全站机器人添加、棋类 AI 提示与攉龙记牌器**。角色三级：`superadmin > admin > user`；**超级管理员拥有全部权限**（改积分、任免角色、封禁、公告、运营概览/反馈/安全审计、全站棋谱、棋类引擎配置）；**普通管理员仅保留开通/管理 VIP 权限**；普通用户仅正常使用。
-3. **千人在线**：目标约 1,000 人同时在线；首选 `DEPLOY.md` **方案二**（云服务器 + OSS/COS + 国内 CDN 动静分离 `CDN_BASE_URL`）；已完成公开房扩容/回收、大厅广播节流、CDN 动静分离，多进程/Redis 暂不提前引入。
+3. **千人在线**：目标约 1,000 人同时在线；首选 `docs/DEPLOY.md` **方案二**（云服务器 + OSS/COS + 国内 CDN 动静分离 `CDN_BASE_URL`）；已完成公开房扩容/回收、大厅广播节流、CDN 动静分离，多进程/Redis 暂不提前引入。
 4. **数据存储**：`node:sqlite`（WAL 模式），默认库文件在仓库外 `~/.huolong-data/huolong.db`（可用 `DB_FILE` 覆盖）；`data/huolong.db` 不再入库（`.gitignore` 已忽略 `data/`）。用户管理优先用 `npm run admin` 或网页后台。
 
 ## 五、换机 / 新设备快速接手
 
 - **运行环境**：Node.js `>= 22.5`（内置 `node:sqlite`）；Windows PowerShell 5.1 用 `;` 串联命令。
-- **3 步接手**：① `git clone git@github.com:Melody-bugger/huolong.git`（已有仓库先 `git pull origin main`）；② `.\update-engines.bat`（依赖与三大 AI 引擎/权重）；③ 用 Antigravity 打开根目录，先读 `CHANGELOG.md` 最近几个阶段与 `git log -n 5`。
+- **3 步接手**：① `git clone git@github.com:Melody-bugger/huolong.git`（已有仓库先 `git pull origin main`）；② `.\update-engines.bat`（依赖与三大 AI 引擎/权重）；③ 用 Antigravity 打开根目录，先读 `README.md`、`git log -n 10 --stat` 与对应角色 `docs/team-skills/<skill>/SKILL.md`。
 - **常用命令**：`npm start` / `start.bat`；`.\update-engines.bat`；`npm run lint`；`npm run test:rules`；`npm run test:ai-bench`；`npm run test:mobile`；`npm run verify`；`npm run check:gates`；`npm audit --omit=dev`；`npm run backup`；`npm run admin -- list|set-role|set-vip|set-score`。
-- **关键文档**：功能说明 `README.md`；历史改动 `CHANGELOG.md`（阶段 1~69 归档于 `docs/archive/CHANGELOG-stage1-69.md`）；数据库 `DATABASE.md`；部署 `DEPLOY.md`；设计 `DESIGN.md`。
+- **关键文档**：功能说明 `README.md`；改动历史 `git log`；数据库 `docs/DATABASE.md`；部署 `docs/DEPLOY.md`；全员规矩 `docs/team-skills/huolong-rules/SKILL.md`（视觉规范见 `huolong-frontend-ui/SKILL.md`）。
 - **Git 纪律**：仅 **攉龙大王** 可执行 git 写操作（add/commit/push/merge/checkout/reset/stash 等）；所有改动经 **技术经理** 验收通过后由攉龙大王统一提交并 **push 到 `anti`**；**合并 `main` 必须等负责人（owner）明确告知**，owner 不提就只 push `anti`、不合并 `main`。
 
 ## 六、长期记忆追加区（按主题合并）
@@ -49,19 +49,20 @@
 
 - **2026-12-04**：面向用户的所有执行展示统一中文。
 - **2026-12-04**：棋类 = 围棋/中国象棋/五子棋；`ai_help` 并入 `vip`，仅 VIP 可用棋类机器人与 AI 提示。
-- **2026-12-05 / 12-16**：AI 生成的报告/计划文档统一放项目根目录，按需保留或删除；根目录仅保留 `README.md` 一份最详细功能说明（原 `deploy/FEATURES.md` 已并入删除），功能改动必须同步 `README.md` 与 `CHANGELOG.md`。
-- **2026-12-11**：任何代码/配置改动必须执行测试验证；技术方案与依赖坚持安全可靠（定期 `npm audit`）；文档与回复简洁直观，改功能同步 `README.md`、`CHANGELOG.md`、`DATABASE.md`、`DEPLOY.md` 与 `deploy/` 模板。
-- **2026-12-12 / 12-16**：改后端必须同步检查全部前端页面与脚本；所有 AI 成员开工前充分读 `README.md`、`DATABASE.md` 与核心源码，不盲改；每轮完成后由**技术经理**全量文件把关。
+- **2026-12-05 / 12-16**：AI 生成的报告/计划文档统一放项目根目录，按需保留或删除；根目录仅保留 `README.md` 一份最详细功能说明（原 `deploy/FEATURES.md` 已并入删除），功能改动必须同步 `README.md` 与 `CHANGELOG.md`。（阶段 88 更新：`CHANGELOG.md` 已移除，报告/计划放 `docs/`，改动历史以 `git log` 为准）
+- **2026-12-11**：任何代码/配置改动必须执行测试验证；技术方案与依赖坚持安全可靠（定期 `npm audit`）；文档与回复简洁直观，改功能同步 `README.md`、`CHANGELOG.md`、`DATABASE.md`、`DEPLOY.md` 与 `deploy/` 模板。（阶段 88 更新：`CHANGELOG.md` 已移除，技术文档路径为 `docs/DATABASE.md` / `docs/DEPLOY.md`）
+- **2026-12-12 / 12-16**：改服务端必须同步检查全部前端页面与脚本；所有 AI 成员开工前充分读 `README.md`、`docs/DATABASE.md` 与核心源码，不盲改；每轮完成后由**技术经理**全量文件把关。
 - **2026-12-16**：文件写完后默认直接落地并自行完成回归验收；原「信息收集与产品方向研究员」更名「游戏策划」（已于阶段 82 并入现役 4 角色）；设「用户体验官」（尤其 4 套主题适配）（已于阶段 82 并入现役 4 角色）。
 - **2026-12-17**：迭代不得有测试未通过（`lint`/`test:rules`/`test:mobile`/`verify`/`npm audit --omit=dev` 全绿）；权限红线（普通管理员仅 VIP，其余归超管）；设「网络安全与反外挂工程师」（已于阶段 82 并入现役 4 角色）；VIP 提示 = `hint-ai.js` 三层军师引擎，严禁偷看隐藏手牌或未公开底牌；收尾/换机前自动同步全量文档与长期记忆、清理临时文件、核对 `git status`。
 - **2026-12-18**：AI/出牌策略优化必须做多版本复式发牌对比（`npm run test:ai-bench`）并核查服务端全部机器人/托管/提示入口 100% 接入。
-- **2026-12-19**：原 `run.bat` / `save-plan.bat` 已停用移除，统一由 Orca 团队（攉龙大王统筹 → 执行团队 → 技术经理验收 → 攉龙大王同步 Git）推进；复用 `app/scripts/` 等既有工具，禁止未经确认安装外部脚本；Orca 团队 Git 管控（仅攉龙大王可 git 写）；跨设备免重复持久化（规矩固化在 `AGENTS.md` 与 `docs/team-skills/`）；技术经理全量把关不跳文件；双项目经理共享下属 Bot（huolong 自阶段 82 起固定 4 角色：项目经理（攉龙大王）、技术经理=测试+审查+验收、开发=服务端+安全+AI（原「后端」更名）、前端=前端开发+页面设计+美术视觉；工作一点没少，只是 bot 少了；huolong 攉龙大王 / jinyong 金庸大王，严格隔离项目）；疑难或低收益主动请教技术经理，不静默放宽门槛；外挂检测与数据库防护归开发；设计规范参考 `DESIGN.md`；负责人只对接攉龙大王；大厅重构 P0 + 美术视觉升级优先。
+- **2026-12-19**：原 `run.bat` / `save-plan.bat` 已停用移除，统一由 Orca 团队（攉龙大王统筹 → 执行团队 → 技术经理验收 → 攉龙大王同步 Git）推进；复用 `app/scripts/` 等既有工具，禁止未经确认安装外部脚本；Orca 团队 Git 管控（仅攉龙大王可 git 写）；跨设备免重复持久化（规矩固化在 `AGENTS.md` 与 `docs/team-skills/`）；技术经理全量把关不跳文件；双项目经理共享下属 Bot（huolong 自阶段 82 起固定 4 角色：项目经理（攉龙大王）、技术经理=测试+审查+验收、开发=服务端+安全+AI（原「后端」更名）、前端=前端开发+页面设计+美术视觉；工作一点没少，只是 bot 少了；huolong 攉龙大王 / jinyong 金庸大王，严格隔离项目）；疑难或低收益主动请教技术经理，不静默放宽门槛；外挂检测与数据库防护归开发；设计规范见 `docs/team-skills/huolong-frontend-ui/SKILL.md`（原 `DESIGN.md` 已并入）；负责人只对接攉龙大王；大厅重构 P0 + 美术视觉升级优先。
 - **2026-12-21**：阶段 80 多 Bot 协作与调度铁律见第七节。
 - **2026-12-21**：阶段 82 编制精简为固定 4 角色（工作一点没少，只是 bot 少了）——项目经理（攉龙大王）、技术经理（测试 + 审查 + 验收）、开发（服务端 + 安全 + AI，原「后端」更名）、前端（前端开发 + 页面设计 + 美术视觉）；`docs/team-skills/` 由 10 套精简为 4 套（`huolong-rules`、`huolong-frontend-ui`、`huolong-dev-ai`、`huolong-tech-review`），旧 6 套目录已删除；外部 Skill 仅允许只读发现，严禁 Agent 自动执行安装命令。
 - **2026-12-21**：汇报任务进度一律用图表（Orca inline visual HTML 图表），并标注**总进度**（如已完成/返修中/待办的占比与整体百分比），不要只发纯文字。
 - **2026-12-21**：登录**只接受 bcrypt 加盐哈希**（`$2a$/$2b$/$2y$`），不恢复 legacy 无盐 SHA-256 兼容分支；旧 SHA-256 账号需重置密码方可登录。
 - **2026-12-23**：永久固定 4 角色协作模式（工作一点没少，只是 bot 少了）：**项目经理（攉龙大王）**、**技术经理**（测试+审查+验收）、**开发**（服务端+安全+AI，原「后端」更名）、**前端**（前端开发+页面设计+美术视觉）；所有 `plan`、调度与汇报统一使用该 4 角色称呼。
 - **2026-12-23**：任务调度坚持**并行优先、能并行则并行**。由 **项目经理（攉龙大王）** 先锁定接口契约与独占文件清单，随后同时派发 **开发**、**前端**、**技术经理**（如并行编写单测与审查清单）在各自独立 worktree 推进；严禁无依赖任务串行排队。仅在代码强依赖及最终联调验收/Git 提交处汇合（同时遵守同一 API 配额池最大并发 ≤ 2）。
+- **2026-12-23**：精简根目录文档，移除 `CHANGELOG.md`、`docs/archive/` 与独立 `DESIGN.md`（视觉规范并入 `huolong-frontend-ui/SKILL.md`），`DATABASE.md` 与 `DEPLOY.md` 移入 `docs/`；改动历史统一以 `git log` 为准。
 
 ## 七、多 Bot 协作与调度铁律（阶段 80 固化）
 
@@ -78,14 +79,14 @@
 
 | 角色 | 对应 `docs/team-skills/`（必读） | 必读 `.md`（单一权威源） | 按需参考 |
 | --- | --- | --- | --- |
-| **项目经理（攉龙大王）** | `huolong-rules` | `AGENTS.md`、`README.md`、`CHANGELOG.md`、`DESIGN.md`、`docs/plan.md`（如有） | 全部 `.md` 与 3 套角色 SKILL |
-| **技术经理**（测试 + 审查 + 验收） | `huolong-rules`、`huolong-tech-review` | `AGENTS.md`、`README.md`、`DATABASE.md`、`DEPLOY.md`、`CHANGELOG.md`、`docs/plan.md`（如有） | 四款游戏 `rules.md`、`huolong-dev-ai`、`huolong-frontend-ui` |
-| **开发**（服务端 + 安全 + AI） | `huolong-rules`、`huolong-dev-ai` | `AGENTS.md`、`README.md`、`DATABASE.md`、`docs/plan.md`（如有）、`app/games/huolong/rules.md` | `CHANGELOG.md`、`DEPLOY.md`、三款棋类 `rules.md`、`huolong-tech-review` |
-| **前端**（前端开发 + 页面设计 + 美术视觉） | `huolong-rules`、`huolong-frontend-ui` | `AGENTS.md`、`README.md`、`DESIGN.md` | 四款游戏 `rules.md`、`CHANGELOG.md`、`DATABASE.md`、`huolong-tech-review` |
+| **项目经理（攉龙大王）** | `huolong-rules` | `AGENTS.md`、`README.md`、`docs/plan.md`（如有） | 全部 `docs/*.md` 与 3 套角色 SKILL |
+| **技术经理**（测试 + 审查 + 验收） | `huolong-rules`、`huolong-tech-review` | `AGENTS.md`、`README.md`、`docs/DATABASE.md`、`docs/DEPLOY.md`、`docs/plan.md`（如有） | 四款游戏 `rules.md`、`huolong-dev-ai`、`huolong-frontend-ui` |
+| **开发**（服务端 + 安全 + AI） | `huolong-rules`、`huolong-dev-ai` | `AGENTS.md`、`README.md`、`docs/DATABASE.md`、`docs/plan.md`（如有）、`app/games/huolong/rules.md` | `docs/DEPLOY.md`、三款棋类 `rules.md`、`huolong-tech-review` |
+| **前端**（前端开发 + 页面设计 + 美术视觉） | `huolong-rules`、`huolong-frontend-ui` | `AGENTS.md`、`README.md` | 四款游戏 `rules.md`、`docs/DATABASE.md`、`huolong-tech-review` |
 
 ### 团队通用准则（全员适用）
 
-1. **先读后改**：开工前读 `README.md`、本文件与相关源码；涉及数据读 `DATABASE.md`。
+1. **先读后改**：开工前读 `README.md`、本文件与相关源码；涉及数据读 `docs/DATABASE.md`。
 2. **文件归属**：每次任务由攉龙大王指定独占文件，只改自己名下文件；改他人文件先报告。
 3. **界面与性能**：4 套主题 + 375px 手机竖屏；颜色一律 CSS 变量禁硬编码；单张牌面图 ≤ 15KB；新增页面须在服务端注册路由并补 HTTP 200 测试。
 4. **素材版权**：只用项目已有或负责人提供的素材，不自行生成受版权保护的角色形象。
