@@ -2360,4 +2360,181 @@ test('v5-e5 残局 Alpha-Beta 扩深：注册字段完整，4 张残局求解生
   assertLegalPlay(hand5, hint.cardIds, gs5);
 });
 
+test('test_no_follow_A_with_A', () => {
+  const trumpInfo = { trumpSuit: 'club', currentLevel: '3' };
+  const sA = { id: '0spadeA', suit: 'spade', value: 'A', isJoker: false };
+  const s4 = { id: '0spade4', suit: 'spade', value: '4', isJoker: false };
+  const s10 = { id: '0spade10', suit: 'spade', value: '10', isJoker: false };
+  const leadA = { id: '1spadeA', suit: 'spade', value: 'A', isJoker: false };
+
+  // 锁定同点先出为大：comparePlay === 0，strictlyBeats === false
+  assert.strictEqual(hintAi.comparePlay([sA], [leadA], { ...trumpInfo, leadCards: [leadA] }), 0);
+  assert.strictEqual(hintAi.strictlyBeats([sA], [leadA], { ...trumpInfo, leadCards: [leadA] }), false);
+
+  const hand = [sA, s4, s10];
+  // 场景1：敌方（right）领出 ♠A，我方无法严格赢墩 -> 选代价最小 ♠4，绝不选 ♠A 或 ♠10
+  const gsEnemyLead = {
+    ...trumpInfo,
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 3, left: 3, bottom: 3, right: 3 },
+    roundPlays: [{ position: 'right', cards: [leadA] }]
+  };
+  const enemyHint = bot.getHintCards({ hand, position: 'bottom' }, gsEnemyLead, { isVip: true });
+  assertLegalPlay(hand, enemyHint.cardIds, gsEnemyLead);
+  assert.deepStrictEqual(enemyHint.cardIds, ['0spade4']);
+
+  // 场景2：对家（top）领出 ♠A 坐大 -> 送分选 ♠10，绝不选 ♠A
+  const gsPartnerLead = {
+    ...trumpInfo,
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 3, left: 3, bottom: 3, right: 3 },
+    roundPlays: [{ position: 'top', cards: [leadA] }]
+  };
+  const partnerHint = bot.getHintCards({ hand, position: 'bottom' }, gsPartnerLead, { isVip: true });
+  assertLegalPlay(hand, partnerHint.cardIds, gsPartnerLead);
+  assert.deepStrictEqual(partnerHint.cardIds, ['0spade10']);
+});
+
+test('test_ruff_for_partner_void_suit', () => {
+  const trumpInfo = { trumpSuit: 'spade', currentLevel: '3' };
+  const partnerVoidHistory = [
+    { position: 'left', leadSuit: 'heart', leadIsMain: false, cards: [{ id: 'histH9', suit: 'heart', value: '9', isJoker: false }] },
+    { position: 'bottom', leadSuit: 'heart', leadIsMain: false, cards: [{ id: 'histH6', suit: 'heart', value: '6', isJoker: false }] },
+    { position: 'right', leadSuit: 'heart', leadIsMain: false, cards: [{ id: 'histH8', suit: 'heart', value: '8', isJoker: false }] },
+    { position: 'top', leadSuit: 'heart', leadIsMain: false, cards: [{ id: 'histC7', suit: 'club', value: '7', isJoker: false }] }
+  ];
+  const leadH9 = { id: 'curH9', suit: 'heart', value: '9', isJoker: false };
+
+  // 场景1（长主）：5 张主含小主 ♠4 与大王，对家 top 历史确认红桃断门 -> 小主 ♠4 主毙掩护对家跑分
+  const longHand = [
+    { id: '0spade4', suit: 'spade', value: '4', isJoker: false },
+    { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '0spade6', suit: 'spade', value: '6', isJoker: false },
+    { id: '0spade7', suit: 'spade', value: '7', isJoker: false },
+    { id: '0spade8', suit: 'spade', value: '8', isJoker: false },
+    { id: '0club6', suit: 'club', value: '6', isJoker: false },
+    { id: '0diamond7', suit: 'diamond', value: '7', isJoker: false }
+  ];
+  const gsLong = {
+    ...trumpInfo,
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 7, left: 7, bottom: 7, right: 7 },
+    playedHistory: partnerVoidHistory,
+    roundPlays: [{ position: 'left', cards: [leadH9] }]
+  };
+  const longHint = bot.getHintCards({ hand: longHand, position: 'bottom' }, gsLong, { isVip: true });
+  assertLegalPlay(longHand, longHint.cardIds, gsLong);
+  assert.deepStrictEqual(longHint.cardIds, ['0spade4']);
+
+  // 场景2（短主保底）：手牌剩 6 张且仅 2 张主（含大王），桌面 0 分 -> 不盲目主毙，垫副牌废牌保底
+  const shortHand = [
+    { id: '1BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' },
+    { id: '1spade6', suit: 'spade', value: '6', isJoker: false },
+    { id: '1club4', suit: 'club', value: '4', isJoker: false },
+    { id: '1club7', suit: 'club', value: '7', isJoker: false },
+    { id: '1diamond4', suit: 'diamond', value: '4', isJoker: false },
+    { id: '1diamond8', suit: 'diamond', value: '8', isJoker: false }
+  ];
+  const gsShort = {
+    ...trumpInfo,
+    idleScore: 40,
+    bankerPosition: 'right',
+    handCounts: { top: 6, left: 6, bottom: 6, right: 6 },
+    playedHistory: partnerVoidHistory,
+    roundPlays: [{ position: 'left', cards: [leadH9] }]
+  };
+  const shortHint = bot.getHintCards({ hand: shortHand, position: 'bottom' }, gsShort, { isVip: true });
+  assertLegalPlay(shortHand, shortHint.cardIds, gsShort);
+  const shortCards = shortHint.cardIds.map(id => shortHand.find(c => c.id === id));
+  assert.ok(shortCards.length === 1 && !rules.isMainCard(shortCards[0], 'spade', '3'),
+    `短主 0 分墩不应盲目主毙，实际出了 ${shortHint.cardIds.join(',')}`);
+});
+
+test('test_remaining_higher_card_tracker', () => {
+  const deck = rules.createDeck();
+  const trumpInfo = { trumpSuit: 'spade', currentLevel: '3' };
+  const bigJokers = deck.filter(c => c.jokerType === 'big');
+  assert.strictEqual(bigJokers.length, 3);
+  const smallJoker = deck.find(c => c.jokerType === 'small');
+  // 三副牌共 3 张大王全部已出 -> 小王无更高牌，绝对顶张
+  const bigHistory = bigJokers.map((c, i) => ({
+    position: ['top', 'left', 'right'][i],
+    leadSuit: '__main__',
+    leadIsMain: true,
+    cards: [c]
+  }));
+  const trackerJoker = hintAi.buildRemainingCardTracker(bigHistory, [smallJoker], trumpInfo);
+  assert.strictEqual(trackerJoker.countRemainingHigher(smallJoker, trumpInfo), 0);
+  assert.strictEqual(trackerJoker.isMasterCard(smallJoker, trumpInfo), true);
+
+  // 副牌级牌 ♥3（黑桃主、3 级）归入主牌池，不计入红桃副牌池
+  const heart3 = deck.find(c => c.suit === 'heart' && c.value === '3');
+  assert.strictEqual(hintAi.getEffectiveSuit(heart3, trumpInfo), 'TRUMP');
+  const trackerSuit = hintAi.buildRemainingCardTracker([], [heart3], trumpInfo);
+  assert.strictEqual(trackerSuit.getRemainingCount(heart3), 2);
+  const heartOffDeckCount = deck.filter(c => hintAi.getEffectiveSuit(c, trumpInfo) === 'heart').length;
+  const trumpDeckCount = deck.filter(c => hintAi.getEffectiveSuit(c, trumpInfo) === 'TRUMP').length;
+  assert.strictEqual(trackerSuit.countRemainingInEffectiveSuit('heart', trumpInfo), heartOffDeckCount);
+  assert.strictEqual(trackerSuit.countRemainingInEffectiveSuit('TRUMP', trumpInfo), trumpDeckCount - 1);
+
+  // 防作弊：闲家传入 bottomCards 不得扣除；仅庄家才扣除已知底牌
+  const bottomCard = deck.find(c => c.suit === 'club' && c.value === 'K');
+  const idleTracker = hintAi.buildRemainingCardTracker([], [], trumpInfo, { isBanker: false, bottomCards: [bottomCard] });
+  const bankerTracker = hintAi.buildRemainingCardTracker([], [], trumpInfo, { isBanker: true, bottomCards: [bottomCard] });
+  assert.strictEqual(idleTracker.getRemainingCount(bottomCard), 3);
+  assert.strictEqual(bankerTracker.getRemainingCount(bottomCard), 2);
+});
+
+test('test_endgame_protect_bottom_multi_trick', () => {
+  const deck = rules.createDeck();
+  const trumpInfo = { trumpSuit: 'spade', currentLevel: '3' };
+  const hand = [
+    deck.find(c => c.id === '0BJ'),
+    deck.find(c => c.id === '0club6'),
+    deck.find(c => c.id === '0diamond4')
+  ];
+  assert.ok(hand.every(Boolean));
+  // 底牌 6 张共 25 分（庄家可见）
+  const visibleBottomIds = ['1heart10', '1clubK', '1club5', '1club8', '1club9', '1diamond7'];
+  const visibleBottom = visibleBottomIds.map(id => deck.find(c => c.id === id));
+  assert.ok(visibleBottom.every(Boolean));
+  const bottomPoints = visibleBottom.reduce((s, c) => s + rules.getCardScore(c.value), 0);
+  assert.strictEqual(bottomPoints, 25);
+  // 其他三家各 3 张，仅持红桃，确保保留大王可稳保最后一手
+  const otherIds = [
+    '0heartA', '1heartA', '2heartA',
+    '0heartK', '1heartK', '2heartK',
+    '0heartQ', '1heartQ', '2heartQ'
+  ];
+  const others = otherIds.map(id => deck.find(c => c.id === id));
+  assert.ok(others.every(Boolean));
+  const leadCard = deck.find(c => c.id === '0heart9');
+  const usedIds = new Set([...hand, ...visibleBottom, ...others, leadCard].map(c => c.id));
+  const playedCards = deck.filter(c => !usedIds.has(c.id));
+  const playedHistory = playedCards.map(c => ({
+    position: 'top',
+    leadSuit: '__main__',
+    leadIsMain: true,
+    cards: [c]
+  }));
+  const gs = {
+    ...trumpInfo,
+    idleScore: 110,
+    bankerPosition: 'bottom',
+    handCounts: { top: 3, left: 3, bottom: 3, right: 3 },
+    visibleBottomCards: visibleBottom,
+    playedHistory,
+    roundPlays: [{ position: 'left', cards: [leadCard] }]
+  };
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  assertLegalPlay(hand, hint.cardIds, gs);
+  assert.ok(hint.cardIds.length === 1 && hint.cardIds[0] !== '0BJ',
+    `庄家最后 3 手应垫废牌保留大王保底，实际出了 ${hint.cardIds.join(',')}`);
+  assert.ok(hint.cardIds[0] === '0diamond4' || hint.cardIds[0] === '0club6',
+    `应垫 ♦4 或 ♣6，实际出了 ${hint.cardIds.join(',')}`);
+});
+
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);
