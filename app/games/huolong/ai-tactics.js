@@ -3,10 +3,13 @@
  * 纯函数、无 DOM、无全局随机副作用；规则口径全部复用 rules.js / ai-belief.js。
  */
 const {
+  SUITS,
   VALUE_RANK,
   getCardScore,
   getCardPower,
-  getPlayType
+  getPlayType,
+  isMainCard,
+  getSuitForNthJoker
 } = require('./rules');
 const settlement = require('./settlement');
 const {
@@ -401,6 +404,240 @@ function hasOffSuitPair(handCards, trumpSuit, trumpRank) {
   return false;
 }
 
+function countJokers(handCards) {
+  let big = 0;
+  let small = 0;
+  for (const c of handCards) {
+    const nc = normalizeCard(c);
+    if (!nc) continue;
+    if (nc.jokerType === 'big' || nc.value === 'BJ') big++;
+    else if (nc.jokerType === 'small' || nc.value === 'SJ') small++;
+  }
+  return { big, small };
+}
+
+// 亮主/反主花色：index.js 口径 = 第 n 张大王后面的第一张非王牌（getSuitForNthJoker）
+function suitAfterNthBigJoker(handCards, n) {
+  try {
+    return getSuitForNthJoker({ hand: handCards }, n) || null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+/**
+ * Stage 91 Task 4：suitCallScore → CallPower(s) = T×4.5 + M×5.0 + P_trump×6.0 + S_short×4.5
+ * T = 大王 + 小王 + 级牌（主/副级牌，value===trumpRank）+ s 门非级牌张数（含 s 门 2）
+ * M = 2.0×大王 + 1.5×小王 + 1.4×主级牌 + 0.7×副级牌
+ * P_trump = 主对/主拖拉机数（王牌 + 级牌 + 2 + s 门牌中同 key 对子；s 门相邻对子链额外 +1）
+ * S_short = 张数<=2 的副牌花色数（级牌/常主 2 归主不计入该门张数）
+ * totalTrump = 若 s 为主花色时的实际主牌总数（isMainCard 口径，供"总主<5 且无王放弃"判定）
+ */
+function suitCallScore(handCards, suit, trumpRank) {
+  const cards = (Array.isArray(handCards) ? handCards : [])
+    .map(c => normalizeCard(c))
+    .filter(Boolean);
+  if (!suit || trumpRank === undefined || trumpRank === null) return null;
+  let bigJokers = 0;
+  let smallJokers = 0;
+  let rankMain = 0;
+  let rankSide = 0;
+  let suitNonRank = 0;
+  const trumpKeyCounts = new Map();
+  const sideSuitCounts = new Map();
+  for (const nc of cards) {
+    if (nc.jokerType === 'big' || nc.value === 'BJ') { bigJokers++; continue; }
+    if (nc.jokerType === 'small' || nc.value === 'SJ') { smallJokers++; continue; }
+    const k = `${nc.suit}|${nc.value}`;
+    trumpKeyCounts.set(k, (trumpKeyCounts.get(k) || 0) + 1);
+    if (nc.value === trumpRank) {
+      if (nc.suit === suit) rankMain++;
+      else rankSide++;
+      continue;
+    }
+    if (nc.suit === suit) suitNonRank++;
+    if (nc.value !== '2' && nc.suit !== suit) {
+      sideSuitCounts.set(nc.suit, (sideSuitCounts.get(nc.suit) || 0) + 1);
+    }
+  }
+
+  const T = bigJokers + smallJokers + rankMain + rankSide + suitNonRank;
+  const M = 2.0 * bigJokers + 1.5 * smallJokers + 1.4 * rankMain + 0.7 * rankSide;
+
+  let P = 0;
+  const suitPairRanks = [];
+  for (const [k, n] of trumpKeyCounts.entries()) {
+    if (n < 2) continue;
+    const [ks, kv] = k.split('|');
+    const isTrumpIfSuit = ks === suit || kv === trumpRank || kv === '2';
+    if (!isTrumpIfSuit) continue;
+    P += Math.floor(n / 2);
+    if (ks === suit) suitPairRanks.push(VALUE_RANK[kv] || 0);
+  }
+  if (bigJokers >= 2) P += Math.floor(bigJokers / 2);
+  if (smallJokers >= 2) P += Math.floor(smallJokers / 2);
+  const uniqRanks = Array.from(new Set(suitPairRanks.filter(r => r > 0))).sort((a, b) => a - b);
+  for (let i = 1; i < uniqRanks.length; i++) {
+    if (uniqRanks[i] === uniqRanks[i - 1] + 1) P += 1;
+  }
+
+  let S = 0;
+  for (const st of SUITS) {
+    if (st === suit) continue;
+    if ((sideSuitCounts.get(st) || 0) <= 2) S++;
+  }
+
+  let totalTrump = 0;
+  for (const nc of cards) {
+    if (isMainCard(nc, suit, trumpRank)) totalTrump++;
+  }
+
+  const callPower = T * 4.5 + M * 5.0 + P * 6.0 + S * 4.5;
+  return {
+    callPower,
+    T,
+    M,
+    P_trump: P,
+    S_short: S,
+    totalTrump,
+    bigJokers,
+    smallJokers
+  };
+}
+
+/**
+ * Stage 91 Task 4：叫主/反主期望决策（纯评估，不接线上入口；供 bot.js/index.js 后续接入与单测）。
+ * 源码口径核对（index.js handleDeclareJoker / tryBotAutoDeclareJoker）：
+ * - 亮主仅首局（isFirstGame），必须持有大王；花色 = 第 n 张大王后的第一张非王牌（非自由选花色）；
+ * - 同一玩家可递增亮牌（单变双变三）；其他玩家反亮需 2 张大王，且双大王叫牌后 canCounter=false；
+ * - 源码不存在"双王反无主"玩法（无无主模式），plan 中 sideMasters>=5 条款不适用，按源码省略。
+ * 门槛：首叫 CallPower>=48 且 T>=6（总主<5 且无王放弃）；自加固 CallPower>=52；
+ *       敌方所叫 CallPower>=54 果断反；对家所叫仅 CallPower>=68 且原花色 T_old<=3 才反
+ *       （T_old 为我方对原花色的 T 计数——唯一可从己方手牌计算的口径）。
+ * 座位约定：currentBid.seat 与 mySeat 必须同一索引口径（对家 = (mySeat+2)%4，两种物理座位编号均成立）。
+ */
+function evaluateBidOrCounter(hand, options = {}) {
+  const handCards = Array.isArray(hand) ? hand.filter(Boolean) : [];
+  const emptyResult = () => ({
+    action: 'none',
+    suit: null,
+    score: 0,
+    T: 0,
+    M: 0,
+    P_trump: 0,
+    S_short: 0,
+    totalTrump: 0,
+    reasons: []
+  });
+  if (options.enableBid === false) {
+    return { ...emptyResult(), reason: 'enableBid=false 已关闭叫反主评估' };
+  }
+  const trumpRank = options.trumpRank !== undefined && options.trumpRank !== null
+    ? options.trumpRank
+    : (options.currentLevel !== undefined && options.currentLevel !== null ? options.currentLevel : null);
+  if (!trumpRank || handCards.length === 0) {
+    return { ...emptyResult(), reason: '缺少级牌或手牌为空' };
+  }
+  const isDealerRound = options.isDealerRound !== undefined ? !!options.isDealerRound : true;
+  if (!isDealerRound) {
+    return { ...emptyResult(), reason: '非首局沿用上局主花色，不可亮主（index.js 口径）' };
+  }
+  const mySeat = normalizeSeat(options.mySeat);
+  const jokers = countJokers(handCards);
+  const currentBid = options.currentBid && typeof options.currentBid === 'object' ? options.currentBid : null;
+  const bidSeat = currentBid
+    ? normalizeSeat(currentBid.seat !== undefined ? currentBid.seat : currentBid.playerIdx)
+    : -1;
+
+  if (!currentBid || bidSeat < 0) {
+    if (jokers.big < 1) {
+      return { ...emptyResult(), reasons: ['无大王，无法亮牌（index.js handleDeclareJoker 口径）'] };
+    }
+    const suit = suitAfterNthBigJoker(handCards, 1);
+    const sc = suit ? suitCallScore(handCards, suit, trumpRank) : null;
+    if (!sc) {
+      return { ...emptyResult(), reasons: ['无法确定亮主花色（大王后无非王牌）'] };
+    }
+    const giveUp = sc.totalTrump < 5 && jokers.big + jokers.small === 0;
+    if (giveUp) {
+      return { action: 'hold', suit, score: sc.callPower, ...sc, reasons: ['该门总主<5 且无王，放弃'] };
+    }
+    if (sc.callPower >= 48 && sc.T >= 6) {
+      return {
+        action: 'bid',
+        suit,
+        score: sc.callPower,
+        ...sc,
+        reasons: [`CallPower=${sc.callPower.toFixed(1)}>=48 且 T=${sc.T}>=6，首叫亮主`]
+      };
+    }
+    return { action: 'hold', suit, score: sc.callPower, ...sc, reasons: ['CallPower<48 或 T<6，暂不亮主'] };
+  }
+
+  if (bidSeat === mySeat) {
+    if (Number(currentBid.jokerCount) === 1 && jokers.big >= 2) {
+      const suit2 = suitAfterNthBigJoker(handCards, 2) || currentBid.suit;
+      const sc = suitCallScore(handCards, suit2, trumpRank);
+      if (sc && sc.callPower >= 52) {
+        return {
+          action: 'strengthen',
+          suit: suit2,
+          score: sc.callPower,
+          ...sc,
+          reasons: [`自加固：CallPower=${sc.callPower.toFixed(1)}>=52，单变双锁叫`]
+        };
+      }
+      return {
+        action: 'hold',
+        suit: suit2,
+        score: sc ? sc.callPower : 0,
+        ...(sc || {}),
+        reasons: ['CallPower<52，暂不加固']
+      };
+    }
+    return { ...emptyResult(), reason: '无加固条件（非单主叫牌或无第 2 张大王）' };
+  }
+
+  if (jokers.big < 2) {
+    return { ...emptyResult(), reasons: ['反亮需 2 张大王（index.js 口径）'] };
+  }
+  if (Number(currentBid.jokerCount) >= 2) {
+    return { ...emptyResult(), reasons: ['当前为双大王叫牌，canCounter=false 不可反'] };
+  }
+  const mySuit = suitAfterNthBigJoker(handCards, 2);
+  const sc = mySuit ? suitCallScore(handCards, mySuit, trumpRank) : null;
+  if (!sc) {
+    return { ...emptyResult(), reasons: ['无法确定反主花色'] };
+  }
+  const partnerSeat = mySeat >= 0 ? (mySeat + 2) % 4 : -1;
+  const declarerIsPartner = partnerSeat >= 0 && bidSeat === partnerSeat;
+  if (declarerIsPartner) {
+    const tOldSc = suitCallScore(handCards, currentBid.suit, trumpRank);
+    const tOld = tOldSc ? tOldSc.T : 99;
+    if (sc.callPower >= 68 && tOld <= 3) {
+      return {
+        action: 'counter',
+        suit: mySuit,
+        score: sc.callPower,
+        ...sc,
+        tOld,
+        reasons: [`对家所叫但极强：CallPower=${sc.callPower.toFixed(1)}>=68 且原花色 T_old=${tOld}<=3，果断反`]
+      };
+    }
+    return { action: 'hold', suit: mySuit, score: sc.callPower, ...sc, tOld, reasons: ['对家所叫仅 CallPower>=68 且 T_old<=3 才反'] };
+  }
+  if (sc.callPower >= 54) {
+    return {
+      action: 'counter',
+      suit: mySuit,
+      score: sc.callPower,
+      ...sc,
+      reasons: [`敌方所叫：CallPower=${sc.callPower.toFixed(1)}>=54，果断反主`]
+    };
+  }
+  return { action: 'hold', suit: mySuit, score: sc.callPower, ...sc, reasons: ['敌方所叫但 CallPower<54，不反'] };
+}
+
 /**
  * 领出战术评分（等效桌面分）：
  * 长主清主 +14 / 主对或主拖拉机额外 +6；无未知主时领主 -8、副牌绝对顶张 +15；
@@ -470,17 +707,37 @@ function evaluateLeadTactics(candidateCards, hand, belief, ctx = {}) {
 
   if (myTrumps <= 3 && !candIsTrump) {
     if (candIsSideMaster && !(hasBeliefPool && remUnknownTrumps === 0)) score += 12;
-    if (mySeat >= 0 && candAllSameEff) {
-      const partnerSeat = (mySeat + 2) % 4;
-      const nextSeat = (mySeat + 1) % 4;
-      const voidSuits = b.voidSuits;
-      const partnerVoid = !!(voidSuits && voidSuits[partnerSeat] && voidSuits[partnerSeat].has(candSuit));
-      const nextVoid = !!(voidSuits && voidSuits[nextSeat] && voidSuits[nextSeat].has(candSuit));
-      if (partnerVoid && !nextVoid) {
-        const hasScore = cards.some(x => getCardScore(x.value) > 0);
-        const isLowNonScore = cards.every(x => getCardScore(x.value) === 0 && ((VALUE_RANK[x.value] || 0) > 0) && ((VALUE_RANK[x.value] || 0) <= VALUE_RANK['9']));
-        if (hasScore || isLowNonScore) score += 10;
-      }
+  }
+
+  // Stage 91 Task 4：队友垫牌双向协同（读 belief.behaviorCues；旧 +10 对家断门助攻并入此块避免双重计分）
+  // behaviorCues 形状：{ declinedRuffCount:{seat:n}, ledTrumpCount:{seat:n}, bidStrength:{seat:n}, discardedSuits:{seat:{suit:n}} }
+  const cues = b.behaviorCues;
+  if (cues && mySeat >= 0 && !candIsTrump && candAllSameEff) {
+    const partnerSeat = (mySeat + 2) % 4;
+    const nextSeat = (mySeat + 1) % 4;
+    const partnerSheds = cues.discardedSuits && cues.discardedSuits[partnerSeat]
+      ? cues.discardedSuits[partnerSeat]
+      : {};
+    const shedCount = Number(partnerSheds[candSuit]) || 0;
+    const vs = b.voidSuits;
+    const partnerVoid = !!(vs && vs[partnerSeat] && vs[partnerSeat].has(candSuit));
+    const partnerLikelyVoid = partnerVoid || shedCount >= 2;
+    const nextVoid = !!(vs && vs[nextSeat] && vs[nextSeat].has(candSuit));
+    const nextHasCards = b.handCounts ? (Number(b.handCounts[nextSeat]) || 0) > 0 : true;
+    const sideLeft = hasBeliefPool ? countRemainingInEffectiveSuit(b, candSuit, trumpSuit, trumpRank) > 0 : true;
+    const allSmallOrNoPoint = cards.every(x => {
+      const sc = getCardScore(x && x.value);
+      const r = VALUE_RANK[x && x.value] || 0;
+      return sc === 5 || (sc === 0 && r > 0 && r <= VALUE_RANK['9']);
+    });
+    // 长主需清主时助攻让位
+    const clearingTrumpFirst = myTrumps >= 5 && remUnknownTrumps > 0;
+    if (partnerLikelyVoid && !nextVoid && nextHasCards && sideLeft && allSmallOrNoPoint && !clearingTrumpFirst) {
+      score += 12;   // 领小分/无分小牌助攻对家主毙
+    }
+    if (!partnerVoid && shedCount > 0) {
+      const candAllTop = cards.every(x => isMasterVsBelief(x));
+      if (!candAllTop) score -= 8;   // 对家刚主动垫过该门副牌示弱 → 避免领该门非顶张
     }
   }
 
@@ -627,6 +884,9 @@ module.exports = {
   chooseOptimalBottom,
   evaluateLeadTactics,
   evaluateThrowRisk,
+  evaluateBidOrCounter,
+  suitCallScore,
+  countJokers,
   SPLIT_SIDE_SMALL_PAIR,
   SPLIT_HIGH_OR_TRUMP_PAIR,
   SPLIT_TRACTOR,

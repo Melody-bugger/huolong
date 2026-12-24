@@ -1700,7 +1700,7 @@ test('R2 collect 特征提取不含他人手牌且全为有限数值', () => {
   }
   for (const [key, val] of Object.entries(feats)) {
     if (key === 'features') {
-      assert.ok(Array.isArray(val) && val.length === 16, 'features 应为长度 16 的数组');
+      assert.ok(Array.isArray(val) && val.length === 24, 'features 应为长度 24 的数组（Stage 91 v2）');
       for (let i = 0; i < val.length; i++) {
         assert.ok(Number.isFinite(val[i]), `features[${i}] 应为有限数值`);
       }
@@ -1714,7 +1714,7 @@ test('R2 collect 特征提取不含他人手牌且全为有限数值', () => {
 
 const valueNet = require('../games/huolong/value-net');
 
-test('R3 value-net 16 维特征提取：长度 16、全部有限且在合理范围', () => {
+test('R3 value-net 24 维特征提取：长度 24、全部有限且在合理范围', () => {
   const feats = valueNet.extractStateFeatures({
     hand: [
       { suit: 'spade', value: 'A', isJoker: false },
@@ -1727,13 +1727,13 @@ test('R3 value-net 16 维特征提取：长度 16、全部有限且在合理范�
     knownVoidOppCount: 2, isNextLeaderMyTeam: 1
   });
   assert.strictEqual(feats.length, valueNet.FEATURE_COUNT);
+  assert.strictEqual(valueNet.FEATURE_COUNT, 24, 'Stage 91 v2 特征维度 24');
   for (let i = 0; i < feats.length; i++) {
     assert.ok(Number.isFinite(feats[i]), `特征[${i}](${valueNet.FEATURE_NAMES[i]}) 必须有限`);
-    assert.ok(feats[i] >= -0.1 && feats[i] <= 1.6, `特征[${i}](${valueNet.FEATURE_NAMES[i]}) 超出合理范围: ${feats[i]}`);
+    assert.ok(feats[i] >= -12 && feats[i] <= 12, `特征[${i}](${valueNet.FEATURE_NAMES[i]}) 超出合理范围: ${feats[i]}`);
   }
-  assert.strictEqual(feats[0], 1, 'isBankerTeam 应为 1');
-  assert.strictEqual(feats[12], 1, 'canReach120: 40+120>=120 应为 1');
-  assert.strictEqual(feats[15], 1, 'isNextLeaderMyTeam 应为 1');
+  assert.strictEqual(feats[0], 1, 'isBankerSide 应为 1');
+  assert.strictEqual(feats[19], 1, 'hasLeadControl 应为 1');
 });
 
 test('R3 v5-custom useC 回归：v5-custom 与 v5 在 hand=4 残局输出一致', () => {
@@ -1763,16 +1763,16 @@ test('R3 v5-custom useC 回归：v5-custom 与 v5 在 hand=4 残局输出一致'
 
 const trainModule = require('../scripts/train-huolong-value');
 
-test('R3 收尾 createModel 3 层结构：rows [32, 16, 1]，He(ReLU)/Xavier(Linear) 初始化', () => {
+test('R3 收尾 createModel 3 层结构：rows [64, 32, 1]，He(ReLU)/Xavier(Linear) 初始化', () => {
   const rng = (() => { let a = 99 | 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
-  const model = trainModule.createModel(16, rng);
+  const model = trainModule.createModel(valueNet.FEATURE_COUNT, rng);
   assert.strictEqual(model.layers.length, 3, '应有 3 层');
-  assert.strictEqual(model.layers[0].rows, 32);
-  assert.strictEqual(model.layers[1].rows, 16);
+  assert.strictEqual(model.layers[0].rows, 64);
+  assert.strictEqual(model.layers[1].rows, 32);
   assert.strictEqual(model.layers[2].rows, 1);
-  assert.strictEqual(model.layers[0].cols, 16);
-  assert.strictEqual(model.layers[1].cols, 32);
-  assert.strictEqual(model.layers[2].cols, 16);
+  assert.strictEqual(model.layers[0].cols, valueNet.FEATURE_COUNT);
+  assert.strictEqual(model.layers[1].cols, 64);
+  assert.strictEqual(model.layers[2].cols, 32);
   for (const layer of model.layers) {
     for (let i = 0; i < layer.w.length; i++) assert.ok(Number.isFinite(layer.w[i]), `w[${i}] 必须有限`);
     for (let i = 0; i < layer.b.length; i++) assert.ok(Number.isFinite(layer.b[i]), `b[${i}] 必须有限`);
@@ -1781,9 +1781,9 @@ test('R3 收尾 createModel 3 层结构：rows [32, 16, 1]，He(ReLU)/Xavier(Lin
 
 test('R3 收尾 backward 数值梯度验证：3 层 MLP 各层 w[0] 相对误差 < 1e-4', () => {
   const rng = (() => { let a = 55 | 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
-  const model = trainModule.createModel(16, rng);
-  const feats = new Float64Array(16);
-  for (let i = 0; i < 16; i++) feats[i] = (rng() - 0.5) * 2;
+  const model = trainModule.createModel(valueNet.FEATURE_COUNT, rng);
+  const feats = new Float64Array(valueNet.FEATURE_COUNT);
+  for (let i = 0; i < valueNet.FEATURE_COUNT; i++) feats[i] = (rng() - 0.5) * 2;
   const target = 0.15;
   const delta = 0.5;
   const eps = 1e-5;
@@ -1809,17 +1809,17 @@ test('R3 收尾 backward 数值梯度验证：3 层 MLP 各层 w[0] 相对误差
 
 test('R3 收尾 短训 5 步 loss 下降且权重非全零', () => {
   const rng = (() => { let a = 123 | 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
-  const model = trainModule.createModel(16, rng);
+  const model = trainModule.createModel(valueNet.FEATURE_COUNT, rng);
   const samples = [];
   for (let i = 0; i < 64; i++) {
-    const feats = new Array(16);
-    for (let j = 0; j < 16; j++) feats[j] = (rng() - 0.5) * 2;
-    samples.push({ features: feats, target: (rng() - 0.5) * 40, seed: i + 20000 });
+    const feats = new Array(valueNet.FEATURE_COUNT);
+    for (let j = 0; j < valueNet.FEATURE_COUNT; j++) feats[j] = (rng() - 0.5) * 2;
+    samples.push({ features: feats, target: (rng() - 0.5) * 0.8, seed: i + 20000 });
   }
   let totalLossBefore = 0;
   for (const s of samples) {
     const { output } = trainModule.forward(model, s.features);
-    const y = s.target / 110;
+    const y = s.target;
     const pred = Math.max(-1, Math.min(1, output));
     totalLossBefore += Math.abs(pred - y);
   }
@@ -1828,7 +1828,7 @@ test('R3 收尾 短训 5 步 loss 下降且权重非全零', () => {
   for (let step = 0; step < 5; step++) {
     const accumGrads = model.layers.map(l => ({ dw: new Array(l.w.length).fill(0), db: new Array(l.b.length).fill(0) }));
     for (const s of samples) {
-      const y = s.target / 110;
+      const y = s.target;
       const { activations } = trainModule.forward(model, s.features);
       const grads = trainModule.backward(model, activations, y, delta);
       for (let l = 0; l < model.layers.length; l++) {
@@ -1844,7 +1844,7 @@ test('R3 收尾 短训 5 步 loss 下降且权重非全零', () => {
   let totalLossAfter = 0;
   for (const s of samples) {
     const { output } = trainModule.forward(model, s.features);
-    const y = s.target / 110;
+    const y = s.target;
     const pred = Math.max(-1, Math.min(1, output));
     totalLossAfter += Math.abs(pred - y);
   }
@@ -1859,8 +1859,8 @@ test('R3 收尾 短训 5 步 loss 下降且权重非全零', () => {
 
 test('R3 收尾 predictValue 用内存 3 层模型推理：输出有限且在 [-110, 110]，1000 次性能 < 0.05ms/次', () => {
   const rng = (() => { let a = 88 | 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
-  const model = trainModule.createModel(16, rng);
-  const memModel = { ...model, inputDim: 16, featMeans: new Array(16).fill(0), featStds: new Array(16).fill(1) };
+  const model = trainModule.createModel(valueNet.FEATURE_COUNT, rng);
+  const memModel = { ...model, inputDim: valueNet.FEATURE_COUNT, featMeans: new Array(valueNet.FEATURE_COUNT).fill(0), featStds: new Array(valueNet.FEATURE_COUNT).fill(1) };
   const feats = valueNet.extractStateFeatures({
     hand: [{ suit: 'spade', value: 'A', isJoker: false }],
     trumpSuit: 'spade', currentLevel: '3',
@@ -1881,10 +1881,10 @@ test('R3 收尾 predictValue 用内存 3 层模型推理：输出有限且在 [-
 
 test('R3 收尾 predictValue 带 featMeans/featStds 与训练脚本 forward 对齐（误差 < 1e-3）', () => {
   const rng = (() => { let a = 77 | 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
-  const model = trainModule.createModel(16, rng);
-  const featMeans = new Array(16).fill(0);
-  const featStds = new Array(16).fill(1);
-  for (let i = 0; i < 16; i++) { featMeans[i] = rng() * 0.5; featStds[i] = 0.2 + rng() * 0.3; }
+  const model = trainModule.createModel(valueNet.FEATURE_COUNT, rng);
+  const featMeans = new Array(valueNet.FEATURE_COUNT).fill(0);
+  const featStds = new Array(valueNet.FEATURE_COUNT).fill(1);
+  for (let i = 0; i < valueNet.FEATURE_COUNT; i++) { featMeans[i] = rng() * 0.5; featStds[i] = 0.2 + rng() * 0.3; }
   const modelWithStats = { ...model, featMeans: featMeans.map(v => Math.round(v * 1e4) / 1e4), featStds: featStds.map(v => Math.round(v * 1e4) / 1e4) };
   const rawFeats = valueNet.extractStateFeatures({
     hand: [{ suit: 'spade', value: 'A', isJoker: false }, { suit: 'heart', value: 'K', isJoker: false }],
@@ -2400,6 +2400,52 @@ test('test_no_follow_A_with_A', () => {
   assert.deepStrictEqual(partnerHint.cardIds, ['0spade10']);
 });
 
+// Stage 91 审计修复③：补「♠AA 跟 ♠AA」与「副级牌同点先出为大」显式断言（原仅单张 A 场景）
+test('test_pair_and_side_rank_same_power_first_played_wins', () => {
+  const trumpInfo = { trumpSuit: 'spade', currentLevel: '3' };
+
+  // ③-1：♠AA 跟 ♠AA —— 同点对子先出为大（三副牌单门仅 3 张，对子场景用合成牌对象断言比较原语与墩判定）
+  const sA1 = { id: '0spadeA', suit: 'spade', value: 'A', isJoker: false };
+  const sA2 = { id: '1spadeA', suit: 'spade', value: 'A', isJoker: false };
+  const sA3 = { id: '2spadeA', suit: 'spade', value: 'A', isJoker: false };
+  const sA4 = { id: '3spadeA', suit: 'spade', value: 'A', isJoker: false };
+  const leadPair = [sA1, sA2];
+  const followPair = [sA3, sA4];
+  assert.strictEqual(rules.getPlayType(leadPair), 2, '♠AA 为对子牌型');
+  assert.strictEqual(hintAi.comparePlay(followPair, leadPair, { ...trumpInfo, leadCards: leadPair }), 0,
+    '♠AA 跟 ♠AA 同牌力：comparePlay === 0（先出为大）');
+  assert.strictEqual(hintAi.strictlyBeats(followPair, leadPair, { ...trumpInfo, leadCards: leadPair }), false,
+    '♠AA 跟 ♠AA：后出对子不严格压制先出对子');
+  const winnerPair = aiPimc.findTrickWinner([
+    { seat: 0, cards: leadPair },
+    { seat: 2, cards: followPair }
+  ], 'spade', '3');
+  assert.strictEqual(winnerPair && winnerPair.seat, 0, '♠AA 跟 ♠AA：墩归先出座位 0');
+  const winnerPairReversed = aiPimc.findTrickWinner([
+    { seat: 2, cards: followPair },
+    { seat: 0, cards: leadPair }
+  ], 'spade', '3');
+  assert.strictEqual(winnerPairReversed && winnerPairReversed.seat, 2, '♠AA 跟 ♠AA：互换座位后仍先出者胜');
+
+  // ③-2：副级牌同点先出为大 —— ♦3 与 ♣3 同为副级牌（power 7000），同点不互压、先出为大
+  const deck = rules.createDeck();
+  const d3 = deck.filter(c => c.suit === 'diamond' && c.value === '3')[0];
+  const c3 = deck.filter(c => c.suit === 'club' && c.value === '3')[0];
+  const h3 = deck.filter(c => c.suit === 'heart' && c.value === '3')[0];
+  assert.strictEqual(aiBelief.getEffSuit(d3, 'spade', '3'), 'TRUMP', '♦3 副级牌归 TRUMP');
+  assert.strictEqual(rules.getCardPower(d3, 'spade', '3'), rules.getCardPower(c3, 'spade', '3'), '♦3 与 ♣3 同牌力 7000');
+  assert.strictEqual(hintAi.comparePlay([c3], [d3], { ...trumpInfo, leadCards: [d3] }), 0,
+    '♦3 领出后 ♣3 跟牌：副级牌同点 comparePlay === 0（先出为大）');
+  assert.strictEqual(hintAi.strictlyBeats([c3], [d3], { ...trumpInfo, leadCards: [d3] }), false,
+    '副级牌同点：后出者不严格压制先出者');
+  const winnerSideRank = aiPimc.findTrickWinner([
+    { seat: 1, cards: [d3] },
+    { seat: 3, cards: [c3] },
+    { seat: 0, cards: [h3] }
+  ], 'spade', '3');
+  assert.strictEqual(winnerSideRank && winnerSideRank.seat, 1, '三家连出 ♦3/♣3/♥3 副级牌：墩归先出座位 1');
+});
+
 test('test_ruff_for_partner_void_suit', () => {
   const trumpInfo = { trumpSuit: 'spade', currentLevel: '3' };
   const partnerVoidHistory = [
@@ -2823,6 +2869,268 @@ test('test_pimc_endgame_multi_trick_and_fallback', () => {
   const elapsedLag = Date.now() - t0;
   assert.strictEqual(resLag, null, 'eventLoopLagMs=100 立即返回 null');
   assert.ok(elapsedLag < 15, `高负载降级应立即返回 <15ms，实际 ${elapsedLag}ms`);
+});
+
+// ===================== Stage 91 Task 6：7 组确定性单测 =====================
+const s91FlatPlayed = (deck, usedCards, reserve) => {
+  const usedIds = new Set(usedCards.map(c => c.id));
+  const rest = deck.filter(c => !usedIds.has(c.id));
+  const keep = Math.max(0, Math.floor(Number(reserve) || 0));
+  return rest.slice(keep).map((c, i) => ({ seat: [0, 1, 3][i % 3], cards: [c] }));
+};
+
+test('test_audit_no_double_counting_and_pair_A_follow', () => {
+  // (1) 对手 ♠AA 我方 ♠AA+♠44：同点对子先出为大，不拿 ♠AA 跟（不能用同牌力对子硬跟）
+  const A1 = { id: 'A1', suit: 'spade', value: 'A', isJoker: false };
+  const A2 = { id: 'A2', suit: 'spade', value: 'A', isJoker: false };
+  const A3 = { id: 'A3', suit: 'spade', value: 'A', isJoker: false };
+  const A4 = { id: 'A4', suit: 'spade', value: 'A', isJoker: false };
+  const F1 = { id: 'F1', suit: 'spade', value: '4', isJoker: false };
+  const F2 = { id: 'F2', suit: 'spade', value: '4', isJoker: false };
+  const h4 = { id: 'h4', suit: 'heart', value: '4', isJoker: false };
+  const c7 = { id: 'c7', suit: 'club', value: '7', isJoker: false };
+  const d8 = { id: 'd8', suit: 'diamond', value: '8', isJoker: false };
+  const hand = [A3, A4, F1, F2, h4, c7, d8];
+  const gsPairA = {
+    trumpSuit: 'club', currentLevel: '3', idleScore: 40, bankerPosition: 'left',
+    handCounts: { top: 7, left: 7, bottom: 7, right: 7 },
+    roundPlays: [{ position: 'right', cards: [A1, A2] }], playedHistory: []
+  };
+  const resPairA = bot.getHintCards({ hand, position: 'bottom' }, gsPairA, { isVip: true });
+  assertLegalPlay(hand, resPairA.cardIds, gsPairA);
+  assert.deepStrictEqual(resPairA.cardIds.slice().sort(), ['F1', 'F2'], '对手 ♠AA 领出时持 ♠AA+♠44 应出 ♠44 而不拿 ♠AA 硬跟');
+
+  // (2) 无新旧双计：s90 战术开启且 legacyLeadBonus=false 时旧 V3 清主(+12)/V2 递刀(+8) 归零；
+  //     默认行为保持现状（默认 === 显式 true）
+  const deck = rules.createDeck();
+  const bigJ = (n) => deck.filter(c => c.jokerType === 'big')[n];
+  const smallJ = deck.filter(c => c.jokerType === 'small')[0];
+  const spades = deck.filter(c => c.suit === 'spade').slice(0, 8);
+  const leadHand = [bigJ(0), bigJ(1), smallJ, ...spades];
+  const leadGs = {
+    trumpSuit: 'spade', currentLevel: '3', idleScore: 0, bankerPosition: 'top',
+    handCounts: { top: 11, left: 11, bottom: 11, right: 11 }, roundPlays: [], playedHistory: []
+  };
+  const resDefault = hintAi.computeVipHint({ hand: leadHand, position: 'bottom' }, leadGs, { isVip: true, algoVersion: 'v5' });
+  const resOn = hintAi.computeVipHint({ hand: leadHand, position: 'bottom' }, leadGs, { isVip: true, algoVersion: 'v5', legacyLeadBonus: true });
+  const resOff = hintAi.computeVipHint({ hand: leadHand, position: 'bottom' }, leadGs, { isVip: true, algoVersion: 'v5', legacyLeadBonus: false });
+  assert.deepStrictEqual(resDefault.cardIds, resOn.cardIds, 'legacyLeadBonus 默认 true 与显式 true 行为一致（不改默认）');
+  assert.notDeepStrictEqual(resDefault.cardIds, resOff.cardIds, 'legacyLeadBonus=false 时旧清主重叠项归零，决策应变化（消融开关生效）');
+});
+
+test('test_belief_mid_trick_card_conservation', () => {
+  const deck = rules.createDeck();
+  for (const bankerView of [false, true]) {
+    for (const curLen of [1, 2, 3]) {
+      const mySeat = 0;
+      const bankerSeat = bankerView ? 0 : 1;
+      const myHand = deck.slice(0, 6);
+      const bottom = deck.slice(156, 162);
+      const ids = new Set([...myHand, ...bottom].map(c => c.id));
+      const poolCards = deck.filter(c => !ids.has(c.id));
+      const histTrick = [0, 1, 2, 3].map((i) => ({ seat: i, cards: [poolCards[i]] }));
+      const curCards = poolCards.slice(4, 4 + curLen).map((c, i) => ({ seat: (i + 1) % 4, cards: [c] }));
+      const belief = aiBelief.buildBeliefState({
+        mySeat, myHand, bankerSeat, bottomCards: bankerView ? bottom : null,
+        playedHistory: [histTrick], currentTrick: curCards,
+        trumpSuit: 'spade', trumpRank: '3', callHistory: [], handCounts: [6, 0, 0, 0]
+      });
+      const poolSum = Object.values(belief.remainingPool).reduce((a, b) => a + b, 0);
+      assert.strictEqual(poolSum, belief.remainingTotal, `curLen=${curLen} banker=${bankerView}: remainingTotal 与池和一致`);
+      const expected = 162 - myHand.length - 4 - curLen - (bankerView ? 6 : 0);
+      assert.strictEqual(poolSum, expected, `curLen=${curLen} banker=${bankerView}: 半墩守恒 pool=${poolSum} expected=${expected}`);
+      assert.ok(!belief.playedHistoryKeys.slice(-curLen).includes(-1));
+    }
+  }
+  // 半墩 playedHistory 已含 currentTrick 时严禁重复扣减：含也不多扣（与不含时池一致）
+  const deck2 = rules.createDeck();
+  const myHand2 = deck2.slice(0, 4);
+  const used2 = new Set(myHand2.map(c => c.id));
+  const rest2 = deck2.filter(c => !used2.has(c.id));
+  const p0 = { seat: 1, cards: [rest2[0]] };
+  const p1 = { seat: 2, cards: [rest2[1]] };
+  const cur = [{ seat: 3, cards: [rest2[2]] }];
+  const bA = aiBelief.buildBeliefState({ mySeat: 0, myHand: myHand2, bankerSeat: 1, bottomCards: null, playedHistory: [p0, p1, cur[0]], currentTrick: cur, trumpSuit: 'spade', trumpRank: '3', callHistory: [], handCounts: [4, 0, 0, 0] });
+  const bB = aiBelief.buildBeliefState({ mySeat: 0, myHand: myHand2, bankerSeat: 1, bottomCards: null, playedHistory: [p0, p1], currentTrick: cur, trumpSuit: 'spade', trumpRank: '3', callHistory: [], handCounts: [4, 0, 0, 0] });
+  assert.strictEqual(bA.remainingTotal, bB.remainingTotal, 'playedHistory 已含 currentTrick 与未含时池口径一致（不重复扣减）');
+  assert.strictEqual(bA.remainingTotal, 162 - 4 - 3, '半墩 1 张只扣一次（共 3 张已出）');
+});
+
+test('test_belief_bayesian_reweighting', () => {
+  const deck = rules.createDeck();
+  const myHand = [stage90Card(deck, 'spade', 'A'), stage90Card(deck, 'heart', 'K'), stage90Card(deck, 'club', '9'), stage90Card(deck, 'diamond', '5'), stage90Card(deck, 'spade', 'K'), stage90Card(deck, 'heart', '6')];
+  const t1 = { plays: [
+    { seat: 1, cards: [stage90Card(deck, 'heart', '5')] },
+    { seat: 2, cards: [stage90Card(deck, 'club', '4')] },
+    { seat: 3, cards: [stage90Card(deck, 'heart', 'A')] },
+    { seat: 0, cards: [stage90Card(deck, 'heart', 'K', 1)] }
+  ] };
+  // t1: 领 ♥5 副牌、seat2 断门垫 ♣4、赢家 seat3 ♥A（seat2 敌方）→ 总墩分 5+0+0+10=15 → declinedRuff[2]+1
+  // t2b: 领 ♥9 副牌、桌面已有分 ≥10（♥10）、seat2 断门垫 ♣8、赢家 seat1 ♥J（seat2 敌方）→ declinedRuff[2]+1
+  const t2b = { plays: [
+    { seat: 3, cards: [stage90Card(deck, 'heart', '9')] },
+    { seat: 0, cards: [stage90Card(deck, 'heart', '10')] },
+    { seat: 1, cards: [stage90Card(deck, 'heart', 'J')] },
+    { seat: 2, cards: [stage90Card(deck, 'club', '8')] }
+  ] };
+  const playedHistory = [t1, t2b, ...s91FlatPlayed(deck, [...myHand, ...t1.plays.flatMap(p => p.cards), ...t2b.plays.flatMap(p => p.cards)], 15)];
+  const belief = aiBelief.buildBeliefState({
+    mySeat: 0, myHand, playedHistory, currentTrick: [],
+    bankerSeat: 1, bottomCards: null, trumpSuit: 'spade', trumpRank: '3',
+    callHistory: [], handCounts: [6, 3, 3, 3]
+  });
+  assert.strictEqual(belief.behaviorCues.declinedRuffCount[2], 2, '连 2 次 15 分（桌面≥10 分）副牌墩断门弃毙 → declinedRuffCount[2]=2');
+  const manySmall = [stage90Card(deck, 'spade', '4'), stage90Card(deck, 'spade', '5'), stage90Card(deck, 'spade', '6'), stage90Card(deck, 'spade', '7'), stage90Card(deck, 'spade', '8')];
+  const world5 = { 0: [], 1: [], 2: manySmall, 3: [] };
+  const world0 = { 0: [], 1: [], 2: [stage90Card(deck, 'spade', '2')], 3: [] };
+  const log5 = aiBelief.scoreWorldLikelihood(world5, [], belief, {});
+  const log0 = aiBelief.scoreWorldLikelihood(world0, [], belief, {});
+  assert.ok(log0 > log5, `无小主世界似然 > 有 5 小主世界：log0=${log0.toFixed(4)} log5=${log5.toFixed(4)}`);
+  const weighted = aiBelief.sampleWeightedWorlds(belief, { count: 12, rng: makeStage90Rng(20261224) });
+  assert.ok(weighted.length >= 2, 'sampleWeightedWorlds 返回世界');
+  const wSum = weighted.reduce((s, w) => s + w.weight, 0);
+  const wMin = Math.min(...weighted.map(w => w.weight));
+  assert.ok(Math.abs(wSum - 1) < 1e-6, `权重和 = 1±1e-6，实际 ${wSum}`);
+  assert.ok(wMin > 0, `ESS 保护：最小权重非 0，实际 ${wMin}`);
+});
+
+test('test_pimc_point_safe_rank_equivalence', () => {
+  const card = (suit, value, n = 0) => ({ suit, value, id: `eq${suit}${value}${n}` });
+  const trumpInfo = { trumpSuit: 'heart', trumpRank: '3' };
+  const world = (hand) => ({
+    hands: { 0: [card('spade', 'K')], 1: [card('club', '4')], 2: [card('diamond', '4')], 3: [] },
+    mySeat: 3, currentTrick: [], hand
+  });
+  const r6 = aiPimc.pruneEquivalentMoves([[card('spade', '6')], [card('spade', '7')]], world([card('spade', '6'), card('spade', '7')]), trumpInfo);
+  assert.strictEqual(r6.length, 1, '♠6/♠7 0 分同花色无中间牌 → 合并为 1 个');
+  assert.strictEqual(r6[0][0].value, '6', '保留牌力最小 ♠6');
+  const r5 = aiPimc.pruneEquivalentMoves([[card('spade', '5')], [card('spade', '6')]], world([card('spade', '5'), card('spade', '6')]), trumpInfo);
+  assert.strictEqual(r5.length, 2, '♠5(5 分) 与 ♠6(0 分) 不合并');
+  const r10 = aiPimc.pruneEquivalentMoves([[card('spade', '10')], [card('spade', '7')]], world([card('spade', '10'), card('spade', '7')]), trumpInfo);
+  assert.strictEqual(r10.length, 2, '♠10(10 分) 与 ♠7(0 分) 不合并');
+});
+
+test('test_pimc_tt_threshold_invariance', () => {
+  const card = stage90Card;
+  const deck = rules.createDeck();
+  const myHand = [card(deck, 'spade', '4'), card(deck, 'spade', '5'), card(deck, 'club', '4'), card(deck, 'diamond', '4')];
+  const bottomCards = [card(deck, 'diamond', '6'), card(deck, 'diamond', '9'), card(deck, 'club', '5'), card(deck, 'club', '8'), card(deck, 'club', '9'), card(deck, 'club', 'J')];
+  const spadeQ = card(deck, 'spade', 'Q');
+  const dist = {
+    0: [card(deck, 'spade', 'A'), card(deck, 'heart', '4'), card(deck, 'heart', '6'), card(deck, 'heart', '8')],
+    1: [card(deck, 'spade', '2'), card(deck, 'heart', '3'), card(deck, 'heart', '7')],
+    3: [card(deck, 'spade', 'K'), card(deck, 'heart', 'J'), card(deck, 'diamond', '7'), card(deck, 'diamond', '8')]
+  };
+  const used = [...myHand, ...bottomCards, spadeQ, ...Object.values(dist).flat()];
+  const playedHistory = s91FlatPlayed(deck, used, 0);
+  const belief = aiBelief.buildBeliefState({
+    mySeat: 2, myHand, playedHistory, currentTrick: [{ seat: 1, cards: [spadeQ] }],
+    bankerSeat: 2, bottomCards, trumpSuit: 'spade', trumpRank: '5', callHistory: null,
+    handCounts: [4, 3, 4, 4]
+  });
+  for (const seat of [0, 1, 3]) belief.knownCards[seat] = dist[seat].map(c => ({ seat, card: c, key: `${c.suit}|${c.value}` }));
+  const legalPlays = [{ cards: [myHand[0]], utility: 2 }, { cards: [myHand[1]], utility: 1 }];
+  const mk = (base) => ({
+    mySeat: 2, bankerSeat: 2, hand: myHand, legalPlays, belief, handCounts: [4, 3, 4, 4], bottomCount: 6,
+    currentTrick: [{ seat: 1, cards: [spadeQ] }], trumpSuit: 'spade', trumpRank: '5',
+    baseIdleScore: base, eventLoopLagMs: 0, enablePimc: true, lastTrickMult: 1, rng: makeStage90Rng(20261224)
+  });
+  const res100 = aiPimc.solvePimc(mk(100));
+  const res20 = aiPimc.solvePimc(mk(20));
+  assert.ok(res100 && res20 && res100.worldsUsed >= 2 && res20.worldsUsed >= 2, '两个 base 均出解');
+  assert.ok(res100.tt.probes > 0 && res100.tt.hits > 0, `TT 命中：probes=${res100.tt.probes} hits=${res100.tt.hits}`);
+  assert.ok(Math.abs(res100.chosenStats.deltaMean - res20.chosenStats.deltaMean) < 1e-9,
+    `delta 不随 baseIdleScore 变化：100→${res100.chosenStats.deltaMean} 20→${res20.chosenStats.deltaMean}`);
+  // 门槛只在根层：U100 - U20 = -(tierDelta(100+δ)-tierDelta(20+δ))×50（庄家根 → −U_idle）。
+  const delta = res100.chosenStats.deltaMean;
+  const tierDiff = aiPimc.tierDelta(100 + delta) - aiPimc.tierDelta(20 + delta);
+  const expectedDiff = -tierDiff * 50;
+  assert.ok(Math.abs((res100.chosenStats.mean - res20.chosenStats.mean) - expectedDiff) < 1e-6,
+    `门槛差符合预期：U100-U20=${(res100.chosenStats.mean - res20.chosenStats.mean).toFixed(3)} 期望=${expectedDiff}`);
+  assert.ok(tierDiff >= 1 && res100.chosenStats.mean < res20.chosenStats.mean, '100 分时跨入更高门槛档（更守住 120 线）');
+});
+
+test('test_bid_and_counter_bid_decision', () => {
+  const card = stage90Card;
+  const deck = rules.createDeck();
+  const weakHand = [
+    card(deck, 'joker', 'BJ'),
+    card(deck, 'spade', '5'), card(deck, 'spade', '6'), card(deck, 'spade', '7'),
+    card(deck, 'heart', '4'), card(deck, 'heart', '9'),
+    card(deck, 'diamond', '4'), card(deck, 'diamond', '9'),
+    card(deck, 'club', '4'), card(deck, 'club', '9')
+  ];
+  const weakRes = aiTactics.evaluateBidOrCounter(weakHand, { trumpRank: '3', mySeat: 1, isDealerRound: true });
+  assert.strictEqual(weakRes.action, 'hold', `弱单主不亮：CallPower=${weakRes.score}`);
+  const strongAnte = [
+    card(deck, 'joker', 'BJ'), card(deck, 'joker', 'BJ', 1), card(deck, 'joker', 'SJ'),
+    card(deck, 'heart', 'A'), card(deck, 'heart', 'A', 1), card(deck, 'heart', 'K'), card(deck, 'heart', 'K', 1),
+    card(deck, 'heart', '3'), card(deck, 'heart', '5'), card(deck, 'heart', '6'), card(deck, 'heart', '7'),
+    card(deck, 'heart', '8'), card(deck, 'heart', '9'), card(deck, 'heart', '10'),
+    card(deck, 'diamond', '3'), card(deck, 'club', '3')
+  ];
+  const strongRes = aiTactics.evaluateBidOrCounter(strongAnte, {
+    trumpRank: '3', mySeat: 1, isDealerRound: true,
+    currentBid: { seat: 0, suit: 'club', jokerCount: 1 }
+  });
+  assert.strictEqual(strongRes.action, 'counter', `强双主反敌：CallPower=${strongRes.score}`);
+  // bot 适配路径：enableBid=true 时走 evaluateBidOrCounterForBot
+  assert.strictEqual(typeof bot.evaluateBidOrCounterForBot, 'function', 'bot 导出叫反主适配器');
+  const botDecide = bot.evaluateBidOrCounterForBot({ hand: weakHand, position: 'bottom' }, { currentLevel: '3', declarer: null, enableBid: true });
+  assert.ok(botDecide && botDecide.action === 'hold', 'bot 适配器弱单主不亮');
+});
+
+test('test_value_net_v2_and_mid_pimc_budget', () => {
+  const card = stage90Card;
+  // v2 输出 [-1,1] 无 NaN（predictUnitValue），闲家传/不传 bottomCards 输出一致
+  const rng = (() => { let a = 202 | 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
+  const model = { ...trainModule.createModel(valueNet.FEATURE_COUNT, rng), inputDim: valueNet.FEATURE_COUNT, featureMeans: undefined };
+  model.featMeans = new Array(valueNet.FEATURE_COUNT).fill(0);
+  model.featStds = new Array(valueNet.FEATURE_COUNT).fill(1);
+  const st = env.reset(7);
+  const bankerView = env.getView(st, 'top');
+  const bankerFeats = valueNet.extractStateFeatures(valueNet.buildFeatureContext(bankerView, { remainingOutsideScore: 120 }));
+  assert.strictEqual(bankerFeats.length, 24);
+  const outBanker = valueNet.predictValue(bankerFeats, model);
+  assert.ok(Number.isFinite(outBanker), 'predictValue 有限');
+  const unitBanker = valueNet.predictUnitValue(bankerFeats, model);
+  assert.ok(Number.isFinite(unitBanker) && unitBanker >= -1 && unitBanker <= 1, `v2 输出 [-1,1] 无 NaN：${unitBanker}`);
+  const idleView = env.getView(st, 'left');
+  const idleNoBottom = valueNet.extractStateFeatures(valueNet.buildFeatureContext(idleView, {}));
+  const idleWithBottom = valueNet.extractStateFeatures(valueNet.buildFeatureContext({ ...idleView, bottomCards: st.bottomCards, visibleBottomCards: null }, {}));
+  assert.deepStrictEqual(Array.from(idleNoBottom), Array.from(idleWithBottom), '闲家传/不传 bottomCards 特征输出一致（防作弊隔离）');
+  const modelMeta = valueNet.loadValueModel();
+  if (modelMeta) {
+    assert.strictEqual(modelMeta.version, 2, 'value-model.json version:2');
+    assert.strictEqual(modelMeta.featureDim, 24, 'value-model.json featureDim:24');
+  }
+  // 12 手中局 PIMC ≤60ms，eventLoopLagMs=40 跳过返回 null
+  const deck = rules.createDeck();
+  const myHand = [
+    card(deck, 'heart', '2'), card(deck, 'heart', '3'), card(deck, 'heart', '4'),
+    card(deck, 'spade', '5'), card(deck, 'spade', '6'), card(deck, 'spade', '7'),
+    card(deck, 'club', '8'), card(deck, 'club', '9'), card(deck, 'diamond', 'J'),
+    card(deck, 'diamond', 'Q'), card(deck, 'spade', 'K'), card(deck, 'club', '10')
+  ];
+  const curCard = card(deck, 'heart', '6');
+  const playedHistory = s91FlatPlayed(deck, [...myHand, curCard], 41);
+  const belief = aiBelief.buildBeliefState({
+    mySeat: 0, myHand, playedHistory, currentTrick: [{ seat: 1, cards: [curCard] }],
+    bankerSeat: 2, bottomCards: null, trumpSuit: 'spade', trumpRank: '5', callHistory: [],
+    handCounts: [12, 11, 12, 12]
+  });
+  const legalPlays = [{ cards: [myHand[0]], utility: 3 }, { cards: [myHand[1]], utility: 2 }, { cards: [myHand[2]], utility: 1 }];
+  const base = {
+    mySeat: 0, bankerSeat: 2, hand: myHand, legalPlays, belief, handCounts: [12, 11, 12, 12], bottomCount: 6,
+    currentTrick: [{ seat: 1, cards: [curCard] }], trumpSuit: 'spade', trumpRank: '5',
+    baseIdleScore: 80, eventLoopLagMs: 0, lastTrickMult: 1, rng: makeStage90Rng(91)
+  };
+  const t0 = Date.now();
+  const midRes = aiPimc.solveMidPimc(base);
+  const elapsed = Date.now() - t0;
+  assert.ok(midRes && midRes.worldsUsed >= 2, '12 手中局 PIMC 出解');
+  assert.ok(elapsed <= 60, `12 手中局 PIMC 耗时 <=60ms，实际 ${elapsed}ms`);
+  assert.strictEqual(aiPimc.solveMidPimc({ ...base, eventLoopLagMs: 40 }), null, 'eventLoopLagMs=40 跳过返回 null');
 });
 
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

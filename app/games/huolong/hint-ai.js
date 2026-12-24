@@ -422,9 +422,24 @@ function resolveStage90Flags(gs, options) {
   const gsT = gs && gs.enableTactics !== undefined ? gs.enableTactics : undefined;
   const optP = options && options.enablePimc !== undefined ? options.enablePimc : undefined;
   const gsP = gs && gs.enablePimc !== undefined ? gs.enablePimc : undefined;
+  // 审计修复②：领出侧旧 V2 递刀(+8)/V3 清主(+12) 与新 evaluateLeadTactics 概念重叠的消融开关；
+  // 默认 true 保持现状（不改默认行为）；s90 战术开启时可显式传 false 归零旧重叠项，由 benchmark 消融验证后 Task 7 定默认
+  const optL = options && options.legacyLeadBonus !== undefined ? options.legacyLeadBonus : undefined;
+  const gsL = gs && gs.legacyLeadBonus !== undefined ? gs.legacyLeadBonus : undefined;
+  // Stage 91 消融开关：贝叶斯加权 / 等价剪枝+TT / 中局 2-Trick PIMC / 叫反主评估，默认 true，显式 false 可关
+  const pickOpt = (key) => {
+    const o = options && options[key] !== undefined ? options[key] : undefined;
+    const g = gs && gs[key] !== undefined ? gs[key] : undefined;
+    return o !== undefined ? !!o : (g !== undefined ? !!g : true);
+  };
   return {
     enableTactics: optT !== undefined ? !!optT : (gsT !== undefined ? !!gsT : true),
-    enablePimc: optP !== undefined ? !!optP : (gsP !== undefined ? !!gsP : true)
+    enablePimc: optP !== undefined ? !!optP : (gsP !== undefined ? !!gsP : true),
+    legacyLeadBonus: optL !== undefined ? !!optL : (gsL !== undefined ? !!gsL : true),
+    enableBayesian: pickOpt('enableBayesian'),
+    enableEquivTt: pickOpt('enableEquivTt'),
+    enableMidPimc: pickOpt('enableMidPimc'),
+    enableBid: pickOpt('enableBid')
   };
 }
 
@@ -489,9 +504,14 @@ function buildStage90Belief(player, gs, memory) {
   const canonicalHistory = canonicalTricksFromHistory(Array.isArray(gs.playedHistory) ? gs.playedHistory : []);
   const currentTrick = canonicalCurrentTrick(gs.roundPlays);
   let bottomCards = null;
+  let publicBottomCards = null;
   if (mySeat === bankerSeat) {
     if (Array.isArray(gs.bottomCards)) bottomCards = gs.bottomCards;
     else if (Array.isArray(gs.visibleBottomCards)) bottomCards = gs.visibleBottomCards;
+  } else if (Array.isArray(gs.visibleBottomCards) && gs.visibleBottomCards.length > 0) {
+    // 审计修复⑤：底牌含大王时全员可见（rules.bottomCardsClientPayload：hasBig → bottomVisible），
+    // 闲家将公开明牌消费入信念未知池（信息增益；真实 bottomCards 仍严格隔离）
+    publicBottomCards = gs.visibleBottomCards;
   }
   const belief = aiBelief.buildBeliefState({
     mySeat,
@@ -500,6 +520,7 @@ function buildStage90Belief(player, gs, memory) {
     currentTrick,
     bankerSeat,
     bottomCards,
+    publicBottomCards,
     trumpSuit: gs.trumpSuit,
     trumpRank: rank,
     callHistory: Array.isArray(gs.callHistory) ? gs.callHistory : null,
@@ -657,7 +678,12 @@ function buildPublicMemory(player, gs) {
     } else if (pos === player.position) {
       seatHandCounts[pos] = hand.length;
     } else {
-      seatHandCounts[pos] = Math.max(0, hand.length - (actedThisRound.has(pos) ? 1 : 0));
+      // 审计修复④：兜底估算按本墩首出张数扣减——对子/三张按扣 1 张会产生 1-2 张误差，
+      // 导致假想调用方 PIMC 的 remainingPool 守恒校验失败被静默关闭
+      const leadPlayLen = roundPlays.length > 0 && roundPlays[0] && Array.isArray(roundPlays[0].cards)
+        ? Math.max(1, roundPlays[0].cards.length)
+        : 1;
+      seatHandCounts[pos] = Math.max(0, hand.length - (actedThisRound.has(pos) ? leadPlayLen : 0));
     }
   }
 
@@ -2062,6 +2088,11 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
   }
   const legacySplitPenalty = splitPenalty;
   const s90Tactics = !!(stage90 && stage90.enableTactics);
+  // 审计修复②：legacyLeadBonus 消融开关——仅 s90 战术开启时允许归零旧领出侧重叠项（V2 递刀 +8 / V3 清主 +12），
+  // 保护 v1~v4 纯旧启发式路径不受开关影响；默认（未传或 true）保持现状，不改默认行为
+  const legacyLeadActive = !s90Tactics
+    ? true
+    : (stage90 && stage90.legacyLeadBonus !== undefined ? !!stage90.legacyLeadBonus : true);
   let stage90SplitAdjust = 0;
   if (s90Tactics) {
     splitPenalty = 0;
@@ -2278,7 +2309,8 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
         else utility -= cardSpendCost * 0.65;
       }
       // V3：绝顶主牌对子/三张高效率清主（一轮抽干对手多张主牌）
-      if (useV3 && oppsWithTrump > 0 && cards.length >= 2 && beatInfo.isMasterCard && trumpCountInHand >= 8 && !needKouDiProtect) {
+      // 审计修复②：与 ai-tactics.evaluateLeadTactics 长主清主概念重叠，s90 开启且 legacyLeadBonus=false 时归零（消融）
+      if (legacyLeadActive && useV3 && oppsWithTrump > 0 && cards.length >= 2 && beatInfo.isMasterCard && trumpCountInHand >= 8 && !needKouDiProtect) {
         utility += 12;
       }
       // V3：闲家中前盘（手牌 > 10 张）保留大小王控场与止损，避免单张大/小王当普通清主牌消耗
@@ -2288,7 +2320,8 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
     }
 
     // V2 递刀喂对家毙：对家已断该副牌且仍有主牌时，领出 0 分副牌喂对家毙
-    if (useV2 && !effIsMain && cardScore === 0) {
+    // 审计修复②：与 ai-tactics.evaluateLeadTactics 对家断门助攻概念重叠，s90 开启且 legacyLeadBonus=false 时归零（消融）
+    if (legacyLeadActive && useV2 && !effIsMain && cardScore === 0) {
       const partnerPos = getPartnerPos(player.position);
       const partnerVoidSuit = !!(partnerPos && memory.knownVoids[partnerPos] && memory.knownVoids[partnerPos].has(effBucket));
       const partnerVoidMain = !!(partnerPos && memory.knownVoids[partnerPos] && memory.knownVoids[partnerPos].has('__main__'));
@@ -3357,6 +3390,11 @@ function computeVipHint(player, gs, options = {}) {
   const stage90Eval = {
     enableTactics: enableStage90Tactics,
     enablePimc: enableStage90Pimc,
+    legacyLeadBonus: stage90Switches.legacyLeadBonus,
+    enableBayesian: stage90Switches.enableBayesian,
+    enableEquivTt: stage90Switches.enableEquivTt,
+    enableMidPimc: stage90Switches.enableMidPimc,
+    enableBid: stage90Switches.enableBid,
     belief: stage90Belief,
     urgency: stage90Urgency,
     mySeat: stage90Seats.mySeat,
@@ -3412,18 +3450,19 @@ function computeVipHint(player, gs, options = {}) {
   // 线上/调用方思考预算（VIP 18ms、机器人 8ms、基准可传更大值），供 PIMC 与旧残局逻辑共用
   const maxThinkBudget = Number.isFinite(Number(options && options.maxThinkMs)) ? Number(options.maxThinkMs) : MAX_THINK_MS;
 
-  // Stage 90 残局 PIMC：hand<=6 且 enablePimc 时先尝试新求解器；null 时回退既有残局逻辑
+  // Stage 90/91 残局 PIMC：hand<=8（7~8 手扩深）且 enablePimc 时先尝试新求解器；null 时回退既有残局逻辑
   let stage90PimcResult = null;
-  if (enableStage90Pimc && hand.length <= 6 && evaluated.length >= 2 && stage90Belief) {
+  let stage90PimcMode = null;
+  const lagRaw = gs.eventLoopLagMs !== undefined
+    ? gs.eventLoopLagMs
+    : (options.eventLoopLagMs !== undefined ? options.eventLoopLagMs : 0);
+  if (enableStage90Pimc && hand.length <= aiPimc.PIMC_MAX_HAND && evaluated.length >= 2 && stage90Belief) {
     const topWrappers = evaluated.slice(0, aiPimc.PIMC_MAX_CANDIDATES).map(item => ({
       cards: item.cand.cards,
       utility: item.utility,
       evalItem: item
     }));
     if (topWrappers.length >= 2) {
-      const lagRaw = gs.eventLoopLagMs !== undefined
-        ? gs.eventLoopLagMs
-        : (options.eventLoopLagMs !== undefined ? options.eventLoopLagMs : 0);
       const pimcRes = aiPimc.solvePimc({
         mySeat: stage90Seats.mySeat,
         bankerSeat: stage90Seats.bankerSeat,
@@ -3431,7 +3470,11 @@ function computeVipHint(player, gs, options = {}) {
         legalPlays: topWrappers,
         belief: stage90Belief,
         handCounts: stage90Belief.handCounts,
-        bottomCount: stage90Belief.bottomCount || 6,
+        // 审计修复⑤：底牌公开（含大王）时 belief.bottomCount=0，不能再用 || 6 兜底（会把已知底牌当成未知池）
+        bottomCount: Number.isFinite(Number(stage90Belief.bottomCount))
+          ? Math.max(0, Math.floor(Number(stage90Belief.bottomCount)))
+          : 6,
+        knownBottomPoints: stage90Belief.publicBottom ? stage90Belief.publicBottomPoints : undefined,
         currentTrick: canonicalCurrentTrick(gs.roundPlays).map(p => ({ seat: p.seat, cards: p.cards })),
         trumpSuit: gs.trumpSuit,
         trumpRank: gs.trumpRank !== undefined && gs.trumpRank !== null ? gs.trumpRank : gs.currentLevel,
@@ -3439,10 +3482,66 @@ function computeVipHint(player, gs, options = {}) {
         eventLoopLagMs: lagRaw,
         maxThinkMs: maxThinkBudget,
         enablePimc: enableStage90Pimc,
+        enableBayesian: stage90Switches.enableBayesian,
+        enableEquivTt: stage90Switches.enableEquivTt,
         lastTrickMult: aiPimc.LAST_TRICK_BOTTOM_MULT
       });
       if (pimcRes && pimcRes.chosen && pimcRes.chosen.evalItem && pimcRes.worldsUsed >= 2) {
         stage90PimcResult = pimcRes;
+        stage90PimcMode = 'endgame';
+      }
+    }
+  }
+  // Stage 91 中局 2-Trick 截断加权 PIMC：9<=hand<=16 && legalPlays>=2 && enableMidPimc!==false && lag<30ms
+  // 融合方式（有界校正）：以启发式效用为主，mid PIMC RobustScore 均值中心化归一后按幅度 MID_PIMC_BLEND_AMP 回调效用，再由主流程排序选择
+  const MID_PIMC_BLEND_AMP = 2;
+  if (!stage90PimcResult && enableStage90Pimc && stage90Switches.enableMidPimc
+    && hand.length >= aiPimc.MID_PIMC.HAND_MIN && hand.length <= aiPimc.MID_PIMC.HAND_MAX
+    && evaluated.length >= 2 && stage90Belief) {
+    const midWrappers = evaluated.slice(0, aiPimc.MID_PIMC.TOP_K).map(item => ({
+      cards: item.cand.cards,
+      utility: item.utility,
+      evalItem: item
+    }));
+    if (midWrappers.length >= 2) {
+      const midRes = aiPimc.solveMidPimc({
+        mySeat: stage90Seats.mySeat,
+        bankerSeat: stage90Seats.bankerSeat,
+        hand,
+        legalPlays: midWrappers,
+        belief: stage90Belief,
+        handCounts: stage90Belief.handCounts,
+        bottomCount: Number.isFinite(Number(stage90Belief.bottomCount))
+          ? Math.max(0, Math.floor(Number(stage90Belief.bottomCount)))
+          : 6,
+        currentTrick: canonicalCurrentTrick(gs.roundPlays).map(p => ({ seat: p.seat, cards: p.cards })),
+        trumpSuit: gs.trumpSuit,
+        trumpRank: gs.trumpRank !== undefined && gs.trumpRank !== null ? gs.trumpRank : gs.currentLevel,
+        baseIdleScore: Number(gs.idleScore) || 0,
+        eventLoopLagMs: lagRaw,
+        enableMidPimc: stage90Switches.enableMidPimc,
+        enableBayesian: stage90Switches.enableBayesian,
+        lastTrickMult: aiPimc.LAST_TRICK_BOTTOM_MULT
+      });
+      if (midRes && midRes.chosen && Array.isArray(midRes.candidates) && midRes.worldsUsed >= 2) {
+        const midCands = midRes.candidates.filter(c => c && c.item && c.item.evalItem && Number.isFinite(c.score));
+        if (midCands.length >= 2) {
+          let sum = 0;
+          for (const c of midCands) sum += c.score;
+          const meanScore = sum / midCands.length;
+          let maxAbs = 0;
+          for (const c of midCands) maxAbs = Math.max(maxAbs, Math.abs(c.score - meanScore));
+          if (maxAbs > 1e-6) {
+            const optBlend = Number(options && options.midPimcBlend);
+            const blendAmp = Number.isFinite(optBlend) ? optBlend : MID_PIMC_BLEND_AMP;
+            for (const c of midCands) {
+              const centered = (c.score - meanScore) / maxAbs;
+              c.item.evalItem.utility += centered * blendAmp;
+            }
+            evaluated.sort((a, b) => b.utility - a.utility);
+            stage90PimcMode = 'mid';
+          }
+        }
       }
     }
   }
@@ -3549,6 +3648,7 @@ function computeVipHint(player, gs, options = {}) {
     remainingOutsideScore: memory.remainingOutsideScore,
     knownVoidHits: best.beatInfo.knownVoidHits,
     rolloutWorlds: pimc.worldsUsed,
+    pimcMode: stage90PimcMode,
     isMasterCard: best.beatInfo.isMasterCard,
     partnerNoScoreSignal: !!best.partnerNoScoreSignal,
     lastOppHasScoreProb: Math.round(clamp(0, 100, (best.lastOppHasScoreProb || 0) * 100)),

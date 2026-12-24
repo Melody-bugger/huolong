@@ -269,6 +269,173 @@ function extractKnownCards(callHistory, trumpRank, mySeat, playedKeysBySeat) {
   return out;
 }
 
+function maxCardPowerIn(cards, trumpSuit, trumpRank) {
+  let max = -Infinity;
+  for (const c of cards) {
+    const nc = normalizeCard(c);
+    if (!nc) continue;
+    const p = getCardPower(nc, trumpSuit, trumpRank);
+    if (p > max) max = p;
+  }
+  return max === -Infinity ? 0 : max;
+}
+
+// 与 ai-pimc.findTrickWinner 同口径的墩赢家判定（同牌力先出为大），返回赢家座位
+function findTrickWinnerSeat(plays, trumpSuit, trumpRank) {
+  if (!Array.isArray(plays) || plays.length === 0) return null;
+  const lead = plays[0];
+  const leadCards = Array.isArray(lead.cards) ? lead.cards : [];
+  if (leadCards.length === 0) return null;
+  const leadEff = getEffSuit(leadCards[0], trumpSuit, trumpRank);
+  let winner = {
+    seat: lead.seat,
+    type: getPlayType(leadCards),
+    isMain: leadEff === 'TRUMP',
+    power: maxCardPowerIn(leadCards, trumpSuit, trumpRank)
+  };
+  for (let i = 1; i < plays.length; i++) {
+    const p = plays[i];
+    if (!p || !Array.isArray(p.cards) || p.cards.length === 0) continue;
+    const cEff = getEffSuit(p.cards[0], trumpSuit, trumpRank);
+    const cIsMain = cEff === 'TRUMP';
+    const cType = getPlayType(p.cards);
+    if (cType === 0) continue;
+    const cPower = maxCardPowerIn(p.cards, trumpSuit, trumpRank);
+    const canCompete = cIsMain || (!winner.isMain && cEff === leadEff);
+    if (!canCompete) continue;
+    const wins = (cIsMain && !winner.isMain) ||
+      (cType > winner.type) ||
+      (cType === winner.type && cPower > winner.power);
+    if (wins) winner = { seat: p.seat, type: cType, isMain: cIsMain, power: cPower };
+  }
+  return winner.seat;
+}
+
+/**
+ * Stage 91 Task 2：贝叶斯行为后验线索（behaviorCues）。
+ * - declinedRuffCount：领出副牌、桌面已有分>=10 或总墩分>=15、最大者是 seat 敌方、seat 断门却垫副牌未主毙 → +1
+ * - ledTrumpCount：seat 主动领出主牌且后续墩出现过副牌（非被迫只剩主牌）→ +1
+ * - bidStrength：callHistory 亮单主 +1、双主/反主 +2
+ * - discardedSuits[seat][suit]：断门垫牌时主动垫某门副牌小张（2/3/4/6/7/8/9 无分）计数
+ */
+function computeBehaviorCues(tricks, callHistory, mySeat, trumpSuit, trumpRank) {
+  const declinedRuffCount = { 0: 0, 1: 0, 2: 0, 3: 0 };
+  const ledTrumpCount = { 0: 0, 1: 0, 2: 0, 3: 0 };
+  const bidStrength = { 0: 0, 1: 0, 2: 0, 3: 0 };
+  const discardedSuits = { 0: {}, 1: {}, 2: {}, 3: {} };
+  try {
+    if (Array.isArray(callHistory)) {
+      for (const entry of callHistory) {
+        if (!entry || typeof entry !== 'object') continue;
+        const seatRaw = entry.seat !== undefined ? entry.seat
+          : (entry.playerIndex !== undefined ? entry.playerIndex
+            : (entry.playerIdx !== undefined ? entry.playerIdx
+              : (entry.position !== undefined ? entry.position : entry.caller)));
+        const seat = normalizeSeat(seatRaw);
+        if (seat < 0 || seat === mySeat) continue;
+        let jokerCount = Number.isFinite(Number(entry.jokerCount)) ? Math.max(0, Math.floor(Number(entry.jokerCount))) : 0;
+        if (Array.isArray(entry.cards) && entry.cards.length > 0) {
+          let bigs = 0;
+          for (const c of entry.cards) {
+            const nc = normalizeCard(c);
+            if (nc && (nc.jokerType === 'big' || nc.value === 'BJ')) bigs++;
+          }
+          if (bigs > 0) jokerCount = Math.max(jokerCount, bigs);
+        } else if (entry.card) {
+          const nc = normalizeCard(entry.card);
+          if (nc && (nc.jokerType === 'big' || nc.value === 'BJ')) jokerCount = Math.max(jokerCount, 1);
+        } else {
+          const v = entry.rank !== undefined ? entry.rank : (entry.value !== undefined ? entry.value : entry.cardValue);
+          if (v === 'BJ' || v === 'big') jokerCount = Math.max(jokerCount, 1);
+        }
+        if (jokerCount >= 2) bidStrength[seat] += 2;
+        else if (jokerCount === 1) bidStrength[seat] += 1;
+      }
+    }
+
+    const trickScoreOf = (plays) => {
+      let sum = 0;
+      for (const p of plays) {
+        if (!p || !Array.isArray(p.cards)) continue;
+        for (const c of p.cards) {
+          const nc = normalizeCard(c);
+          if (nc) sum += getCardScore(nc.value);
+        }
+      }
+      return sum;
+    };
+
+    for (let t = 0; t < tricks.length; t++) {
+      const plays = tricks[t];
+      if (!Array.isArray(plays) || plays.length === 0) continue;
+      const lead = plays[0];
+      const leadCards = Array.isArray(lead.cards) ? lead.cards.filter(Boolean) : [];
+      if (leadCards.length === 0) continue;
+      const leadSuit = getEffSuit(leadCards[0], trumpSuit, trumpRank);
+      if (!leadSuit) continue;
+      const leadIsTrump = leadSuit === 'TRUMP';
+      const isComplete = plays.length >= 4;
+      const trickTotal = trickScoreOf(plays);
+      const winnerSeat = isComplete ? findTrickWinnerSeat(plays, trumpSuit, trumpRank) : null;
+
+      if (leadIsTrump && lead.seat !== mySeat) {
+        let showsSideLater = false;
+        for (let t2 = t + 1; t2 < tricks.length && !showsSideLater; t2++) {
+          for (const p of tricks[t2]) {
+            if (!p || p.seat !== lead.seat || !Array.isArray(p.cards)) continue;
+            for (const c of p.cards) {
+              const eff = getEffSuit(c, trumpSuit, trumpRank);
+              if (eff && eff !== 'TRUMP') { showsSideLater = true; break; }
+            }
+            if (showsSideLater) break;
+          }
+        }
+        if (showsSideLater) ledTrumpCount[lead.seat] += 1;
+      }
+
+      let pointsBefore = 0;
+      for (let i = 0; i < plays.length; i++) {
+        const p = plays[i];
+        const cards = Array.isArray(p.cards) ? p.cards.filter(Boolean) : [];
+        if (i > 0 && p.seat !== mySeat && cards.length > 0) {
+          let hasTrump = false;
+          let hasLead = false;
+          for (const c of cards) {
+            const eff = getEffSuit(c, trumpSuit, trumpRank);
+            if (eff === 'TRUMP') hasTrump = true;
+            else if (eff === leadSuit) hasLead = true;
+          }
+          const isDiscard = !hasTrump && !hasLead;
+          if (isDiscard) {
+            for (const c of cards) {
+              const nc = normalizeCard(c);
+              if (!nc) continue;
+              const eff = getEffSuit(nc, trumpSuit, trumpRank);
+              if (!eff || eff === 'TRUMP' || eff === leadSuit) continue;
+              if (getCardScore(nc.value) !== 0) continue;
+              if (!DISCOUNT_VALUES.has(nc.value)) continue;
+              discardedSuits[p.seat][nc.suit] = (discardedSuits[p.seat][nc.suit] || 0) + 1;
+            }
+            if (!leadIsTrump && isComplete && winnerSeat !== null && winnerSeat !== p.seat) {
+              const partnerOfSeat = (p.seat + 2) % 4;
+              const winnerIsEnemy = winnerSeat !== partnerOfSeat;
+              const juicy = pointsBefore >= 10 || trickTotal >= 15;
+              if (juicy && winnerIsEnemy) declinedRuffCount[p.seat] += 1;
+            }
+          }
+        }
+        for (const c of cards) {
+          const nc = normalizeCard(c);
+          if (nc) pointsBefore += getCardScore(nc.value);
+        }
+      }
+    }
+  } catch (_e) {
+    // 线索计算失败不影响信念主流程
+  }
+  return { declinedRuffCount, ledTrumpCount, bidStrength, discardedSuits };
+}
+
 function buildBeliefState(params = {}) {
   const {
     mySeat: rawMySeat,
@@ -277,6 +444,7 @@ function buildBeliefState(params = {}) {
     currentTrick,
     bankerSeat: rawBankerSeat,
     bottomCards,
+    publicBottomCards,
     trumpSuit,
     trumpRank,
     callHistory,
@@ -292,6 +460,10 @@ function buildBeliefState(params = {}) {
   const myHandCards = Array.isArray(myHand) ? myHand.filter(Boolean) : [];
   const isBankerView = mySeat >= 0 && mySeat === bankerSeat;
   const safeBottom = isBankerView && Array.isArray(bottomCards) ? bottomCards.filter(Boolean) : null;
+  // 审计修复⑤：底牌含大王时全员可见（rules.bottomCardsClientPayload 口径）——公开明牌供任意座位消费入未知池（防作弊红线只禁真实 bottomCards，公开底牌合法）
+  const publicBottom = !isBankerView && Array.isArray(publicBottomCards) && publicBottomCards.length > 0
+    ? publicBottomCards.filter(Boolean)
+    : null;
 
   const poolCounts = new Map(DECK_INFO.counts);
   const seenIds = new Set();
@@ -316,7 +488,26 @@ function buildBeliefState(params = {}) {
     for (const c of safeBottom) consumeCardFromPool(poolCounts, c, seenIds);
   }
 
+  let publicBottomConsumed = 0;
+  let publicBottomPoints = 0;
+  if (publicBottom) {
+    for (const c of publicBottom) {
+      if (!c) continue;
+      if (c.id) {
+        if (seenIds.has(c.id)) continue;
+        seenIds.add(c.id);
+      }
+      const key = cardKey(c);
+      if (!key || !poolCounts.has(key) || poolCounts.get(key) <= 0) continue;
+      poolCounts.set(key, Math.max(0, poolCounts.get(key) - 1));
+      const nc = normalizeCard(c);
+      publicBottomConsumed++;
+      publicBottomPoints += nc ? getCardScore(nc.value) : 0;
+    }
+  }
+
   const tricks = extractTricks(playedHistory, currentTrick);
+  const behaviorCues = computeBehaviorCues(tricks, callHistory, mySeat, trumpSuit, rank);
 
   const voidSuits = createSeatSets();
   const noPairSuits = createSeatSets();
@@ -442,7 +633,11 @@ function buildBeliefState(params = {}) {
     currentLevel: rank !== undefined ? rank : null,
     myHand: myHandCards.slice(),
     bottomCards: safeBottom ? safeBottom.map(c => ({ ...c })) : null,
-    bottomCount: DEFAULT_BOTTOM_COUNT,
+    bottomCount: isBankerView
+      ? DEFAULT_BOTTOM_COUNT
+      : Math.max(0, DEFAULT_BOTTOM_COUNT - publicBottomConsumed),
+    publicBottom: publicBottomConsumed > 0,
+    publicBottomPoints,
     deckCount: DECK_INFO.total,
     deckCopiesPerKey: deckCopiesPerKey(),
     remainingPool,
@@ -455,6 +650,7 @@ function buildBeliefState(params = {}) {
     handCounts: normalizedHandCounts,
     playedHistoryKeys: histKeys,
     tricksAnalyzed: tricks.length,
+    behaviorCues,
     isBankerView
   };
 }
@@ -848,12 +1044,203 @@ function sampleWorldHands(belief, options = {}) {
   }
 }
 
+function clampRange(v, lo, hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+function isMasterTrumpCard(card, trumpSuit, trumpRank) {
+  return getCardPower(card, trumpSuit, trumpRank) >= 6000;
+}
+
+/**
+ * Stage 91 Task 2：单个采样世界的行为后验对数似然 logW。
+ * ① declinedRuffCount[s]>0 → -0.45×count×max(0, t_small_s-1)（t_small=世界 s 主牌数-大主数）
+ * ② ledTrumpCount[s]+bidStrength[s]>0 → +0.25×sum×clamp(t_s-t̄,-4,4)（t̄=剩余未知主牌按手牌数比例期望）
+ * ③ discardedSuits[s][suit]>0 且世界给 s 该门 A 或完整对 → 每张 A/每对 -0.35
+ * simBottom（仅闲家视角）：每大小王/主级牌 -2.5、每副级牌 -1.5、每副 A -0.6；
+ * worldHands[bankerSeat] 因埋底产生 1 门副牌绝门 +0.55。
+ */
+function scoreWorldLikelihood(worldHands, simBottom, belief, ctx = {}) {
+  try {
+    if (!belief || typeof belief !== 'object' || !worldHands) return 0;
+    const info = resolveTrumpInfo(belief, ctx.trumpSuit, ctx.trumpRank);
+    const trumpSuit = info.trumpSuit;
+    const trumpRank = info.trumpRank;
+    const cues = belief.behaviorCues && typeof belief.behaviorCues === 'object'
+      ? belief.behaviorCues
+      : { declinedRuffCount: {}, ledTrumpCount: {}, bidStrength: {}, discardedSuits: {} };
+    const mySeat = normalizeSeat(belief.mySeat);
+    const bankerSeat = normalizeSeat(belief.bankerSeat);
+    const handCounts = normalizeHandCounts(belief.handCounts || ctx.handCounts);
+    const isIdleView = mySeat >= 0 && mySeat !== bankerSeat;
+
+    let unknownTrumpTotal = 0;
+    let unknownTotalAll = 0;
+    for (const [key, count] of poolEntries(belief)) {
+      if (!count || count <= 0) continue;
+      unknownTotalAll += count;
+      const tpl = DECK_INFO.templates.get(key);
+      if (tpl && getEffSuit(tpl, trumpSuit, trumpRank) === 'TRUMP') unknownTrumpTotal += count;
+    }
+    const bottomCount = isIdleView ? Math.max(0, Math.floor(Number(belief.bottomCount) || 0)) : 0;
+    const handDenom = Math.max(1, unknownTotalAll - bottomCount);
+    const tbarCache = {};
+    const tbarOf = (s) => {
+      if (tbarCache[s] === undefined) tbarCache[s] = unknownTrumpTotal * (handCounts[s] || 0) / handDenom;
+      return tbarCache[s];
+    };
+
+    let logW = 0;
+    for (let s = 0; s < 4; s++) {
+      if (s === mySeat) continue;
+      const seatHand = Array.isArray(worldHands[s]) ? worldHands[s] : [];
+      let tS = 0;
+      let tSmall = 0;
+      const sideKeyCounts = new Map();
+      for (const c of seatHand) {
+        const nc = normalizeCard(c);
+        if (!nc) continue;
+        const eff = getEffSuit(nc, trumpSuit, trumpRank);
+        if (eff === 'TRUMP') {
+          tS++;
+          if (!isMasterTrumpCard(nc, trumpSuit, trumpRank)) tSmall++;
+        } else {
+          const k = `${nc.suit}|${nc.value}`;
+          sideKeyCounts.set(k, (sideKeyCounts.get(k) || 0) + 1);
+        }
+      }
+      const dr = Number(cues.declinedRuffCount && cues.declinedRuffCount[s]) || 0;
+      if (dr > 0) logW += -0.45 * dr * Math.max(0, tSmall - 1);
+      const lt = Number(cues.ledTrumpCount && cues.ledTrumpCount[s]) || 0;
+      const bs = Number(cues.bidStrength && cues.bidStrength[s]) || 0;
+      const sum = lt + bs;
+      if (sum > 0) logW += 0.25 * sum * clampRange(tS - tbarOf(s), -4, 4);
+      const ds = cues.discardedSuits && cues.discardedSuits[s];
+      if (ds) {
+        for (const suit of Object.keys(ds)) {
+          if (!(Number(ds[suit]) > 0)) continue;
+          for (const [k, n] of sideKeyCounts.entries()) {
+            const keySuit = k.split('|')[0];
+            if (keySuit !== suit) continue;
+            const keyVal = k.split('|')[1];
+            if (getEffSuit({ suit: keySuit, value: keyVal }, trumpSuit, trumpRank) === 'TRUMP') continue;
+            if (keyVal === 'A') logW += -0.35 * n;
+            else if (n >= 2) logW += -0.35 * Math.floor(n / 2);
+          }
+        }
+      }
+    }
+
+    if (isIdleView && Array.isArray(simBottom) && simBottom.length > 0) {
+      for (const c of simBottom) {
+        const nc = normalizeCard(c);
+        if (!nc) continue;
+        if (nc.isJoker || nc.jokerType) { logW += -2.5; continue; }
+        const eff = getEffSuit(nc, trumpSuit, trumpRank);
+        if (eff === 'TRUMP') {
+          if (nc.value === trumpRank && nc.suit === trumpSuit) logW += -2.5;
+          else if (nc.value === trumpRank) logW += -1.5;
+          continue;
+        }
+        if (nc.value === 'A') logW += -0.6;
+      }
+      if (bankerSeat >= 0 && bankerSeat !== mySeat && Array.isArray(worldHands[bankerSeat])) {
+        const bankerHand = worldHands[bankerSeat];
+        const suitHas = {};
+        for (const c of bankerHand) {
+          const nc = normalizeCard(c);
+          if (!nc) continue;
+          const eff = getEffSuit(nc, trumpSuit, trumpRank);
+          if (eff && eff !== 'TRUMP') suitHas[eff] = true;
+        }
+        const bottomSuits = {};
+        for (const c of simBottom) {
+          const nc = normalizeCard(c);
+          if (!nc) continue;
+          const eff = getEffSuit(nc, trumpSuit, trumpRank);
+          if (eff && eff !== 'TRUMP') bottomSuits[eff] = true;
+        }
+        for (const suit of Object.keys(bottomSuits)) {
+          if (!suitHas[suit]) logW += 0.55;
+        }
+      }
+    }
+    return Number.isFinite(logW) ? logW : 0;
+  } catch (_e) {
+    return 0;
+  }
+}
+
+/**
+ * Stage 91 Task 2：按行为后验加权采样多个世界。
+ * 归一化防退化：M=max(logW)；p̃_w=exp(clamp(logW_w-M,-6,0))；p_w=p̃/Σp̃（ESS 保护）。
+ * 返回 [{worldHands, simBottom, bottom, weight, logW}]。
+ */
+function sampleWeightedWorlds(belief, options = {}) {
+  const out = [];
+  try {
+    if (!belief || typeof belief !== 'object') return out;
+    const count = Math.max(1, Math.floor(Number(options.count) || 8));
+    const rng = normalizeRng(options.rng);
+    const bayesian = options.bayesian !== false;
+    const worlds = [];
+    for (let i = 0; i < count; i++) {
+      let world = null;
+      try {
+        world = sampleWorldHands(belief, {
+          mySeat: options.mySeat,
+          bankerSeat: options.bankerSeat,
+          handCounts: options.handCounts,
+          bottomCount: options.bottomCount,
+          rng
+        });
+      } catch (_e) {
+        world = null;
+      }
+      if (world) worlds.push(world);
+    }
+    if (worlds.length === 0) return out;
+    const scored = worlds.map((world) => {
+      const idleView = world.perspective === 'idle';
+      const simBottom = idleView && Array.isArray(world.bottom) ? world.bottom : null;
+      const logW = bayesian ? scoreWorldLikelihood(world.hands, simBottom, belief, {}) : 0;
+      return { world, simBottom, logW };
+    });
+    let maxLog = -Infinity;
+    for (const it of scored) if (it.logW > maxLog) maxLog = it.logW;
+    if (!Number.isFinite(maxLog)) maxLog = 0;
+    let sumT = 0;
+    const tails = scored.map((it) => {
+      const t = Math.exp(clampRange(it.logW - maxLog, -6, 0));
+      sumT += t;
+      return t;
+    });
+    for (let i = 0; i < scored.length; i++) {
+      const w = sumT > 0 ? tails[i] / sumT : 1 / scored.length;
+      out.push({
+        worldHands: scored[i].world.hands,
+        simBottom: scored[i].simBottom,
+        bottom: Array.isArray(scored[i].world.bottom) ? scored[i].world.bottom : [],
+        weight: w,
+        logW: scored[i].logW,
+        fallback: !!scored[i].world.fallback
+      });
+    }
+    return out;
+  } catch (_e) {
+    return out;
+  }
+}
+
 module.exports = {
   buildBeliefState,
   countRemainingHigherCards,
   countRemainingHigherPair,
   countRemainingInEffectiveSuit,
   sampleWorldHands,
+  scoreWorldLikelihood,
+  sampleWeightedWorlds,
+  computeBehaviorCues,
   getEffSuit,
   normalizeSeat,
   normalizeCard,

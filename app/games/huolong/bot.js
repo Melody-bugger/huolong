@@ -208,11 +208,50 @@ function getHintCards(player, gs, options = {}) {
 }
 
 /**
+ * Stage 91 Task 4/5：把 index.js 的叫主/反主状态适配为 ai-tactics.evaluateBidOrCounter 输入（纯评估，不改状态）。
+ * 源码口径（index.js handleDeclareJoker / tryBotAutoDeclareJoker）：
+ * - 首叫：无 gs.declarer；自己入参（不区分自己/对家反亮——index.js 调用前已拦截同队/同 declarer，故此处按敌方处理）。
+ * - 反主：gs.declarer 存在时只可能是敌方反亮（需 2 张大王），currentBid.suit / jokerCount 取 declarer 记录。
+ */
+function evaluateBidOrCounterForBot(player, gs) {
+  const hand = (player && Array.isArray(player.hand)) ? player.hand : [];
+  if (!gs || hand.length === 0) return null;
+  const posOrder = ['top', 'left', 'bottom', 'right'];
+  const mySeat = posOrder.indexOf(player && player.position);
+  const currentBid = gs.declarer && typeof gs.declarer === 'object'
+    ? {
+        seat: (mySeat + 1) % 4, // index.js 已保证 declarer 为敌方（同队/本人不会进入调用）
+        suit: gs.declarer.suit || null,
+        jokerCount: Number(gs.declarer.jokerCount) || 1
+      }
+    : null;
+  return aiTactics.evaluateBidOrCounter(hand, {
+    currentBid,
+    trumpRank: gs.currentLevel,
+    mySeat,
+    bankerSeat: -1,
+    isDealerRound: true,
+    enableBid: gs.enableBid !== undefined ? !!gs.enableBid : true
+  });
+}
+
+/**
  * 机器人/托管亮主决策（首局抢亮阶段，结合实际定主花色长度评估）
+ * Stage 91：gs.enableBid===true 时改用 ai-tactics.evaluateBidOrCounter 叫反主评估（默认不启用，保持旧行为）
  */
 function shouldBotDeclareJoker(player, gs) {
   const hand = (player && Array.isArray(player.hand)) ? player.hand : [];
   if (hand.length === 0 || !gs) return false;
+  if (gs.enableBid === true) {
+    try {
+      const decision = evaluateBidOrCounterForBot(player, gs);
+      if (decision) {
+        return decision.action === 'bid' || decision.action === 'strengthen' || decision.action === 'counter';
+      }
+    } catch (_e) {
+      // 评估异常回退旧逻辑
+    }
+  }
   const bigIndexes = [];
   for (let i = 0; i < hand.length; i++) {
     if (hand[i] && hand[i].jokerType === 'big') bigIndexes.push(i);
@@ -293,5 +332,6 @@ module.exports = {
   getAutoPlayCards,
   getHintCards,
   shouldBotDeclareJoker,
+  evaluateBidOrCounterForBot,
   getAutoJokerClaimCount
 };

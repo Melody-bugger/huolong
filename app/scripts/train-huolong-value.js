@@ -1,9 +1,10 @@
 /**
- * 攉龙价值网络离线训练脚本（纯 JS 零依赖）
- * 读取 selfplay JSONL → 85/15 按副牌切分 → Adam + Huber Loss + Early Stopping
- * 输出 value-model.json（< 15KB，权重保留 4 位小数）
+ * 攉龙价值网络 v2 离线训练脚本（纯 JS 零依赖）
+ * Stage 91：24 维特征 → 64(ReLU) → 32(ReLU) → 1(线性)，Adam + Huber Loss + Early Stopping，
+ * 90%/10% 按副牌切分；标签 y∈[-1,1]（settlement 口径级差+净分归一化，正利好当前阵营）。
+ * 验证集 MSE 明显低于均值基线后导出 value-model.json（version:2 + featureDim:24，20~60KB）。
  *
- * 用法：npm run ai:train
+ * 用法：node app/scripts/train-huolong-value.js [--data path] [--epochs N] [--maxSamples N]
  */
 const fs = require('fs');
 const path = require('path');
@@ -35,7 +36,7 @@ function loadSamples(jsonlPath) {
   return samples;
 }
 
-function splitBySeed(samples, trainRatio = 0.85) {
+function splitBySeed(samples, trainRatio = 0.9, splitSeed = 20261219) {
   const seedMap = new Map();
   for (const s of samples) {
     const seed = s.seed;
@@ -43,7 +44,7 @@ function splitBySeed(samples, trainRatio = 0.85) {
     seedMap.get(seed).push(s);
   }
   const seeds = Array.from(seedMap.keys()).sort((a, b) => a - b);
-  const rng = createSeededRng(20261219);
+  const rng = createSeededRng(splitSeed);
   for (let i = seeds.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     [seeds[i], seeds[j]] = [seeds[j], seeds[i]];
@@ -71,15 +72,13 @@ function heInit(rows, cols, rng, isReluLayer) {
   return { rows, cols, w, b };
 }
 
-function createModel(inputDim, rng) {
-  return {
-    inputDim,
-    layers: [
-      heInit(32, inputDim, rng, true),
-      heInit(16, 32, rng, true),
-      heInit(1, 16, rng, false)
-    ]
-  };
+function createModel(inputDim, rng, hiddenSizes = [64, 32]) {
+  const dims = [inputDim, ...hiddenSizes, 1];
+  const layers = [];
+  for (let i = 0; i < dims.length - 1; i++) {
+    layers.push(heInit(dims[i + 1], dims[i], rng, i < dims.length - 2));
+  }
+  return { inputDim, layers };
 }
 
 function forward(model, features) {
@@ -119,7 +118,7 @@ function huberGrad(pred, target, delta) {
 }
 
 /**
- * 反向传播（P0 修复：用 deltaVec 数组 + 复用 g.db[r] 反传）
+ * 反向传播（用 deltaVec 数组 + 复用 g.db[r] 反传）
  */
 function backward(model, activations, target, delta) {
   const numLayers = model.layers.length;
@@ -222,22 +221,17 @@ function evaluate(model, samples, delta) {
   const preds = [];
   const targets = [];
   for (const s of samples) {
-    const y = s.target / 110;
+    const y = s.target;
     const { output } = forward(model, s.features);
     const pred = Math.max(-1, Math.min(1, output));
     totalLoss += huberLoss(pred, y, delta);
-    const absErr = Math.abs(pred - y);
-    const sqErr = (pred - y) * (pred - y);
-    totalAbsErr += absErr;
-    totalSqErr += sqErr;
-    preds.push(pred * 110);
-    targets.push(s.target);
+    totalAbsErr += Math.abs(pred - y);
+    totalSqErr += (pred - y) * (pred - y);
+    preds.push(pred);
+    targets.push(y);
   }
   const n = samples.length || 1;
-  const mae = totalAbsErr / n;
-  const rmse = Math.sqrt(totalSqErr / n);
-  const r = pearsonCorrelation(preds, targets);
-  return { loss: totalLoss / n, mae, rmse, r };
+  return { loss: totalLoss / n, mae: totalAbsErr / n, mse: totalSqErr / n, rmse: Math.sqrt(totalSqErr / n), r: pearsonCorrelation(preds, targets) };
 }
 
 function pearsonCorrelation(xs, ys) {
@@ -259,42 +253,65 @@ function pearsonCorrelation(xs, ys) {
 function roundWeights(model, decimals = 4) {
   const factor = Math.pow(10, decimals);
   for (const layer of model.layers) {
-    for (let i = 0; i < layer.w.length; i++) {
-      layer.w[i] = Math.round(layer.w[i] * factor) / factor;
-    }
-    for (let i = 0; i < layer.b.length; i++) {
-      layer.b[i] = Math.round(layer.b[i] * factor) / factor;
-    }
+    for (let i = 0; i < layer.w.length; i++) layer.w[i] = Math.round(layer.w[i] * factor) / factor;
+    for (let i = 0; i < layer.b.length; i++) layer.b[i] = Math.round(layer.b[i] * factor) / factor;
   }
 }
 
+function parseArgs() {
+  const args = process.argv.slice(2);
+  const opts = { data: null, epochs: 40, maxSamples: 0, out: null, hidden: null };
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--data' && args[i + 1]) opts.data = args[i + 1];
+    if (args[i] === '--epochs' && args[i + 1]) opts.epochs = Math.max(1, parseInt(args[i + 1], 10));
+    if (args[i] === '--maxSamples' && args[i + 1]) opts.maxSamples = Math.max(0, parseInt(args[i + 1], 10));
+    if (args[i] === '--out' && args[i + 1]) opts.out = args[i + 1];
+    if (args[i] === '--hidden' && args[i + 1]) {
+      const arr = String(args[i + 1]).split(',').map(x => parseInt(x, 10)).filter(n => Number.isInteger(n) && n > 0);
+      if (arr.length > 0) opts.hidden = arr;
+    }
+  }
+  return opts;
+}
+
 function main() {
-  const jsonlPath = path.join(__dirname, '..', '..', 'logs', 'huolong-selfplay.jsonl');
+  const opts = parseArgs();
+  const jsonlPath = opts.data || path.join(__dirname, '..', '..', 'logs', 'huolong-selfplay.jsonl');
   if (!fs.existsSync(jsonlPath)) {
-    console.error('❌ 训练数据不存在，请先运行：node app/scripts/collect-huolong-data.js --deals 400 --explore 0.08 --start 20000');
+    console.error('训练数据不存在，请先运行：node app/scripts/collect-huolong-data.js --deals 1500 --start 20000');
     process.exit(1);
   }
 
-  console.log('📖 加载训练数据...');
-  const allSamples = loadSamples(jsonlPath);
+  console.log('加载训练数据...');
+  let allSamples = loadSamples(jsonlPath);
+  if (opts.maxSamples > 0 && allSamples.length > opts.maxSamples) {
+    const rngSub = createSeededRng(777);
+    for (let i = allSamples.length - 1; i > 0; i--) {
+      const j = Math.floor(rngSub() * (i + 1));
+      [allSamples[i], allSamples[j]] = [allSamples[j], allSamples[i]];
+    }
+    allSamples = allSamples.slice(0, opts.maxSamples);
+  }
   if (allSamples.length < 50) {
-    console.error(`❌ 样本数不足（${allSamples.length} < 50），请增加采集量`);
+    console.error(`样本数不足（${allSamples.length} < 50），请增加采集量`);
     process.exit(1);
   }
 
-  const { train, val } = splitBySeed(allSamples);
+  const { train, val } = splitBySeed(allSamples, 0.9);
   console.log(`  总样本: ${allSamples.length} | 训练集: ${train.length} | 验证集: ${val.length}`);
   console.log(`  特征维度: ${FEATURE_COUNT}`);
 
   const trainMeanTarget = train.reduce((s, x) => s + x.target, 0) / train.length;
-  const baselineMAE = train.reduce((s, x) => s + Math.abs(x.target - trainMeanTarget), 0) / train.length;
-  const baselineRMSE = Math.sqrt(train.reduce((s, x) => s + (x.target - trainMeanTarget) ** 2, 0) / train.length);
-  console.log(`  训练集常数均值基线 MAE: ${baselineMAE.toFixed(2)} | RMSE: ${baselineRMSE.toFixed(2)}`);
+  const valMeanTarget = val.reduce((s, x) => s + x.target, 0) / Math.max(1, val.length);
+  const meanBaselineMse = val.reduce((s, x) => s + (x.target - valMeanTarget) ** 2, 0) / Math.max(1, val.length);
+  const trainMeanBaselineMse = train.reduce((s, x) => s + (x.target - trainMeanTarget) ** 2, 0) / train.length;
+  console.log(`  训练集常数均值基线 MSE: ${trainMeanBaselineMse.toFixed(5)}`);
+  console.log(`  验证集常数均值基线 MSE: ${meanBaselineMse.toFixed(5)}（val mean=${valMeanTarget.toFixed(4)}）`);
 
   const featMeans = new Array(FEATURE_COUNT).fill(0);
   const featStds = new Array(FEATURE_COUNT).fill(0);
   const targetVals = train.map(s => s.target);
-  const tMean = targetVals.reduce((a, b) => a + b, 0) / targetVals.length;
+  const tMean = trainMeanTarget;
   const tStd = Math.sqrt(targetVals.reduce((a, b) => a + (b - tMean) ** 2, 0) / targetVals.length);
   for (const s of train) for (let i = 0; i < FEATURE_COUNT; i++) featMeans[i] += s.features[i];
   for (let i = 0; i < FEATURE_COUNT; i++) featMeans[i] /= train.length;
@@ -305,9 +322,10 @@ function main() {
   }
   const featMeansRounded = featMeans.map(v => Math.round(v * 1e4) / 1e4);
   const featStdsRounded = featStds.map(v => Math.round(v * 1e4) / 1e4);
-  console.log(`  目标分布(train): mean=${tMean.toFixed(1)} std=${tStd.toFixed(1)} min=${Math.min(...targetVals)} max=${Math.max(...targetVals)}`);
-  console.log(`  特征均值(train, 前5): ${featMeans.slice(0, 5).map(v => v.toFixed(4)).join(', ')}`);
-  console.log(`  特征标准差(train, 前5): ${featStds.slice(0, 5).map(v => v.toFixed(4)).join(', ')}`);
+  let tMin = Infinity;
+  let tMax = -Infinity;
+  for (const v of targetVals) { if (v < tMin) tMin = v; if (v > tMax) tMax = v; }
+  console.log(`  目标分布(train): mean=${tMean.toFixed(4)} std=${tStd.toFixed(4)} min=${tMin} max=${tMax}`);
 
   for (const s of train) {
     for (let i = 0; i < FEATURE_COUNT; i++) {
@@ -320,13 +338,12 @@ function main() {
     }
   }
 
-  const valBaselineMAE = val.reduce((s, x) => s + Math.abs(x.target / 110 - trainMeanTarget / 110), 0) / val.length;
-
   const initRng = createSeededRng(42);
-  const model = createModel(FEATURE_COUNT, initRng);
+  const hiddenSizes = opts.hidden || [128, 64];
+  const model = createModel(FEATURE_COUNT, initRng, hiddenSizes);
   const adamState = createAdamState(model);
 
-  const maxEpochs = 40;
+  const maxEpochs = opts.epochs;
   const patience = 6;
   const batchSize = 128;
   const lrStart = 1e-3;
@@ -334,14 +351,15 @@ function main() {
   const weightDecay = 1e-4;
   const delta = 0.5;
 
-  let bestValMAE = Infinity;
+  let bestValMSE = Infinity;
   let bestEpoch = -1;
   let bestWeights = null;
   let noImproveCount = 0;
   const trainRng = createSeededRng(20261219);
 
-  console.log(`\n🏋️ 开始训练（${maxEpochs} epochs, batch=${batchSize}, lr=${lrStart}→${lrEnd}, Huber δ=${delta}）`);
+  console.log(`\n开始训练（${maxEpochs} epochs, batch=${batchSize}, lr=${lrStart}→${lrEnd}, Huber δ=${delta}, 24→64→32→1）`);
 
+  const epochStart = Date.now();
   for (let epoch = 0; epoch < maxEpochs; epoch++) {
     const lr = lrEnd + 0.5 * (lrStart - lrEnd) * (1 + Math.cos(Math.PI * epoch / maxEpochs));
 
@@ -352,33 +370,22 @@ function main() {
 
     for (let batchStart = 0; batchStart < train.length; batchStart += batchSize) {
       const batchEnd = Math.min(batchStart + batchSize, train.length);
-      const accumGrads = [];
-      for (let l = 0; l < model.layers.length; l++) {
-        const layer = model.layers[l];
-        accumGrads.push({
-          dw: new Array(layer.w.length).fill(0),
-          db: new Array(layer.b.length).fill(0)
-        });
-      }
-
+      const accumGrads = model.layers.map(l => ({ dw: new Array(l.w.length).fill(0), db: new Array(l.b.length).fill(0) }));
       let sampleCount = 0;
       for (let i = batchStart; i < batchEnd; i++) {
         const s = train[i];
-        const y = s.target / 110;
         const { activations } = forward(model, s.features);
-        const grads = backward(model, activations, y, delta);
+        const grads = backward(model, activations, s.target, delta);
         for (let l = 0; l < model.layers.length; l++) {
           for (let j = 0; j < grads[l].dw.length; j++) accumGrads[l].dw[j] += grads[l].dw[j];
           for (let j = 0; j < grads[l].db.length; j++) accumGrads[l].db[j] += grads[l].db[j];
         }
         sampleCount++;
       }
-
       for (let l = 0; l < model.layers.length; l++) {
         for (let j = 0; j < accumGrads[l].dw.length; j++) accumGrads[l].dw[j] /= sampleCount;
         for (let j = 0; j < accumGrads[l].db.length; j++) accumGrads[l].db[j] /= sampleCount;
       }
-
       let globalNormSq = 0;
       for (let l = 0; l < model.layers.length; l++) {
         for (let j = 0; j < accumGrads[l].dw.length; j++) globalNormSq += accumGrads[l].dw[j] ** 2;
@@ -392,79 +399,87 @@ function main() {
           for (let j = 0; j < accumGrads[l].db.length; j++) accumGrads[l].db[j] *= scale;
         }
       }
-
       applyAdam(model, adamState, accumGrads, lr, weightDecay);
     }
 
     const trainMetrics = evaluate(model, train, delta);
     const valMetrics = evaluate(model, val, delta);
-    console.log(`  Epoch ${String(epoch + 1).padStart(2)}/${maxEpochs} | lr=${lr.toFixed(5)} | Train MAE=${trainMetrics.mae.toFixed(3)} RMSE=${trainMetrics.rmse.toFixed(3)} | Val MAE=${valMetrics.mae.toFixed(3)} RMSE=${valMetrics.rmse.toFixed(3)} r=${valMetrics.r.toFixed(3)}`);
+    console.log(`  Epoch ${String(epoch + 1).padStart(2)}/${maxEpochs} | lr=${lr.toFixed(5)} | Train MSE=${trainMetrics.mse.toFixed(4)} MAE=${trainMetrics.mae.toFixed(4)} | Val MSE=${valMetrics.mse.toFixed(4)} MAE=${valMetrics.mae.toFixed(4)} r=${valMetrics.r.toFixed(3)} | ${((Date.now() - epochStart) / 1000).toFixed(0)}s`);
 
-    if (valMetrics.mae < bestValMAE - 1e-6) {
-      bestValMAE = valMetrics.mae;
+    if (valMetrics.mse < bestValMSE - 1e-6) {
+      bestValMSE = valMetrics.mse;
       bestEpoch = epoch;
       noImproveCount = 0;
       bestWeights = JSON.parse(JSON.stringify(model));
     } else {
       noImproveCount++;
       if (noImproveCount >= patience) {
-        console.log(`  ⏹ Early Stopping: 连续 ${patience} epoch 验证集 MAE 无改善，停止于 epoch ${epoch + 1}`);
+        console.log(`  Early Stopping: 连续 ${patience} epoch 验证集 MSE 无改善，停止于 epoch ${epoch + 1}`);
         break;
       }
     }
   }
 
   if (!bestWeights) {
-    console.error('❌ 训练失败：未找到有效权重');
+    console.error('训练失败：未找到有效权重');
     process.exit(1);
   }
 
   roundWeights(bestWeights);
 
   const finalValMetrics = evaluate(bestWeights, val, delta);
-  const improvement = 1 - finalValMetrics.mae / valBaselineMAE;
   const trainMetrics = evaluate(bestWeights, train, delta);
-  console.log(`\n📊 最优模型（epoch ${bestEpoch + 1}）:`);
-  console.log(`  Train MAE=${trainMetrics.mae.toFixed(4)} (×110=${(trainMetrics.mae * 110).toFixed(2)}) RMSE=${trainMetrics.rmse.toFixed(4)} r=${trainMetrics.r.toFixed(4)}`);
-  console.log(`  Val MAE: ${finalValMetrics.mae.toFixed(4)} (×110=${(finalValMetrics.mae * 110).toFixed(2)}) | RMSE: ${finalValMetrics.rmse.toFixed(4)} | Pearson r: ${finalValMetrics.r.toFixed(4)}`);
-  console.log(`  Val 基线 MAE: ${valBaselineMAE.toFixed(4)} | 改善: ${(improvement * 100).toFixed(1)}%`);
+  const mseImprovement = 1 - finalValMetrics.mse / meanBaselineMse;
+  console.log(`\n最优模型（epoch ${bestEpoch + 1}）:`);
+  console.log(`  Train MSE=${trainMetrics.mse.toFixed(5)} MAE=${trainMetrics.mae.toFixed(5)} r=${trainMetrics.r.toFixed(4)}`);
+  console.log(`  Val   MSE=${finalValMetrics.mse.toFixed(5)} MAE=${finalValMetrics.mae.toFixed(5)} RMSE=${finalValMetrics.rmse.toFixed(5)} r=${finalValMetrics.r.toFixed(4)}`);
+  console.log(`  Val 均值基线 MSE=${meanBaselineMse.toFixed(5)} → MSE 改善 ${(mseImprovement * 100).toFixed(1)}%`);
 
-  if (improvement < 0.15) {
-    console.log(`\n⚠️ 验证集 MAE 改善仅 ${(improvement * 100).toFixed(1)}%（< 15% 阈值），不保存模型文件`);
-    console.log('   保留训练工具链供下一轮迭代继续优化');
+  if (mseImprovement < 0.10) {
+    console.log(`\n验证集 MSE 改善仅 ${(mseImprovement * 100).toFixed(1)}%（< 10% 阈值），不保存模型文件`);
     return;
   }
 
   let hasNaN = false;
   for (const layer of bestWeights.layers) {
-    for (let i = 0; i < layer.w.length; i++) {
-      if (!Number.isFinite(layer.w[i])) { hasNaN = true; break; }
-    }
-    for (let i = 0; i < layer.b.length; i++) {
-      if (!Number.isFinite(layer.b[i])) { hasNaN = true; break; }
-    }
+    for (let i = 0; i < layer.w.length; i++) if (!Number.isFinite(layer.w[i])) { hasNaN = true; break; }
+    for (let i = 0; i < layer.b.length; i++) if (!Number.isFinite(layer.b[i])) { hasNaN = true; break; }
   }
   if (hasNaN) {
-    console.log('❌ 模型权重包含 NaN/Infinity，拒绝保存');
+    console.log('模型权重包含 NaN/Infinity，拒绝保存');
     return;
   }
 
-  const modelPath = path.join(__dirname, '..', 'games', 'huolong', 'value-model.json');
-  const saveObj = { ...bestWeights, featMeans: featMeansRounded, featStds: featStdsRounded };
+  const modelPath = opts.out || path.join(__dirname, '..', 'games', 'huolong', 'value-model.json');
+  const saveObj = {
+    version: 2,
+    featureDim: FEATURE_COUNT,
+    inputDim: FEATURE_COUNT,
+    ...bestWeights,
+    featMeans: featMeansRounded,
+    featStds: featStdsRounded,
+    metrics: {
+      valMse: Number(finalValMetrics.mse.toFixed(5)),
+      meanBaselineMse: Number(meanBaselineMse.toFixed(5)),
+      mseImprovement: Number(mseImprovement.toFixed(4)),
+      valR: Number(finalValMetrics.r.toFixed(4)),
+      samples: allSamples.length
+    }
+  };
   const jsonStr = JSON.stringify(saveObj);
-  const sizeKB = (Buffer.byteLength(jsonStr, 'utf8') / 1024).toFixed(1);
-  console.log(`  模型文件大小: ${sizeKB}KB`);
-  if (parseFloat(sizeKB) >= 15) {
-    console.log('⚠️ 模型文件 >= 15KB，拒绝保存');
+  const sizeKB = Buffer.byteLength(jsonStr, 'utf8') / 1024;
+  console.log(`  模型文件大小: ${sizeKB.toFixed(1)}KB`);
+  if (sizeKB > 60) {
+    console.log('模型文件 > 60KB，拒绝保存');
     return;
   }
 
   fs.writeFileSync(modelPath, jsonStr, 'utf8');
-  console.log(`✅ 模型已保存至 ${modelPath}`);
+  console.log(`模型已保存至 ${modelPath}`);
 }
 
 if (require.main === module) {
   main();
 }
 
-module.exports = { forward, backward, createModel, loadSamples, splitBySeed };
+module.exports = { forward, backward, createModel, loadSamples, splitBySeed, evaluate };

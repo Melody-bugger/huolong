@@ -196,6 +196,11 @@ function callAlgoHint(algo, player, gs, hintOpts) {
   };
   if (hintOpts.enableTactics !== undefined) opts.enableTactics = hintOpts.enableTactics;
   if (hintOpts.enablePimc !== undefined) opts.enablePimc = hintOpts.enablePimc;
+  if (hintOpts.enableBayesian !== undefined) opts.enableBayesian = hintOpts.enableBayesian;
+  if (hintOpts.enableEquivTt !== undefined) opts.enableEquivTt = hintOpts.enableEquivTt;
+  if (hintOpts.enableMidPimc !== undefined) opts.enableMidPimc = hintOpts.enableMidPimc;
+  if (hintOpts.enableBid !== undefined) opts.enableBid = hintOpts.enableBid;
+  if (hintOpts.legacyLeadBonus !== undefined) opts.legacyLeadBonus = hintOpts.legacyLeadBonus;
   return getHintCards(player, gs, opts);
 }
 
@@ -945,7 +950,7 @@ function printCombinedStats(pairList, budgetLabel) {
 // =====================================================================
 const DUPLEX_BANKER_POSITION = 'top';
 const DUPLEX_BANKER_SEAT = SEAT_TURN_ORDER.indexOf(DUPLEX_BANKER_POSITION);
-const DUPLEX_VALID_ABLATIONS = ['tactics', 'pimc'];
+const DUPLEX_VALID_ABLATIONS = ['tactics', 'pimc', 'bayesian', 'equiv_tt', 'bid', 'mid_pimc', 'legacy_lead', 'all'];
 
 function parseDuplexArgs(argv) {
   const cfg = {
@@ -993,7 +998,7 @@ function parseDuplexArgs(argv) {
       const raw = takeVal(key, i, inlineVal);
       if (inlineVal === undefined) i++;
       const list = String(raw).split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-      if (list.length === 0) throw new Error('--ablation 不能为空（支持 tactics / pimc）');
+      if (list.length === 0) throw new Error('--ablation 不能为空（支持 tactics / pimc / bayesian / equiv_tt / bid / mid_pimc / legacy_lead / all）');
       for (const flag of list) {
         if (!DUPLEX_VALID_ABLATIONS.includes(flag)) {
           throw new Error(`未知 --ablation 开关: ${flag}（仅支持 ${DUPLEX_VALID_ABLATIONS.join(' / ')}）`);
@@ -1085,6 +1090,11 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
     eventLoopLagMs: 0,
     enableTactics: flags.enableTactics !== false,
     enablePimc: flags.enablePimc !== false,
+    enableBayesian: flags.enableBayesian !== false,
+    enableEquivTt: flags.enableEquivTt !== false,
+    enableMidPimc: flags.enableMidPimc !== false,
+    enableBid: flags.enableBid !== false,
+    legacyLeadBonus: flags.legacyLeadBonus !== false,
     // 兼容现役 hint-ai.js / bot.js 旧字段名
     currentLevel: deal.currentLevel,
     bankerPosition: DUPLEX_BANKER_POSITION,
@@ -1135,14 +1145,22 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
     const pos = SEAT_TURN_ORDER[seatIdx];
     const isNew = newAiSeatPredicate(seatIdx);
     const algo = isNew ? cfg.newAlgo : cfg.baseAlgo;
-    const flags = isNew ? cfg.newFlags : { enableTactics: false, enablePimc: false };
+    const flags = isNew ? cfg.newFlags : {
+      enableTactics: false, enablePimc: false, enableBayesian: false, enableEquivTt: false,
+      enableMidPimc: false, enableBid: false, legacyLeadBonus: true
+    };
     const gs = buildAlignedDecisionGs(deal, state, pos, seatIdx, flags);
     const player = { position: pos, seat: seatIdx, hand: state.hands[pos] };
     const t0 = process.hrtime.bigint();
     const res = callAlgoHint(algo, player, gs, {
       ...hintOpts,
       enableTactics: flags.enableTactics,
-      enablePimc: flags.enablePimc
+      enablePimc: flags.enablePimc,
+      enableBayesian: flags.enableBayesian,
+      enableEquivTt: flags.enableEquivTt,
+      enableMidPimc: flags.enableMidPimc,
+      enableBid: flags.enableBid,
+      legacyLeadBonus: flags.legacyLeadBonus
     });
     const elapsedMs = Number(process.hrtime.bigint() - t0) / 1e6;
     if (isNew) timing.push(elapsedMs);
@@ -1194,9 +1212,16 @@ function runDuplexMode(cfg) {
   const maxMs = cfg.maxMs ?? (Number(process.env.BENCH_MAX_MS) || 500);
   const hintOpts = { worldCount: worlds, maxThinkMs: maxMs };
   const ablationSet = new Set(cfg.ablation);
+  const allOff = ablationSet.has('all');
+  const legacyLeadOff = allOff || ablationSet.has('legacy_lead');
   cfg.newFlags = {
-    enableTactics: !ablationSet.has('tactics'),
-    enablePimc: !ablationSet.has('pimc')
+    enableTactics: !(allOff || ablationSet.has('tactics')),
+    enablePimc: !(allOff || ablationSet.has('pimc')),
+    enableBayesian: !(allOff || ablationSet.has('bayesian')),
+    enableEquivTt: !(allOff || ablationSet.has('equiv_tt')),
+    enableMidPimc: !(allOff || ablationSet.has('mid_pimc')),
+    enableBid: !(allOff || ablationSet.has('bid')),
+    legacyLeadBonus: !legacyLeadOff
   };
   const ablationLabel = cfg.ablation.length > 0 ? cfg.ablation.join('+') : 'none';
   const deals = generateDeals(cfg.pairs, 0, cfg.seed);
