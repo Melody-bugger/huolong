@@ -9,6 +9,9 @@ const rules = require('../games/huolong/rules');
 const bot = require('../games/huolong/bot');
 const env = require('../games/huolong/env');
 const { createSettlementHandlers } = require('../games/huolong/settlement');
+const aiBelief = require('../games/huolong/ai-belief');
+const aiTactics = require('../games/huolong/ai-tactics');
+const aiPimc = require('../games/huolong/ai-pimc');
 
 let passed = 0;
 function test(name, fn) {
@@ -2535,6 +2538,291 @@ test('test_endgame_protect_bottom_multi_trick', () => {
     `庄家最后 3 手应垫废牌保留大王保底，实际出了 ${hint.cardIds.join(',')}`);
   assert.ok(hint.cardIds[0] === '0diamond4' || hint.cardIds[0] === '0club6',
     `应垫 ♦4 或 ♣6，实际出了 ${hint.cardIds.join(',')}`);
+});
+
+// ===================== Stage 90 Task 5：6 组确定性单测 =====================
+const makeStage90Rng = (seed) => () => {
+  seed |= 0;
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const stage90Card = (deck, suit, value, idx = 0) => deck.filter(c => c.suit === suit && c.value === value)[idx];
+
+test('test_belief_suit_classification_and_isolation', () => {
+  const deck = rules.createDeck();
+  const heart3 = stage90Card(deck, 'heart', '3', 0);
+  const heartA = stage90Card(deck, 'heart', 'A', 0);
+  const heart2 = stage90Card(deck, 'heart', '2', 0);
+  const bigJoker = stage90Card(deck, 'joker', 'BJ', 0);
+  assert.strictEqual(aiBelief.getEffSuit(heart3, 'spade', '3'), 'TRUMP', '副级牌♥3 必须归 TRUMP');
+  assert.strictEqual(aiBelief.getEffSuit(heart2, 'spade', '3'), 'TRUMP', '常主♥2 归 TRUMP');
+  assert.strictEqual(aiBelief.getEffSuit(bigJoker, 'spade', '3'), 'TRUMP', '大王归 TRUMP');
+  assert.strictEqual(aiBelief.getEffSuit(heartA, 'spade', '3'), 'heart', '普通副牌仍归原花色');
+
+  const myHandIdle = deck.filter(c => c.id !== heart3.id).slice(0, 10);
+  const bottomCards = [heart3, ...deck.filter(c => c.id !== heart3.id && !myHandIdle.some(h => h.id === c.id)).slice(0, 5)];
+  const idleBelief = aiBelief.buildBeliefState({
+    mySeat: 0, myHand: myHandIdle, playedHistory: [], currentTrick: [],
+    bankerSeat: 1, bottomCards, trumpSuit: 'spade', trumpRank: '3', callHistory: [],
+    handCounts: [10, 49, 49, 48]
+  });
+  assert.strictEqual(idleBelief.remainingTotal, 162 - myHandIdle.length, '闲家不扣除 bottomCards');
+  assert.strictEqual(idleBelief.bottomCards, null, '闲家 belief 不保存底牌');
+  assert.strictEqual(idleBelief.remainingPool['heart|3'], 3, '副级牌♥3 保留在 TRUMP 未知池（不因闲家传底牌扣除）');
+
+  const bankerMyHand = deck.slice(20, 30).filter(c => c.id !== heart3.id).slice(0, 10);
+  const bankerBelief = aiBelief.buildBeliefState({
+    mySeat: 1, myHand: bankerMyHand, playedHistory: [], currentTrick: [],
+    bankerSeat: 1, bottomCards, trumpSuit: 'spade', trumpRank: '3', callHistory: [],
+    handCounts: [49, 10, 49, 48]
+  });
+  assert.strictEqual(bankerBelief.remainingTotal, 162 - bankerMyHand.length - 6, '庄家视角扣除已知底牌');
+  assert.strictEqual(bankerBelief.remainingPool['heart|3'], 2, '庄家视角底牌中的♥3 已从未知池扣除');
+  assert.strictEqual(idleBelief.handCounts.reduce((s, v, i) => s + (i === 0 ? 0 : v), 0), idleBelief.remainingTotal - 6, '闲家 handCounts 与未知池自洽');
+  assert.strictEqual(bankerBelief.handCounts.reduce((s, v, i) => s + (i === 1 ? 0 : v), 0), bankerBelief.remainingTotal, '庄家 handCounts 与未知池自洽');
+  assert.strictEqual(aiBelief.countRemainingHigherCards(idleBelief, heart3, 'spade', '3'), 8, '♥3(副级牌TRUMP) 上方：大王3+小王3+主级牌♠3剩2=8');
+});
+
+test('test_belief_no_pair_and_sampler_constraints', () => {
+  const deck = rules.createDeck();
+  const h9a = stage90Card(deck, 'heart', '9', 0);
+  const h9b = stage90Card(deck, 'heart', '9', 1);
+  const h4 = stage90Card(deck, 'heart', '4', 0);
+  const h6 = stage90Card(deck, 'heart', '6', 0);
+  const myHand = [stage90Card(deck, 'club', '7', 0)];
+  const pairHistory = [{
+    leader: 0,
+    plays: [
+      { seat: 0, position: 'bottom', cards: [h9a, h9b] },
+      { seat: 1, position: 'right', cards: [h4, h6] }
+    ]
+  }];
+  const pairBelief = aiBelief.buildBeliefState({
+    mySeat: 2, myHand, playedHistory: pairHistory, currentTrick: [],
+    bankerSeat: 0, bottomCards: null, trumpSuit: 'spade', trumpRank: '3',
+    callHistory: [], handCounts: [2, 47, 1, 47], mustFollowPair: true
+  });
+  assert.ok(pairBelief.noPairSuits[1].has('heart'), '有对必跟对开启时，领对子而座位1跟两张同花色单牌 → noPairSuits[1] 含 heart');
+  const pairBeliefDefault = aiBelief.buildBeliefState({
+    mySeat: 2, myHand, playedHistory: pairHistory, currentTrick: [],
+    bankerSeat: 0, bottomCards: null, trumpSuit: 'spade', trumpRank: '3',
+    callHistory: [], handCounts: [2, 47, 1, 47]
+  });
+  assert.strictEqual(pairBeliefDefault.rulesMustFollowPair, false, '生产默认与 rules 一致：无有对必跟对');
+  assert.strictEqual(pairBeliefDefault.noPairSuits[1].size, 0);
+
+  const myHandV = deck.slice(0, 10);
+  const myIds = new Set(myHandV.map(c => c.id));
+  const poolCards = deck.filter(c => !myIds.has(c.id));
+  const leadCard = poolCards.find(c => c.suit === 'heart' && c.value === '9');
+  const c4 = poolCards.find(c => c.suit === 'club' && c.value === '4');
+  const h6v = poolCards.find(c => c.suit === 'heart' && c.value === '6');
+  const h7v = poolCards.find(c => c.suit === 'heart' && c.value === '7');
+  const trick = [
+    { seat: 0, position: 'bottom', cards: [leadCard] },
+    { seat: 1, position: 'right', cards: [c4] },
+    { seat: 2, position: 'top', cards: [h6v] },
+    { seat: 3, position: 'left', cards: [h7v] }
+  ];
+  const belief = aiBelief.buildBeliefState({
+    mySeat: 0, myHand: myHandV, playedHistory: trick, currentTrick: [],
+    bankerSeat: 1, bottomCards: deck.slice(156, 162), trumpSuit: 'spade', trumpRank: '3',
+    callHistory: [], handCounts: [10, 47, 47, 48]
+  });
+  assert.ok(belief.voidSuits[1].has('heart'), '座位1 跟 club4 已断 heart');
+  const needOthers = belief.remainingTotal - 6;
+  const hc = [10, Math.floor(needOthers / 3), Math.floor(needOthers / 3), needOthers - 2 * Math.floor(needOthers / 3)];
+  const worldCounts = new Map();
+  let voidViolations = 0;
+  let maxSameKey = 0;
+  for (let w = 0; w < 30; w++) {
+    const world = aiBelief.sampleWorldHands(belief, {
+      mySeat: 0, bankerSeat: 1, handCounts: hc, bottomCount: 6, rng: makeStage90Rng(20261224 + w)
+    });
+    assert.ok(world, `第 ${w} 次采样应成功`);
+    assert.strictEqual(world.hands[0].length, 10);
+    assert.strictEqual(world.hands[1].length, hc[1]);
+    assert.strictEqual(world.hands[2].length, hc[2]);
+    assert.strictEqual(world.hands[3].length, hc[3]);
+    assert.strictEqual(world.bottom.length, 6);
+    const counts = new Map();
+    const addCard = (c) => {
+      const k = `${c.suit}|${c.value}`;
+      counts.set(k, (counts.get(k) || 0) + 1);
+    };
+    for (const p of trick) for (const c of p.cards) addCard(c);
+    for (const seat of [0, 1, 2, 3]) {
+      for (const c of world.hands[seat]) addCard(c);
+    }
+    for (const c of world.bottom) addCard(c);
+    let total = 0;
+    for (const v of counts.values()) {
+      total += v;
+      if (v > maxSameKey) maxSameKey = v;
+    }
+    assert.strictEqual(total, 162, '四家手牌+底牌+已出牌守恒 162 张');
+    for (const c of world.hands[1]) {
+      if (aiBelief.getEffSuit(c, 'spade', '3') === 'heart') voidViolations++;
+    }
+    worldCounts.set(w, total);
+  }
+  assert.strictEqual(voidViolations, 0, '30 次采样零违反 voidSuits');
+  assert.ok(maxSameKey <= 3, `同 (suit,rank) 不超过 3 张，实际 ${maxSameKey}`);
+  const bad = aiBelief.sampleWorldHands(belief, {
+    mySeat: 0, bankerSeat: 1, handCounts: [10, hc[1], hc[2], hc[3] - 1], bottomCount: 6, rng: makeStage90Rng(1)
+  });
+  assert.strictEqual(bad, null, '守恒不符返回 null');
+});
+
+test('test_optimal_bottom_burying', () => {
+  const deck = rules.createDeck();
+  const bigJoker1 = stage90Card(deck, 'joker', 'BJ', 0);
+  const bigJoker2 = stage90Card(deck, 'joker', 'BJ', 1);
+  const smallJoker = stage90Card(deck, 'joker', 'SJ', 0);
+  const handA = [
+    bigJoker1, bigJoker2, smallJoker,
+    stage90Card(deck, 'spade', '3', 0), stage90Card(deck, 'spade', '2', 0),
+    stage90Card(deck, 'spade', 'A', 0), stage90Card(deck, 'spade', 'K', 0),
+    stage90Card(deck, 'spade', 'Q', 0), stage90Card(deck, 'spade', 'J', 0),
+    stage90Card(deck, 'spade', '10', 0),
+    stage90Card(deck, 'club', '4', 0), stage90Card(deck, 'club', '7', 0),
+    stage90Card(deck, 'club', '10', 0)
+  ];
+  const resA = aiTactics.chooseOptimalBottom(handA, { trumpSuit: 'spade', trumpRank: '3', bottomCount: 6 });
+  assert.strictEqual(resA.cards.length, 6);
+  const clubTotal = handA.filter(c => c.suit === 'club').length;
+  assert.strictEqual(resA.cards.filter(c => c.suit === 'club').length, clubTotal, 'A 长主双王应整门清零梅花造绝门');
+  assert.ok(resA.cards.some(c => c.suit === 'club' && c.value === '10'), 'A 安全埋 ♣10 分牌');
+  assert.ok(!resA.cards.some(c => c.jokerType), 'A 绝不埋大小王');
+  assert.ok(resA.score > 0 && resA.breakdown.voidCount >= 1 && resA.breakdown.voidBonus > 0);
+  assert.ok(resA.breakdown.bottomSafety >= 0.65, '长主双王 bottomSafety 高');
+
+  const handB = [
+    stage90Card(deck, 'spade', '4', 0), stage90Card(deck, 'spade', '5', 0),
+    stage90Card(deck, 'spade', '6', 0), stage90Card(deck, 'spade', '7', 0),
+    stage90Card(deck, 'spade', '8', 0), stage90Card(deck, 'heart', 'K', 0),
+    stage90Card(deck, 'diamond', '10', 0), stage90Card(deck, 'club', '4', 0),
+    stage90Card(deck, 'club', '7', 0), stage90Card(deck, 'club', '9', 0)
+  ];
+  const resB = aiTactics.chooseOptimalBottom(handB, { trumpSuit: 'spade', trumpRank: '3', bottomCount: 6 });
+  assert.strictEqual(resB.cards.length, 6);
+  const buriedPointsB = resB.cards.reduce((s, c) => s + rules.getCardScore(c.value), 0);
+  assert.strictEqual(buriedPointsB, 0, 'B 短主无大王绝不裸埋 K/10 分牌');
+  assert.ok(!resB.cards.some(c => c.suit === 'heart' && c.value === 'K'));
+  assert.ok(!resB.cards.some(c => c.suit === 'diamond' && c.value === '10'));
+});
+
+test('test_threshold_urgency_nonlinear', () => {
+  const sparseThresholds = [0, 40, 80, 120, 200];
+  const u110 = aiTactics.calcThresholdUrgency(110, 90);
+  const u60 = aiTactics.calcThresholdUrgency(60, 90);
+  const u125Hopeless = aiTactics.calcThresholdUrgency(125, 10, sparseThresholds);
+  assert.ok(u110 > u60, `110 分（距120差10）紧迫度应显著大于 60 分：${u110} vs ${u60}`);
+  assert.ok(u110 - u60 > 0.5, `差异应显著：${u110 - u60}`);
+  assert.ok(Math.abs(u110 - 1.675) < 1e-9, `u(110,90) 应为 1.675，实际 ${u110}`);
+  assert.ok(u125Hopeless <= 0.5, `125 分且外面仅10分应放弃拼分 <=0.5，实际 ${u125Hopeless}`);
+  assert.ok(Math.abs(u125Hopeless - 0.40) < 1e-9);
+});
+
+test('test_throw_card_risk_veto', () => {
+  const deck = rules.createDeck();
+  const spadeA = stage90Card(deck, 'spade', 'A', 0);
+  const spade9 = stage90Card(deck, 'spade', '9', 0);
+  const riskyBelief = aiBelief.buildBeliefState({
+    mySeat: 0, myHand: [spadeA, spade9], playedHistory: [], currentTrick: [],
+    bankerSeat: 1, bottomCards: null, trumpSuit: 'heart', trumpRank: '5', callHistory: [],
+    handCounts: [2, 53, 53, 52]
+  });
+  const riskHigh = aiTactics.evaluateThrowRisk([spadeA, spade9], riskyBelief, { trumpSuit: 'heart', trumpRank: '5' });
+  assert.strictEqual(riskHigh, -120, '外面仍有 K/Q/J/10 未出 → 高风险否决 -120');
+
+  const higherIds = new Set();
+  for (const c of deck) {
+    if (c.suit === 'spade' && ['A', 'K', 'Q', 'J', '10'].includes(c.value) && c.id !== spadeA.id) {
+      higherIds.add(c.id);
+    }
+  }
+  const playedHistory = deck.filter(c => higherIds.has(c.id)).map(c => ({
+    seat: 3, position: 'left', cards: [c]
+  }));
+  const safeBelief = aiBelief.buildBeliefState({
+    mySeat: 0, myHand: [spadeA, spade9], playedHistory, currentTrick: [],
+    bankerSeat: 1, bottomCards: null, trumpSuit: 'heart', trumpRank: '5', callHistory: [],
+    handCounts: [2, 47, 47, 47]
+  });
+  const riskSafe = aiTactics.evaluateThrowRisk([spadeA, spade9], safeBelief, { trumpSuit: 'heart', trumpRank: '5' });
+  assert.strictEqual(riskSafe, 10, '外面更大黑桃全部出完 → 允许甩牌 +10');
+  assert.ok(riskSafe > 0 && riskHigh < -100);
+});
+
+test('test_pimc_endgame_multi_trick_and_fallback', () => {
+  const deck = rules.createDeck();
+  const bj = stage90Card(deck, 'joker', 'BJ', 0);
+  const myHand = [bj, stage90Card(deck, 'club', '4', 0), stage90Card(deck, 'diamond', '4', 0)];
+  const bottomCards = [
+    stage90Card(deck, 'heart', 'K', 0),
+    stage90Card(deck, 'diamond', 'K', 0),
+    stage90Card(deck, 'club', '10', 0),
+    stage90Card(deck, 'club', '8', 0),
+    stage90Card(deck, 'diamond', '7', 0),
+    stage90Card(deck, 'club', '6', 0)
+  ];
+  assert.strictEqual(bottomCards.reduce((s, c) => s + rules.getCardScore(c.value), 0), 30);
+  const leadCard = stage90Card(deck, 'heart', 'Q', 0);
+  const dist = {
+    0: [stage90Card(deck, 'heart', 'A', 0), stage90Card(deck, 'heart', 'J', 0), stage90Card(deck, 'heart', '6', 0)],
+    1: [stage90Card(deck, 'heart', '9', 0), stage90Card(deck, 'heart', '8', 0)],
+    3: [stage90Card(deck, 'spade', '4', 0), stage90Card(deck, 'spade', '6', 0), stage90Card(deck, 'heart', '7', 0)]
+  };
+  const allDist = [...dist[0], ...dist[1], ...dist[3]];
+  const usedIds = new Set([...myHand, ...bottomCards, leadCard, ...allDist].map(c => c.id));
+  const played = deck.filter(c => !usedIds.has(c.id));
+  const playedHistory = played.map(c => ({ seat: 0, position: 'top', cards: [c] }));
+  const handCounts = [3, 2, 3, 3];
+  const belief = aiBelief.buildBeliefState({
+    mySeat: 2, myHand, playedHistory, currentTrick: [{ seat: 1, position: 'left', cards: [leadCard] }],
+    bankerSeat: 2, bottomCards, trumpSuit: 'spade', trumpRank: '5', callHistory: null, handCounts
+  });
+  assert.strictEqual(belief.remainingTotal, 8, '残局未知池守恒为 8 张');
+  for (const seat of [0, 1, 3]) {
+    belief.knownCards[seat] = dist[seat].map(c => ({ seat, card: c, key: `${c.suit}|${c.value}` }));
+  }
+  const legalPlays = [
+    { cards: [myHand[1]], utility: 5 },
+    { cards: [myHand[2]], utility: 4 },
+    { cards: [myHand[0]], utility: -20 }
+  ];
+  const baseParams = {
+    mySeat: 2, bankerSeat: 2, hand: myHand, legalPlays, belief, handCounts, bottomCount: 6,
+    currentTrick: [{ seat: 1, cards: [leadCard] }], trumpSuit: 'spade', trumpRank: '5',
+    baseIdleScore: 100, eventLoopLagMs: 0, enablePimc: true, lastTrickMult: 1
+  };
+  const res1 = aiPimc.solvePimc({ ...baseParams, rng: makeStage90Rng(20261224) });
+  assert.ok(res1 && res1.worldsUsed >= 2, 'PIMC 应返回有效结果');
+  assert.notStrictEqual(res1.chosenCards[0].id, bj.id, '庄家残局 3 手应先放走 0 分小墩，不可提前交出唯一顶张大主');
+  const res2 = aiPimc.solvePimc({ ...baseParams, rng: makeStage90Rng(20261224) });
+  assert.strictEqual(res1.chosenCards[0].id, res2.chosenCards[0].id, '固定种子下应确定性复现');
+  assert.ok(res1.worldsUsed >= 2, `PIMC 应至少完成 2 个世界，实际 ${res1.worldsUsed}`);
+  const v8 = aiPimc.computePimcValve(0, 8);
+  assert.strictEqual(v8.T_max, 8, 'maxThinkMs=8 时 T_max 收紧到 8ms');
+  assert.ok(v8.W <= 2, `maxThinkMs=8 时 W<=2，实际 ${v8.W}`);
+  const v18 = aiPimc.computePimcValve(0, 18);
+  assert.strictEqual(v18.T_max, 18, 'maxThinkMs=18 时 T_max 收紧到 18ms');
+  assert.ok(v18.W <= 4, `maxThinkMs=18 时 W<=4，实际 ${v18.W}`);
+  assert.strictEqual(aiPimc.computePimcValve(0, 0), null, 'maxThinkMs<=0 直接降级 null');
+  assert.strictEqual(aiPimc.computePimcValve(100, 18), null, 'lag>=80 仍直接降级 null');
+  const tBudget = Date.now();
+  const resBudget = aiPimc.solvePimc({ ...baseParams, maxThinkMs: 8, rng: makeStage90Rng(7) });
+  const elapsedBudget = Date.now() - tBudget;
+  assert.ok(resBudget === null || (resBudget.worldsUsed >= 2 && resBudget.valve.T_max <= 8 && resBudget.valve.W <= 2), '预算收紧后仍满足降级语义');
+  assert.ok(elapsedBudget < 30, `8ms 预算调用应快速返回，实际 ${elapsedBudget}ms`);
+  const t0 = Date.now();
+  const resLag = aiPimc.solvePimc({ ...baseParams, eventLoopLagMs: 100, rng: makeStage90Rng(1) });
+  const elapsedLag = Date.now() - t0;
+  assert.strictEqual(resLag, null, 'eventLoopLagMs=100 立即返回 null');
+  assert.ok(elapsedLag < 15, `高负载降级应立即返回 <15ms，实际 ${elapsedLag}ms`);
 });
 
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

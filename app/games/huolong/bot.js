@@ -8,8 +8,24 @@ const {
   getSuitForNthJoker
 } = require('./rules');
 const { computeVipHint } = require('./hint-ai');
+const aiTactics = require('./ai-tactics');
 
 function getAutoBuryCards(player, gs) {
+  if (gs && gs.enableTactics !== false && player && Array.isArray(player.hand) && player.hand.length > 6) {
+    try {
+      const res = aiTactics.chooseOptimalBottom(player.hand, {
+        trumpSuit: gs.trumpSuit,
+        trumpRank: gs.trumpRank !== undefined && gs.trumpRank !== null ? gs.trumpRank : gs.currentLevel,
+        bottomCount: 6
+      });
+      if (res && Array.isArray(res.cards) && res.cards.length === 6) {
+        const ids = res.cards.map(c => c && c.id).filter(Boolean);
+        if (ids.length === 6 && new Set(ids).size === 6) return ids;
+      }
+    } catch (_e) {
+      // 回退既有埋底逻辑
+    }
+  }
   const { trumpSuit, currentLevel } = gs;
   const seen = new Set();
   const unique = [];

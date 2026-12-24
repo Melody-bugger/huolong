@@ -2642,6 +2642,7 @@ const eventLoopHistogram = monitorEventLoopDelay({ resolution: 20 });
 eventLoopHistogram.enable();
 let aiLoadLevel = 0; // 0=正常 1=轻度降级 2=重度降级
 let aiLoadLowStreak = 0;
+let lastEventLoopLagMs = 0; // 最近一次 1s 窗口 P95 事件循环延迟，供 hint-ai Stage90 降级阀使用
 
 function getEffectiveAiBudget(role) {
   const level = aiLoadLevel;
@@ -2657,6 +2658,7 @@ function getEffectiveAiBudget(role) {
 
 const aiLoadTimer = setInterval(() => {
   const elLagMs = eventLoopHistogram.percentile(95) / 1e6;
+  lastEventLoopLagMs = Number.isFinite(elLagMs) ? Math.max(0, elLagMs) : 0;
   eventLoopHistogram.reset();
   if (elLagMs >= 80) {
     aiLoadLevel = 2;
@@ -2841,6 +2843,7 @@ function buildPublicHintGs(room, gs, playerIdx) {
     idleScore: gs.idleScore || 0,
     bankerPosition: bankerPlayer ? bankerPlayer.position : null,
     handCounts,
+    eventLoopLagMs: Number.isFinite(lastEventLoopLagMs) ? lastEventLoopLagMs : 0,
     visibleBottomCards: bottomPayload.bottomVisible ? bottomPayload.peekBottomCards : null,
     bottomBigJokers: bottomPayload.bottomVisible && Array.isArray(bottomPayload.peekBottomCards)
       ? bottomPayload.peekBottomCards.filter(c => c && c.jokerType === 'big').length

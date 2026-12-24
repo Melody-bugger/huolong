@@ -15,12 +15,17 @@ const {
   getPlayPower
 } = require('./rules');
 const { extractStateFeatures, predictValue, loadValueModel } = require('./value-net');
+const aiBelief = require('./ai-belief');
+const aiTactics = require('./ai-tactics');
+const aiPimc = require('./ai-pimc');
 
 const SEAT_TURN_ORDER = ['top', 'left', 'bottom', 'right'];
 const MAX_ROLLOUT_CANDIDATES = 6;
 const WORLD_COUNT = 18;
 const MAX_THINK_MS = 18;
 const LOOKAHEAD_TRICKS = 3;
+// Stage90 领出战术权重：既有 v5 领出启发式已有清主/送分/断门加分，新 evaluateLeadTactics 以 0.25 保守叠加，避免重复计分与复式基准退化
+const STAGE90_LEAD_TACTICS_WEIGHT = 0.25;
 
 /**
  * V5 核心可调权重（默认值与 V5 硬编码完全一致，零行为漂移）。
@@ -369,12 +374,148 @@ function getRemainingActors(myPos, roundPlays) {
 /**
  * 第一层：构建公共记牌记忆与断门推断
  */
+function extractHistoryTricks(playedHistory) {
+  const tricks = [];
+  if (!Array.isArray(playedHistory)) return tricks;
+  for (const item of playedHistory) {
+    if (!item) continue;
+    if (Array.isArray(item)) {
+      const plays = item.filter(p => p && Array.isArray(p.cards) && p.cards.length > 0)
+        .map(p => ({
+          position: p.position || SEAT_TURN_ORDER[Number(p.seat)] || null,
+          cards: p.cards,
+          leadSuit: p.leadSuit,
+          leadIsMain: p.leadIsMain
+        }));
+      if (plays.length > 0) tricks.push(plays);
+      continue;
+    }
+    if (Array.isArray(item.plays)) {
+      const plays = item.plays.filter(p => p && Array.isArray(p.cards) && p.cards.length > 0)
+        .map(p => ({
+          position: p.position || SEAT_TURN_ORDER[Number(p.seat)] || null,
+          cards: p.cards,
+          leadSuit: p.leadSuit,
+          leadIsMain: p.leadIsMain
+        }));
+      if (plays.length > 0) tricks.push(plays);
+      continue;
+    }
+    if (Array.isArray(item.cards) && item.cards.length > 0) {
+      const pos = item.position || SEAT_TURN_ORDER[Number(item.playerIndex)] || SEAT_TURN_ORDER[Number(item.seat)] || null;
+      const entry = { position: pos, cards: item.cards, leadSuit: item.leadSuit, leadIsMain: item.leadIsMain };
+      const cur = tricks.length > 0 ? tricks[tricks.length - 1] : null;
+      const last = cur && cur.length > 0 ? cur[cur.length - 1] : null;
+      const curIdx = last && last.position ? SEAT_TURN_ORDER.indexOf(last.position) : -1;
+      const entryIdx = pos ? SEAT_TURN_ORDER.indexOf(pos) : -1;
+      const firstIdx = cur && cur[0] && cur[0].position ? SEAT_TURN_ORDER.indexOf(cur[0].position) : -1;
+      const belongs = !!(cur && cur.length < 4 && curIdx >= 0 && entryIdx === (curIdx + 1) % 4 && entryIdx !== firstIdx);
+      if (belongs) cur.push(entry);
+      else tricks.push([entry]);
+    }
+  }
+  return tricks;
+}
+
+function resolveStage90Flags(gs, options) {
+  const optT = options && options.enableTactics !== undefined ? options.enableTactics : undefined;
+  const gsT = gs && gs.enableTactics !== undefined ? gs.enableTactics : undefined;
+  const optP = options && options.enablePimc !== undefined ? options.enablePimc : undefined;
+  const gsP = gs && gs.enablePimc !== undefined ? gs.enablePimc : undefined;
+  return {
+    enableTactics: optT !== undefined ? !!optT : (gsT !== undefined ? !!gsT : true),
+    enablePimc: optP !== undefined ? !!optP : (gsP !== undefined ? !!gsP : true)
+  };
+}
+
+function getStage90Seats(player, gs) {
+  const myPos = player && player.position ? player.position : null;
+  let mySeat = myPos ? SEAT_TURN_ORDER.indexOf(myPos) : -1;
+  if (mySeat < 0 && gs && gs.mySeat !== undefined && gs.mySeat !== null) {
+    const n = Number(gs.mySeat);
+    if (Number.isInteger(n) && n >= 0 && n <= 3) mySeat = n;
+  }
+  let bankerSeat = -1;
+  if (gs && gs.bankerPosition) bankerSeat = SEAT_TURN_ORDER.indexOf(gs.bankerPosition);
+  if (bankerSeat < 0 && gs && gs.bankerSeat !== undefined && gs.bankerSeat !== null) {
+    const n = Number(gs.bankerSeat);
+    if (Number.isInteger(n) && n >= 0 && n <= 3) bankerSeat = n;
+  }
+  return { mySeat, bankerSeat };
+}
+
+function canonicalTricksFromHistory(playedHistory) {
+  const tricks = extractHistoryTricks(playedHistory);
+  return tricks.map(plays => ({
+    plays: plays.map(p => {
+      const seat = p.position ? SEAT_TURN_ORDER.indexOf(p.position) : -1;
+      return { seat, position: p.position, cards: p.cards };
+    }).filter(p => p.seat >= 0)
+  })).filter(t => t.plays.length > 0);
+}
+
+function canonicalCurrentTrick(roundPlays) {
+  if (!Array.isArray(roundPlays)) return [];
+  return roundPlays.map(rp => {
+    if (!rp || !Array.isArray(rp.cards) || rp.cards.length === 0) return null;
+    let seat = rp.position ? SEAT_TURN_ORDER.indexOf(rp.position) : -1;
+    if (seat < 0 && rp.seat !== undefined) seat = Number(rp.seat);
+    if (!Number.isInteger(seat) || seat < 0 || seat > 3) return null;
+    return { seat, position: rp.position || SEAT_TURN_ORDER[seat], cards: rp.cards };
+  }).filter(Boolean);
+}
+
+function buildStage90Belief(player, gs, memory) {
+  if (!player || !gs) return null;
+  if (memory && memory._stage90Belief) return memory._stage90Belief;
+  const { mySeat, bankerSeat } = getStage90Seats(player, gs);
+  if (mySeat < 0) return null;
+  const rank = gs.trumpRank !== undefined && gs.trumpRank !== null ? gs.trumpRank : gs.currentLevel;
+  const handCountsArr = [0, 0, 0, 0];
+  for (let s = 0; s < 4; s++) {
+    const pos = SEAT_TURN_ORDER[s];
+    let cnt = null;
+    if (memory && memory.seatHandCounts && Number.isFinite(Number(memory.seatHandCounts[pos]))) {
+      cnt = Number(memory.seatHandCounts[pos]);
+    } else if (gs.seatHandCounts && Number.isFinite(Number(gs.seatHandCounts[pos]))) {
+      cnt = Number(gs.seatHandCounts[pos]);
+    } else if (gs.handCounts) {
+      if (Array.isArray(gs.handCounts) && Number.isFinite(Number(gs.handCounts[s]))) cnt = Number(gs.handCounts[s]);
+      else if (!Array.isArray(gs.handCounts) && Number.isFinite(Number(gs.handCounts[pos]))) cnt = Number(gs.handCounts[pos]);
+    }
+    if (cnt === null && pos === player.position) cnt = (player.hand || []).length;
+    handCountsArr[s] = Math.max(0, Math.floor(Number(cnt) || 0));
+  }
+  const canonicalHistory = canonicalTricksFromHistory(Array.isArray(gs.playedHistory) ? gs.playedHistory : []);
+  const currentTrick = canonicalCurrentTrick(gs.roundPlays);
+  let bottomCards = null;
+  if (mySeat === bankerSeat) {
+    if (Array.isArray(gs.bottomCards)) bottomCards = gs.bottomCards;
+    else if (Array.isArray(gs.visibleBottomCards)) bottomCards = gs.visibleBottomCards;
+  }
+  const belief = aiBelief.buildBeliefState({
+    mySeat,
+    myHand: player.hand || [],
+    playedHistory: canonicalHistory,
+    currentTrick,
+    bankerSeat,
+    bottomCards,
+    trumpSuit: gs.trumpSuit,
+    trumpRank: rank,
+    callHistory: Array.isArray(gs.callHistory) ? gs.callHistory : null,
+    handCounts: handCountsArr
+  });
+  if (memory) memory._stage90Belief = belief;
+  return belief;
+}
+
 function buildPublicMemory(player, gs) {
   const { trumpSuit, currentLevel } = gs;
   const hand = Array.isArray(player.hand) ? player.hand : [];
   const roundPlays = Array.isArray(gs.roundPlays) ? gs.roundPlays : [];
   const playedHistory = Array.isArray(gs.playedHistory) ? gs.playedHistory : [];
   const visibleBottom = Array.isArray(gs.visibleBottomCards) ? gs.visibleBottomCards : null;
+  const historyTricks = extractHistoryTricks(playedHistory);
 
   const seenIds = new Set();
   const myHandScore = hand.reduce((sum, c) => {
@@ -383,11 +524,17 @@ function buildPublicMemory(player, gs) {
   }, 0);
 
   let playedScore = 0;
-  for (const h of playedHistory) {
-    for (const c of (h && Array.isArray(h.cards) ? h.cards : [])) {
-      if (c && c.id && !seenIds.has(c.id)) {
-        seenIds.add(c.id);
-        playedScore += getCardScore(c.value);
+  for (const trick of historyTricks) {
+    for (const p of trick) {
+      for (const c of (p && Array.isArray(p.cards) ? p.cards : [])) {
+        if (c && c.id) {
+          if (!seenIds.has(c.id)) {
+            seenIds.add(c.id);
+            playedScore += getCardScore(c.value);
+          }
+        } else if (c) {
+          playedScore += getCardScore(c.value);
+        }
       }
     }
   }
@@ -469,24 +616,19 @@ function buildPublicMemory(player, gs) {
     }
   };
 
-  // 将 playedHistory 按“4人一墩”或“leadSuit 切换”分组扫描，同时记录断门与对家未出分信号
-  let curTrick = [];
-  for (let i = 0; i < playedHistory.length; i++) {
-    const item = playedHistory[i];
-    if (!item || !item.position || !Array.isArray(item.cards) || item.cards.length === 0) continue;
-    if (item.leadSuit || item.leadIsMain !== undefined) {
-      const itemBucket = item.leadIsMain ? '__main__' : item.leadSuit;
-      if (itemBucket && item.cards.some(c => getBucket(c, trumpSuit, currentLevel) !== itemBucket)) {
-        if (knownVoids[item.position]) knownVoids[item.position].add(itemBucket);
+  // 兼容旧扁平 playedHistory 与 Stage90 墩级 playedHistory（含 plays）
+  for (const trick of historyTricks) {
+    for (const item of trick) {
+      if (!item || !item.position || !Array.isArray(item.cards) || item.cards.length === 0) continue;
+      if (item.leadSuit || item.leadIsMain !== undefined) {
+        const itemBucket = item.leadIsMain ? '__main__' : item.leadSuit;
+        if (itemBucket && item.cards.some(c => getBucket(c, trumpSuit, currentLevel) !== itemBucket)) {
+          if (knownVoids[item.position]) knownVoids[item.position].add(itemBucket);
+        }
       }
     }
-    curTrick.push(item);
-    if (curTrick.length === 4) {
-      analyzeTrickSignals(curTrick);
-      curTrick = [];
-    }
+    analyzeTrickSignals(trick);
   }
-  if (curTrick.length > 0) analyzeTrickSignals(curTrick);
   analyzeTrickSignals(roundPlays);
 
   const inferredVoids = inferVoidSuits(playedHistory, { trumpSuit, currentLevel });
@@ -495,12 +637,23 @@ function buildPublicMemory(player, gs) {
     for (const suit of inferredVoids[pos]) knownVoids[pos].add(suit);
   }
 
-  // 公开各座位剩余张数
+  // 公开各座位剩余张数（兼容 handCounts 对象/数组、seatHandCounts 对象）
   const seatHandCounts = {};
   const actedThisRound = new Set(roundPlays.map(rp => rp && rp.position).filter(Boolean));
   for (const pos of SEAT_TURN_ORDER) {
-    if (gs.handCounts && Number.isFinite(Number(gs.handCounts[pos]))) {
-      seatHandCounts[pos] = Math.max(0, Number(gs.handCounts[pos]));
+    const posIdx = SEAT_TURN_ORDER.indexOf(pos);
+    let resolved = null;
+    if (gs.seatHandCounts && Number.isFinite(Number(gs.seatHandCounts[pos]))) {
+      resolved = Number(gs.seatHandCounts[pos]);
+    } else if (gs.handCounts) {
+      if (Array.isArray(gs.handCounts) && Number.isFinite(Number(gs.handCounts[posIdx]))) {
+        resolved = Number(gs.handCounts[posIdx]);
+      } else if (!Array.isArray(gs.handCounts) && Number.isFinite(Number(gs.handCounts[pos]))) {
+        resolved = Number(gs.handCounts[pos]);
+      }
+    }
+    if (resolved !== null) {
+      seatHandCounts[pos] = Math.max(0, resolved);
     } else if (pos === player.position) {
       seatHandCounts[pos] = hand.length;
     } else {
@@ -508,7 +661,9 @@ function buildPublicMemory(player, gs) {
     }
   }
 
-  const isActualBanker = !!(player && player.position && gs.bankerPosition && player.position === gs.bankerPosition);
+  const stage90Seats = getStage90Seats(player, gs);
+  const isActualBanker = !!(player && player.position && gs.bankerPosition && player.position === gs.bankerPosition) ||
+    (stage90Seats.mySeat >= 0 && stage90Seats.mySeat === stage90Seats.bankerSeat);
   const remainingTracker = hand.length <= 6
     ? buildRemainingCardTracker(playedHistory, hand, { trumpSuit, currentLevel }, {
         isBanker: isActualBanker,
@@ -1743,6 +1898,31 @@ function breaksIntactPair(cards, hand) {
   return false;
 }
 
+function breaksTractorStructure(cards, hand, trumpSuit, currentLevel) {
+  if (!Array.isArray(cards) || !Array.isArray(hand) || cards.length === 0) return false;
+  const groups = groupIdenticalCards(hand).filter(g => g.length >= 2 && !isMainCard(g[0], trumpSuit, currentLevel));
+  if (groups.length < 2) return false;
+  const cardIds = new Set(cards.map(c => c.id));
+  for (let i = 0; i < groups.length; i++) {
+    for (let j = i + 1; j < groups.length; j++) {
+      const a = groups[i][0];
+      const b = groups[j][0];
+      if (a.suit !== b.suit) continue;
+      const ra = VALUE_RANK[a.value] || 0;
+      const rb = VALUE_RANK[b.value] || 0;
+      if (Math.abs(ra - rb) !== 1) continue;
+      const touched = groups[i].some(c => cardIds.has(c.id)) || groups[j].some(c => cardIds.has(c.id));
+      if (!touched) continue;
+      const remA = groups[i].filter(c => !cardIds.has(c.id)).length;
+      const remB = groups[j].filter(c => !cardIds.has(c.id)).length;
+      const breaksA = remA > 0 && remA < 2 && groups[i].length >= 2;
+      const breaksB = remB > 0 && remB < 2 && groups[j].length >= 2;
+      if (breaksA || breaksB) return true;
+    }
+  }
+  return false;
+}
+
 function calcFollowLoseCost(cards, hand, ctx) {
   const trumpSuit = ctx && ctx.trumpSuit;
   const currentLevel = ctx && ctx.currentLevel;
@@ -1841,7 +2021,7 @@ function computeEndgamePlan(player, gs, memory, situation) {
 /**
  * 解析战术评估：结合记牌、断门、被压概率、牌型保护与 120 分/保底/抠底局势计算候选手牌效用
  */
-function evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion = 'v5', weights = null, tradeoff = null) {
+function evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion = 'v5', weights = null, tradeoff = null, stage90 = null) {
   const W = weights || DEFAULT_V5_WEIGHTS;
   const { useV1, useV2, useV3, useP1, useP2, useC, useBottomVsScore, useTrumpProtect, lateOnlyMaxHand } = getAlgoFlags(algoVersion);
   const lateActive = !lateOnlyMaxHand || (player.hand && player.hand.length <= lateOnlyMaxHand);
@@ -1878,6 +2058,24 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
       } else {
         splitPenalty = rank0 >= VALUE_RANK.Q ? 11 : (rank0 >= VALUE_RANK.J ? 5 : 2);
       }
+    }
+  }
+  const legacySplitPenalty = splitPenalty;
+  const s90Tactics = !!(stage90 && stage90.enableTactics);
+  let stage90SplitAdjust = 0;
+  if (s90Tactics) {
+    splitPenalty = 0;
+    if (cards.length === 1 && cardGrpLen >= 2) {
+      const isHighOrTrumpPair = isMain0
+        ? (cPow0 >= 5500 || rank0 >= VALUE_RANK.Q)
+        : (rank0 >= VALUE_RANK.Q);
+      stage90SplitAdjust = isHighOrTrumpPair
+        ? aiTactics.SPLIT_HIGH_OR_TRUMP_PAIR
+        : aiTactics.SPLIT_SIDE_SMALL_PAIR;
+      // SPLIT_* 常量粒度较粗（低主对与副A对同档时会打平），用旧 splitPenalty 的 1% 作同档微调，保留 Stage89 “优先拆小主对而非副A对”的排序
+      stage90SplitAdjust -= legacySplitPenalty * 0.01;
+    } else if (cards.length >= 2 && breaksTractorStructure(cards, hand, trumpSuit, currentLevel)) {
+      stage90SplitAdjust = aiTactics.SPLIT_TRACTOR - legacySplitPenalty * 0.01;
     }
   }
 
@@ -1997,6 +2195,14 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
   let bottomProtectWeight = needKouDiProtect ? 1.0 : 0;
   if (effUseBottomVsScore && dynamicTradeoff) {
     bottomProtectWeight = clamp(W.bottomProtectWeightMin || 0.35, W.bottomProtectWeightMax || 2.20, dynamicTradeoff.bottomProtectWeight);
+  }
+  const stage90Urgency = s90Tactics && stage90 && Number.isFinite(Number(stage90.urgency))
+    ? Number(stage90.urgency)
+    : 1;
+  const stage90BottomFactor = clamp(0.5, 1.5, 2 - stage90Urgency);
+  if (s90Tactics && stage90Urgency !== 1) {
+    scoreStakes *= stage90Urgency;
+    bottomProtectWeight *= stage90BottomFactor;
   }
   const baseSpendCost = cards.reduce((cost, c) => {
     const p = getCardPower(c, trumpSuit, currentLevel);
@@ -2120,6 +2326,23 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
       else if (eLen >= 5) utility += W.establishBonus5;
     }
     utility -= cardSpendCost * 0.25;
+    if (s90Tactics && stage90 && stage90.belief) {
+      const s90TrumpRank = gs.trumpRank !== undefined && gs.trumpRank !== null ? gs.trumpRank : currentLevel;
+      const s90LeadRaw = aiTactics.evaluateLeadTactics(cards, hand, stage90.belief, {
+        trumpSuit,
+        trumpRank: s90TrumpRank,
+        mySeat: stage90.mySeat,
+        bankerSeat: stage90.bankerSeat
+      });
+      utility += s90LeadRaw * STAGE90_LEAD_TACTICS_WEIGHT;
+      const throwGroups = groupIdenticalCards(cards);
+      if (throwGroups.length >= 2) {
+        utility += aiTactics.evaluateThrowRisk(throwGroups, stage90.belief, {
+          trumpSuit,
+          trumpRank: s90TrumpRank
+        });
+      }
+    }
 
     if (beatInfo.isMasterCard) {
       actionLabel = '记牌绝顶抢攻';
@@ -2421,7 +2644,7 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
   // Task 3：残局 3~6 手保底/抠底多步规划（只在 hand.length<=6 启用，复用现有预算）
   if (endgamePlan && endgamePlan.active) {
     const tracker = endgamePlan.tracker;
-    const bottomWeight = endgamePlan.endgameBottomWeight;
+    const bottomWeight = endgamePlan.endgameBottomWeight * (s90Tactics ? stage90BottomFactor : 1);
     const isLastPlay = cards.length >= hand.length;
     const isMainCardFn = (c) => isMainCard(c, trumpSuit, currentLevel);
     const containsMasterTrump = cards.some(c => isMainCardFn(c) && tracker.isMasterCard(c, playCtx));
@@ -2477,6 +2700,8 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
       }
     }
   }
+
+  if (s90Tactics) utility += stage90SplitAdjust;
 
   return {
     cand,
@@ -3080,6 +3305,17 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
   return { worldsUsed, scores: accum };
 }
 
+function mergeBeliefIntoMemory(memory, belief) {
+  if (!belief || !belief.voidSuits || !memory || !memory.knownVoids) return;
+  for (let seat = 0; seat < 4; seat++) {
+    const pos = SEAT_TURN_ORDER[seat];
+    const target = memory.knownVoids[pos];
+    const set = belief.voidSuits[seat];
+    if (!target || !set) continue;
+    for (const eff of set) target.add(eff === 'TRUMP' ? '__main__' : eff);
+  }
+}
+
 /**
  * 统一入口：计算 VIP 超人类智能出牌建议
  */
@@ -3101,6 +3337,31 @@ function computeVipHint(player, gs, options = {}) {
   const dynamicTradeoff = effUseBottomVsScore ? computeBottomVsScoreTradeoff(player, gs, memory, situation, W) : null;
   const { remainingActors } = getRemainingActors(player.position, gs.roundPlays);
   const candidates = generateCandidates(player, gs, memory, algoVersion);
+
+  const stage90Switches = resolveStage90Flags(gs, options);
+  const stage90AlgoActive = !!flags.useC; // v5 及后续版本启用；v1~v4 历史版本保持不变
+  const enableStage90Tactics = stage90Switches.enableTactics && stage90AlgoActive;
+  const enableStage90Pimc = stage90Switches.enablePimc && stage90AlgoActive;
+  const stage90Seats = getStage90Seats(player, gs);
+  let stage90Belief = null;
+  let stage90Urgency = 1;
+  if (enableStage90Tactics || enableStage90Pimc) {
+    stage90Belief = buildStage90Belief(player, gs, memory);
+    if (enableStage90Tactics && stage90Belief) {
+      mergeBeliefIntoMemory(memory, stage90Belief);
+      const idleScore90 = Number(gs.idleScore) || 0;
+      const remainingUnseenPoints = (memory.remainingOutsideScore || 0) + (memory.tableScore || 0);
+      stage90Urgency = aiTactics.calcThresholdUrgency(idleScore90, remainingUnseenPoints, options.thresholds);
+    }
+  }
+  const stage90Eval = {
+    enableTactics: enableStage90Tactics,
+    enablePimc: enableStage90Pimc,
+    belief: stage90Belief,
+    urgency: stage90Urgency,
+    mySeat: stage90Seats.mySeat,
+    bankerSeat: stage90Seats.bankerSeat
+  };
 
   if (candidates.length === 0) {
     return { cardIds: [hand[0].id], strategy: 'vip', analysis: null };
@@ -3144,12 +3405,49 @@ function computeVipHint(player, gs, options = {}) {
   }
 
   const evaluated = candidates.map(cand =>
-    evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion, W)
+    evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion, W, null, stage90Eval)
   );
   evaluated.sort((a, b) => b.utility - a.utility);
 
-  // P1：残局确定性求解器（hand<=3 常规触发；useC 时 hand=4 且 unknown<=12 也触发；v5-e5 按 endgameMaxHand/endgameUnknownCap 扩容）
+  // 线上/调用方思考预算（VIP 18ms、机器人 8ms、基准可传更大值），供 PIMC 与旧残局逻辑共用
   const maxThinkBudget = Number.isFinite(Number(options && options.maxThinkMs)) ? Number(options.maxThinkMs) : MAX_THINK_MS;
+
+  // Stage 90 残局 PIMC：hand<=6 且 enablePimc 时先尝试新求解器；null 时回退既有残局逻辑
+  let stage90PimcResult = null;
+  if (enableStage90Pimc && hand.length <= 6 && evaluated.length >= 2 && stage90Belief) {
+    const topWrappers = evaluated.slice(0, aiPimc.PIMC_MAX_CANDIDATES).map(item => ({
+      cards: item.cand.cards,
+      utility: item.utility,
+      evalItem: item
+    }));
+    if (topWrappers.length >= 2) {
+      const lagRaw = gs.eventLoopLagMs !== undefined
+        ? gs.eventLoopLagMs
+        : (options.eventLoopLagMs !== undefined ? options.eventLoopLagMs : 0);
+      const pimcRes = aiPimc.solvePimc({
+        mySeat: stage90Seats.mySeat,
+        bankerSeat: stage90Seats.bankerSeat,
+        hand,
+        legalPlays: topWrappers,
+        belief: stage90Belief,
+        handCounts: stage90Belief.handCounts,
+        bottomCount: stage90Belief.bottomCount || 6,
+        currentTrick: canonicalCurrentTrick(gs.roundPlays).map(p => ({ seat: p.seat, cards: p.cards })),
+        trumpSuit: gs.trumpSuit,
+        trumpRank: gs.trumpRank !== undefined && gs.trumpRank !== null ? gs.trumpRank : gs.currentLevel,
+        baseIdleScore: Number(gs.idleScore) || 0,
+        eventLoopLagMs: lagRaw,
+        maxThinkMs: maxThinkBudget,
+        enablePimc: enableStage90Pimc,
+        lastTrickMult: aiPimc.LAST_TRICK_BOTTOM_MULT
+      });
+      if (pimcRes && pimcRes.chosen && pimcRes.chosen.evalItem && pimcRes.worldsUsed >= 2) {
+        stage90PimcResult = pimcRes;
+      }
+    }
+  }
+
+  // P1：残局确定性求解器（hand<=3 常规触发；useC 时 hand=4 且 unknown<=12 也触发；v5-e5 按 endgameMaxHand/endgameUnknownCap 扩容）
   const endgameMaxHand = Number(flags.endgameMaxHand) > 0 ? Number(flags.endgameMaxHand) : 0;
   const endgameUnknownCap = Number(flags.endgameUnknownCap) > 0 ? Number(flags.endgameUnknownCap) : 0;
   const endgameTrigger = useP1 && evaluated.length > 1 && (
@@ -3158,7 +3456,7 @@ function computeVipHint(player, gs, options = {}) {
       : ((hand.length <= 3 && memory.unknownCards.length <= hand.length * 3 + 6) ||
          (useC && hand.length === 4 && memory.unknownCards.length <= 12))
   );
-  const endgameSol = endgameTrigger
+  const endgameSol = (!stage90PimcResult && endgameTrigger)
     ? solveEndgame(evaluated, player, gs, memory, situation, remainingActors, options)
     : null;
 
@@ -3167,7 +3465,23 @@ function computeVipHint(player, gs, options = {}) {
   let best = evaluated[0];
   let bestCombined = -Infinity;
 
-  if (endgameSol && endgameSol.worldsUsed > 0) {
+  if (stage90PimcResult && stage90PimcResult.chosen && stage90PimcResult.chosen.evalItem) {
+    topForRollout = evaluated;
+    best = stage90PimcResult.chosen.evalItem;
+    // PIMC 分支不单独统计首墩胜率；用启发式候选的 teamWinProb 估计填充，避免 analysis.teamWinProb 恒为 0%
+    const winProbEstimate = clamp(0, 1, Number(best.teamWinProb) || 0);
+    let estimatedWinCount = Math.round(winProbEstimate * stage90PimcResult.worldsUsed);
+    if (winProbEstimate > 0 && estimatedWinCount === 0) estimatedWinCount = 1;
+    pimc = {
+      worldsUsed: stage90PimcResult.worldsUsed,
+      scores: new Map([[best, {
+        totalValue: best.utility * stage90PimcResult.worldsUsed,
+        trick1Wins: estimatedWinCount,
+        scoreSum: 0,
+        count: stage90PimcResult.worldsUsed
+      }]])
+    };
+  } else if (endgameSol && endgameSol.worldsUsed > 0) {
     topForRollout = evaluated;
     pimc = { worldsUsed: endgameSol.worldsUsed, scores: endgameSol.scores };
     best = endgameSol.best;

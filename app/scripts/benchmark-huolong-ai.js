@@ -50,10 +50,10 @@ function seededShuffle(arr, rng) {
   return copy;
 }
 
-function generateDeals(count, seedOffset = 0) {
+function generateDeals(count, seedOffset = 0, baseSeed = 20261218) {
   const deals = [];
   for (let i = 0; i < count; i++) {
-    const rng = createSeededRng(20261218 + (i + seedOffset) * 7919);
+    const rng = createSeededRng(baseSeed + (i + seedOffset) * 7919);
     const deck = seededShuffle(createDeck(), rng);
     const trumpSuit = SUITS[i % SUITS.length];
     const currentLevel = LEVEL_ORDER[(i * 3) % LEVEL_ORDER.length];
@@ -67,7 +67,8 @@ function generateDeals(count, seedOffset = 0) {
     const rawBottom = deck.slice(156, 162);
     // 庄家（top）使用统一智能扣底，确保双方在同一手牌起点对抗
     const buryPool = [...baseHands.top, ...rawBottom];
-    const buriedIds = new Set(getAutoBuryCards({ hand: buryPool }, { trumpSuit, currentLevel }));
+    // 基准发牌夹具固定走旧埋底逻辑（enableTactics:false），不随 bot 埋底策略演进漂移
+    const buriedIds = new Set(getAutoBuryCards({ hand: buryPool }, { trumpSuit, currentLevel, enableTactics: false }));
     const buriedCards = buryPool.filter(c => buriedIds.has(c.id));
     const bankerHand = buryPool.filter(c => !buriedIds.has(c.id));
     const bottomBigJokers = buriedCards.filter(c => c.jokerType === 'big').length;
@@ -172,7 +173,10 @@ function buildDecisionSnapshot(deal, state, pos) {
       right: state.hands.right.length
     },
     visibleBottomCards: canSeeBottom ? deal.bottomCards : null,
-    bottomBigJokers: canSeeBottom ? bottomBigJokers : 0
+    bottomBigJokers: canSeeBottom ? bottomBigJokers : 0,
+    // legacy 默认基准隔离 Stage90（旧版本链与 HEAD 逐项一致）；Stage90 走 --pairs 复式对齐模式
+    enableTactics: false,
+    enablePimc: false
   };
   const player = {
     position: pos,
@@ -183,13 +187,16 @@ function buildDecisionSnapshot(deal, state, pos) {
 
 function callAlgoHint(algo, player, gs, hintOpts) {
   const isVip = algo !== 'basic';
-  return getHintCards(player, gs, {
+  const opts = {
     isVip,
     algoVersion: isVip ? algo : undefined,
     worldCount: hintOpts.worldCount ?? 8,
     maxThinkMs: hintOpts.maxThinkMs ?? 500,
     weights: algo === 'v5-custom' ? (hintOpts.weights || null) : null
-  });
+  };
+  if (hintOpts.enableTactics !== undefined) opts.enableTactics = hintOpts.enableTactics;
+  if (hintOpts.enablePimc !== undefined) opts.enablePimc = hintOpts.enablePimc;
+  return getHintCards(player, gs, opts);
 }
 
 function selectPlayedCards(hand, res) {
@@ -933,7 +940,334 @@ function printCombinedStats(pairList, budgetLabel) {
   }
 }
 
+// =====================================================================
+// Stage 90 Task 1：实战上下文全字段对齐 + 复式镜像 + 配对 t 检验 + 消融开关
+// =====================================================================
+const DUPLEX_BANKER_POSITION = 'top';
+const DUPLEX_BANKER_SEAT = SEAT_TURN_ORDER.indexOf(DUPLEX_BANKER_POSITION);
+const DUPLEX_VALID_ABLATIONS = ['tactics', 'pimc'];
+
+function parseDuplexArgs(argv) {
+  const cfg = {
+    pairs: 200,
+    seed: 20261224,
+    ablation: [],
+    newAlgo: 'v5',
+    baseAlgo: 'v5',
+    batch: 25,
+    worlds: null,
+    maxMs: null
+  };
+  const takeVal = (key, i, inlineVal) => {
+    if (inlineVal !== undefined) return inlineVal;
+    if (i + 1 >= argv.length) throw new Error(`参数 --${key} 缺少取值`);
+    return argv[i + 1];
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (!arg.startsWith('--')) throw new Error(`无法识别的参数: ${arg}`);
+    const eq = arg.indexOf('=');
+    const key = eq >= 0 ? arg.slice(2, eq) : arg.slice(2);
+    const inlineVal = eq >= 0 ? arg.slice(eq + 1) : undefined;
+    if (key === 'duplex') {
+      if (inlineVal !== undefined) throw new Error('参数 --duplex 不接受取值');
+      continue;
+    }
+    if (key === 'pairs') {
+      const raw = takeVal(key, i, inlineVal);
+      if (inlineVal === undefined) i++;
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1) throw new Error(`--pairs 必须为正整数，实际: ${raw}`);
+      cfg.pairs = n;
+      continue;
+    }
+    if (key === 'seed') {
+      const raw = takeVal(key, i, inlineVal);
+      if (inlineVal === undefined) i++;
+      const n = Number(raw);
+      if (!Number.isInteger(n)) throw new Error(`--seed 必须为整数，实际: ${raw}`);
+      cfg.seed = n;
+      continue;
+    }
+    if (key === 'ablation') {
+      const raw = takeVal(key, i, inlineVal);
+      if (inlineVal === undefined) i++;
+      const list = String(raw).split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+      if (list.length === 0) throw new Error('--ablation 不能为空（支持 tactics / pimc）');
+      for (const flag of list) {
+        if (!DUPLEX_VALID_ABLATIONS.includes(flag)) {
+          throw new Error(`未知 --ablation 开关: ${flag}（仅支持 ${DUPLEX_VALID_ABLATIONS.join(' / ')}）`);
+        }
+      }
+      cfg.ablation = list;
+      continue;
+    }
+    if (key === 'new-algo' || key === 'base-algo') {
+      const raw = takeVal(key, i, inlineVal);
+      if (inlineVal === undefined) i++;
+      const v = String(raw).toLowerCase().trim();
+      if (!Object.prototype.hasOwnProperty.call(ALGO_REGISTRY, v)) {
+        throw new Error(`Unknown algoVersion: "${raw}". Valid: ${Object.keys(ALGO_REGISTRY).join(', ')}`);
+      }
+      if (key === 'new-algo') cfg.newAlgo = v;
+      else cfg.baseAlgo = v;
+      continue;
+    }
+    if (key === 'batch') {
+      const raw = takeVal(key, i, inlineVal);
+      if (inlineVal === undefined) i++;
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1) throw new Error(`--batch 必须为正整数，实际: ${raw}`);
+      cfg.batch = n;
+      continue;
+    }
+    if (key === 'worlds' || key === 'max-ms') {
+      const raw = takeVal(key, i, inlineVal);
+      if (inlineVal === undefined) i++;
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n <= 0) throw new Error(`--${key} 必须为正数，实际: ${raw}`);
+      if (key === 'worlds') cfg.worlds = n;
+      else cfg.maxMs = n;
+      continue;
+    }
+    throw new Error(`未知参数: --${key}`);
+  }
+  return cfg;
+}
+
+function buildAlignedHandCounts(state) {
+  const arr = SEAT_TURN_ORDER.map(pos => state.hands[pos].length);
+  for (const pos of SEAT_TURN_ORDER) arr[pos] = state.hands[pos].length;
+  return arr;
+}
+
+function buildAlignedCallHistory(deal) {
+  // 攉龙叫主/反主由大王触发，并不亮出具体某张级牌；declare 记录只描述庄家位与主信息，
+  // 不提供可被 knownCards 解析的 suit/rank/value 字段，避免把虚构的具体级牌注入信念采样。
+  return [{
+    seat: DUPLEX_BANKER_SEAT,
+    position: DUPLEX_BANKER_POSITION,
+    action: 'declare',
+    type: 'declare',
+    trumpSuit: deal.trumpSuit,
+    trumpRank: deal.currentLevel,
+    cards: []
+  }];
+}
+
+function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
+  const bottomBigJokers = getDealBottomBigJokers(deal);
+  const isBankerSeat = seatIdx === DUPLEX_BANKER_SEAT;
+  const bottomPayload = isBankerSeat ? deal.bottomCards : null;
+  const handCounts = buildAlignedHandCounts(state);
+  const seatHandCounts = {};
+  for (const p of SEAT_TURN_ORDER) seatHandCounts[p] = state.hands[p].length;
+  const currentTrick = state.roundPlays.length > 0
+    ? {
+        leader: state.roundPlays[0].position,
+        leaderSeat: state.roundPlays[0].seat,
+        plays: state.roundPlays.map(rp => ({ seat: rp.seat, position: rp.position, cards: rp.cards }))
+      }
+    : null;
+  return {
+    // Stage 90 规范新契约字段
+    trumpSuit: deal.trumpSuit,
+    trumpRank: deal.currentLevel,
+    bankerSeat: DUPLEX_BANKER_SEAT,
+    mySeat: seatIdx,
+    playedHistory: state.playedHistory,
+    currentTrick,
+    idleScore: state.idleScore,
+    handCounts,
+    seatHandCounts,
+    bottomCards: bottomPayload,
+    callHistory: buildAlignedCallHistory(deal),
+    eventLoopLagMs: 0,
+    enableTactics: flags.enableTactics !== false,
+    enablePimc: flags.enablePimc !== false,
+    // 兼容现役 hint-ai.js / bot.js 旧字段名
+    currentLevel: deal.currentLevel,
+    bankerPosition: DUPLEX_BANKER_POSITION,
+    roundPlays: state.roundPlays,
+    visibleBottomCards: bottomPayload,
+    bottomBigJokers: isBankerSeat ? bottomBigJokers : 0
+  };
+}
+
+function applyDuplexPlay(deal, state, seatIdx, pos, played) {
+  const playedSet = new Set(played.map(c => c.id));
+  state.hands[pos] = state.hands[pos].filter(c => !playedSet.has(c.id));
+  state.roundPlays.push({ position: pos, seat: seatIdx, cards: played });
+  state.off++;
+  if (state.off < 4) return;
+
+  const winner = findCurrentRoundWinner(state.roundPlays, deal.trumpSuit, deal.currentLevel);
+  state.lastWinnerPos = winner.play.position;
+  state.leaderIdx = SEAT_TURN_ORDER.indexOf(state.lastWinnerPos);
+  const trickScore = state.roundPlays.reduce(
+    (sum, rp) => sum + rp.cards.reduce((s, c) => s + getCardScore(c.value), 0),
+    0
+  );
+  if (state.lastWinnerPos === 'top' || state.lastWinnerPos === 'bottom') {
+    state.bankerScore += trickScore;
+  } else {
+    state.idleScore += trickScore;
+  }
+  const firstPlay = state.roundPlays[0];
+  state.playedHistory.push({
+    leader: firstPlay.seat,
+    leaderPosition: firstPlay.position,
+    plays: state.roundPlays.map(rp => ({ seat: rp.seat, position: rp.position, cards: rp.cards })),
+    // 兼容现役 hint-ai 旧 playedHistory 消费者（按 h.cards 统计已出分）
+    cards: state.roundPlays.reduce((all, rp) => all.concat(rp.cards), [])
+  });
+  state.roundPlays = [];
+  state.off = 0;
+  state.trick++;
+}
+
+function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
+  const state = createDealState(deal);
+  const timing = [];
+  while (state.trick < 39) {
+    if (state.off === 0 && state.hands[SEAT_TURN_ORDER[state.leaderIdx]].length === 0) break;
+    const seatIdx = (state.leaderIdx + state.off) % 4;
+    const pos = SEAT_TURN_ORDER[seatIdx];
+    const isNew = newAiSeatPredicate(seatIdx);
+    const algo = isNew ? cfg.newAlgo : cfg.baseAlgo;
+    const flags = isNew ? cfg.newFlags : { enableTactics: false, enablePimc: false };
+    const gs = buildAlignedDecisionGs(deal, state, pos, seatIdx, flags);
+    const player = { position: pos, seat: seatIdx, hand: state.hands[pos] };
+    const t0 = process.hrtime.bigint();
+    const res = callAlgoHint(algo, player, gs, {
+      ...hintOpts,
+      enableTactics: flags.enableTactics,
+      enablePimc: flags.enablePimc
+    });
+    const elapsedMs = Number(process.hrtime.bigint() - t0) / 1e6;
+    if (isNew) timing.push(elapsedMs);
+    const played = selectPlayedCards(state.hands[pos], res);
+    applyDuplexPlay(deal, state, seatIdx, pos, played);
+  }
+  const fin = finalizeDeal(deal, state);
+  return {
+    finalIdleScore: fin.finalIdleScore,
+    kouDi: fin.kouDi,
+    bankerPayoff: fin.bankerPayoff,
+    idlePayoff: fin.idlePayoff,
+    timing
+  };
+}
+
+function computePairedTStat(dPairs) {
+  const n = dPairs.length;
+  if (n < 2) return null;
+  let mean = 0;
+  for (const d of dPairs) mean += d;
+  mean /= n;
+  let sq = 0;
+  for (const d of dPairs) sq += (d - mean) ** 2;
+  const sd = Math.sqrt(sq / (n - 1));
+  const se = sd / Math.sqrt(n);
+  let t;
+  if (se > 0) t = mean / se;
+  else t = mean === 0 ? 0 : (mean > 0 ? Infinity : -Infinity);
+  return { n, mean, sd, se, t };
+}
+
+function computeTimingStats(timesMs) {
+  if (!timesMs || timesMs.length === 0) return { count: 0, meanMs: null, p99Ms: null };
+  const sorted = [...timesMs].sort((a, b) => a - b);
+  const sum = sorted.reduce((s, v) => s + v, 0);
+  return {
+    count: sorted.length,
+    meanMs: sum / sorted.length,
+    p99Ms: quantileSorted(sorted, 0.99)
+  };
+}
+
+function runDuplexMode(cfg) {
+  if (cfg.pairs < 2) {
+    throw new Error(`样本不足：复式配对 t 检验至少需要 2 副牌，实际 --pairs ${cfg.pairs}`);
+  }
+  const worlds = cfg.worlds ?? (Number(process.env.BENCH_WORLDS) || 8);
+  const maxMs = cfg.maxMs ?? (Number(process.env.BENCH_MAX_MS) || 500);
+  const hintOpts = { worldCount: worlds, maxThinkMs: maxMs };
+  const ablationSet = new Set(cfg.ablation);
+  cfg.newFlags = {
+    enableTactics: !ablationSet.has('tactics'),
+    enablePimc: !ablationSet.has('pimc')
+  };
+  const ablationLabel = cfg.ablation.length > 0 ? cfg.ablation.join('+') : 'none';
+  const deals = generateDeals(cfg.pairs, 0, cfg.seed);
+  console.log(`=== 攉龙 AI 复式镜像基准（pairs=${cfg.pairs} 局数=${cfg.pairs * 2} seed=${cfg.seed} new=${cfg.newAlgo}[tactics=${cfg.newFlags.enableTactics},pimc=${cfg.newFlags.enablePimc}] base=${cfg.baseAlgo}[tactics=false,pimc=false] ablation=${ablationLabel} ${worlds}世界/${maxMs}ms batch=${cfg.batch}） ===`);
+
+  const allDiffs = [];
+  const allTimes = [];
+  let batchDiffs = [];
+  let batchTimes = [];
+  let batchStart = 1;
+  const printBatch = (endPair) => {
+    const ds = computePairedTStat(batchDiffs);
+    const ts = computeTimingStats(batchTimes);
+    const dStr = ds ? fmtNumber(ds.mean, 4) : 'N/A';
+    const seStr = ds ? fmtNumber(ds.se, 4) : 'N/A';
+    const tStr = ds ? (Number.isFinite(ds.t) ? fmtNumber(ds.t, 2) : (ds.t > 0 ? 'Inf' : '-Inf')) : 'N/A';
+    console.log(`DUPLEX-BATCH pairs=${batchStart}-${endPair} n=${batchDiffs.length} d=${dStr} SE=${seStr} t=${tStr} meanMs=${fmtNumber(ts.meanMs, 3)} p99Ms=${fmtNumber(ts.p99Ms, 3)}`);
+    batchDiffs = [];
+    batchTimes = [];
+    batchStart = endPair + 1;
+  };
+
+  for (let i = 0; i < deals.length; i++) {
+    const deal = deals[i];
+    // A 局：[0,2]=NewAI（庄家阵营），[1,3]=BaseAI；B 局同牌同庄位互换 [0,2]=BaseAI，[1,3]=NewAI
+    const legA = playDuplexLeg(deal, (seatIdx) => seatIdx % 2 === 0, cfg, hintOpts);
+    const legB = playDuplexLeg(deal, (seatIdx) => seatIdx % 2 === 1, cfg, hintOpts);
+    const sA = legA.bankerPayoff;
+    const sB = legB.idlePayoff;
+    const d = sA + sB;
+    allDiffs.push(d);
+    allTimes.push(...legA.timing, ...legB.timing);
+    batchDiffs.push(d);
+    batchTimes.push(...legA.timing, ...legB.timing);
+    if (batchDiffs.length >= cfg.batch || i === deals.length - 1) {
+      printBatch(i + 1);
+    }
+  }
+
+  if (allDiffs.length !== cfg.pairs) {
+    throw new Error(`复式对局未全部完成：期望 ${cfg.pairs} 副，实际 ${allDiffs.length} 副`);
+  }
+  if (allTimes.length === 0) {
+    throw new Error('未采集到 NewAI 单步决策耗时样本，无法输出耗时统计');
+  }
+  if (!allDiffs.every(Number.isFinite)) {
+    throw new Error('存在非有限的复式配对差值 d_i，结果无效');
+  }
+  const stats = computePairedTStat(allDiffs);
+  if (!stats) {
+    throw new Error(`样本不足：有效配对 ${allDiffs.length} 副，无法计算配对 t 检验`);
+  }
+  const timing = computeTimingStats(allTimes);
+  const tStr = Number.isFinite(stats.t) ? fmtNumber(stats.t, 4) : (stats.t > 0 ? 'Inf' : '-Inf');
+  console.log(`DUPLEX-SUMMARY pairs=${cfg.pairs} d=${fmtNumber(stats.mean, 4)} sd=${fmtNumber(stats.sd, 4)} SE=${fmtNumber(stats.se, 4)} t=${tStr} meanMs=${fmtNumber(timing.meanMs, 3)} p99Ms=${fmtNumber(timing.p99Ms, 3)} decisions=${timing.count} ablation=${ablationLabel} seed=${cfg.seed}`);
+  return { pairs: cfg.pairs, stats, timing, diffs: allDiffs };
+}
+
 function main() {
+  const argv = process.argv.slice(2);
+  if (argv.length > 0 || process.env.BENCH_DUPLEX === '1') {
+    try {
+      const cfg = parseDuplexArgs(argv);
+      runDuplexMode(cfg);
+      return;
+    } catch (err) {
+      console.error(`DUPLEX-ERROR: ${err && err.message ? err.message : String(err)}`);
+      process.exitCode = 1;
+      return;
+    }
+  }
   const rawBenchSet = String(process.env.BENCH_SET || 'dev').trim().toLowerCase();
   if (!['dev', 'holdout', 'both'].includes(rawBenchSet)) {
     throw new Error(`未知的 BENCH_SET: "${process.env.BENCH_SET}"（仅支持 dev / holdout / both）`);
