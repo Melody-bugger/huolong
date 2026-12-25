@@ -22,6 +22,7 @@ const {
   DEFAULT_BOTTOM_COUNT
 } = require('./ai-belief');
 const bottomOptimizer = require('./ai/bottom-optimizer');
+const bottomGuard = require('./ai/bottom-guard');
 
 // settlement.js 目前未导出 thresholds 常量（只内联 120/300 判定）；回退值取 docs/plan.md Task3 阶梯 [0,40,80,120,160,200]，调用方可传 thresholds 覆盖
 const PLAN_THRESHOLDS = Object.freeze([0, 40, 80, 120, 160, 200]);
@@ -379,6 +380,20 @@ function chooseOptimalBottom(hand, options = {}) {
       return {
         ...opt,
         candidatesGenerated: candidates.length
+      };
+    }
+  }
+  if (options.tacticsBottomSafeGuard) {
+    const guardedCards = bottomGuard.guardBottomCards(handArr, greedyResult.cards, trumpSuit, trumpRank, {
+      bottomCount,
+      weights: options.guardWeights
+    });
+    if (Array.isArray(guardedCards) && guardedCards.length === bottomCount) {
+      return {
+        ...greedyResult,
+        cards: guardedCards,
+        cardIds: guardedCards.map(c => c && c.id).filter(Boolean),
+        guarded: guardedCards !== greedyResult.cards
       };
     }
   }

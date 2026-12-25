@@ -26,13 +26,19 @@ function getAutoBuryCards(player, gs) {
     if (hasGs) return !!(gs.tacticsBottomOptimizer || gs.tacticsBottomCombo);
     return !!DEFAULT_AI_FLAGS.tacticsBottomOptimizer;
   })();
+  const bottomSafeGuardOn = (() => {
+    if (aiFlags && aiFlags.tacticsBottomSafeGuard !== undefined) return !!aiFlags.tacticsBottomSafeGuard;
+    if (gs && gs.tacticsBottomSafeGuard !== undefined) return !!gs.tacticsBottomSafeGuard;
+    return !!DEFAULT_AI_FLAGS.tacticsBottomSafeGuard;
+  })();
   if (gs && tacticsOn && player && Array.isArray(player.hand) && player.hand.length > 6) {
     try {
       const res = aiTactics.chooseOptimalBottom(player.hand, {
         trumpSuit: gs.trumpSuit,
         trumpRank: gs.trumpRank !== undefined && gs.trumpRank !== null ? gs.trumpRank : gs.currentLevel,
         bottomCount: 6,
-        tacticsBottomOptimizer: bottomOptOn
+        tacticsBottomOptimizer: bottomOptOn,
+        tacticsBottomSafeGuard: bottomSafeGuardOn
       });
       if (res && Array.isArray(res.cards) && res.cards.length === 6) {
         const ids = res.cards.map(c => c && c.id).filter(Boolean);
@@ -422,6 +428,7 @@ function buildPureHeuristicFlags(gs, options) {
     tacticsBottomOptimizer: (base.tacticsBottomOptimizer !== undefined || base.tacticsBottomCombo !== undefined)
       ? !!(base.tacticsBottomOptimizer || base.tacticsBottomCombo)
       : DEFAULT_AI_FLAGS.tacticsBottomOptimizer,
+    tacticsBottomSafeGuard: pick('tacticsBottomSafeGuard'),
     tacticsBid: pick('tacticsBid'),
     tacticsLeadThrow: pick('tacticsLeadThrow'),
     tacticsSmartLead: pick('tacticsSmartLead'),

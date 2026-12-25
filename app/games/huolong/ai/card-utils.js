@@ -31,6 +31,7 @@ const DEFAULT_AI_FLAGS = Object.freeze({
   tactics: true,
   tacticsBottom: true,
   tacticsBottomOptimizer: false,
+  tacticsBottomSafeGuard: false,
   tacticsBid: true,
   tacticsLeadThrow: false,
   tacticsSmartLead: false,
@@ -502,6 +503,12 @@ function resolveStage90Flags(gs, options) {
     enableTactics,
     tacticsBottom: pickTacticsSub('tacticsBottom'),
     tacticsBottomOptimizer,
+    tacticsBottomSafeGuard: (() => {
+      if (aiFlags && aiFlags.tacticsBottomSafeGuard !== undefined) return !!aiFlags.tacticsBottomSafeGuard;
+      if (options && options.tacticsBottomSafeGuard !== undefined) return !!options.tacticsBottomSafeGuard;
+      if (gs && gs.tacticsBottomSafeGuard !== undefined) return !!gs.tacticsBottomSafeGuard;
+      return !!DEFAULT_AI_FLAGS.tacticsBottomSafeGuard;
+    })(),
     tacticsBid: pickTacticsSub('tacticsBid'),
     tacticsLeadThrow: pickTacticsSub('tacticsLeadThrow'),
     tacticsSmartLead: pickTacticsSub('tacticsSmartLead'),

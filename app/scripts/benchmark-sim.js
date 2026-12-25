@@ -41,6 +41,7 @@ const ALL_OFF_AI_FLAGS = Object.freeze({
   enableTactics: false,
   tacticsBottom: false,
   tacticsBottomOptimizer: false,
+  tacticsBottomSafeGuard: false,
   tacticsBid: false,
   tacticsLeadThrow: false,
   tacticsSmartLead: false,
@@ -64,6 +65,7 @@ function buildProductionEvalFlags(overrides = {}) {
     enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
     tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
     tacticsBottomOptimizer: DEFAULT_AI_FLAGS.tacticsBottomOptimizer !== false,
+    tacticsBottomSafeGuard: DEFAULT_AI_FLAGS.tacticsBottomSafeGuard !== false,
     tacticsBid: DEFAULT_AI_FLAGS.tacticsBid !== false,
     tacticsLeadThrow: DEFAULT_AI_FLAGS.tacticsLeadThrow !== false,
     tacticsSmartLead: DEFAULT_AI_FLAGS.tacticsSmartLead !== false,
@@ -670,6 +672,7 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
       tacticsBottomOptimizer: (flags.tacticsBottomOptimizer !== undefined || flags.tacticsBottomCombo !== undefined)
         ? !!(flags.tacticsBottomOptimizer || flags.tacticsBottomCombo)
         : false,
+      tacticsBottomSafeGuard: flags.tacticsBottomSafeGuard !== undefined ? !!flags.tacticsBottomSafeGuard : false,
       tacticsBid: flags.tacticsBid !== undefined ? !!flags.tacticsBid : (flags.enableTactics !== false),
       tacticsLeadThrow: flags.tacticsLeadThrow !== undefined ? !!flags.tacticsLeadThrow : (flags.enableTactics !== false),
       tacticsSmartLead: flags.tacticsSmartLead !== undefined ? !!flags.tacticsSmartLead : (flags.enableTactics !== false),
@@ -779,6 +782,7 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
       tacticsBottom: true,
       tacticsBottomOptimizer: false,
       tacticsBottomCombo: false,
+      tacticsBottomSafeGuard: false,
       enableBid: true,
       tacticsBid: true
     });
@@ -788,6 +792,7 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
       tacticsBottom: false,
       tacticsBottomOptimizer: false,
       tacticsBottomCombo: false,
+      tacticsBottomSafeGuard: false,
       enableBid: false,
       tacticsBid: false
     });

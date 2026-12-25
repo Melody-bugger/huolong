@@ -72,6 +72,7 @@ function computeVipHint(player, gs, options = {}) {
     enableTactics: enableStage90Tactics,
     tacticsBottom: stage90Switches.tacticsBottom && stage90AlgoActive,
     tacticsBottomOptimizer: stage90Switches.tacticsBottomOptimizer && stage90AlgoActive,
+    tacticsBottomSafeGuard: stage90Switches.tacticsBottomSafeGuard && stage90AlgoActive,
     tacticsBid: stage90Switches.tacticsBid && stage90AlgoActive,
     tacticsLeadThrow,
     tacticsSmartLead,

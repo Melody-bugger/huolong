@@ -48,12 +48,14 @@ const STAGE101_THRESHOLDS = Object.freeze({
 const STAGE102_SEEDS = Object.freeze([20270101, 20270102]);
 const STAGE103_HOLDOUT_SEEDS = Object.freeze([20270103, 20270104]);
 const STAGE104_HOLDOUT_SEEDS = Object.freeze([20270105, 20270106]);
+const STAGE106_HOLDOUT_SEEDS = Object.freeze([20270107, 20270108]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
   ...STAGE102_SEEDS,
   ...STAGE103_HOLDOUT_SEEDS,
-  ...STAGE104_HOLDOUT_SEEDS
+  ...STAGE104_HOLDOUT_SEEDS,
+  ...STAGE106_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -69,6 +71,7 @@ const WAVE1_FLAGS = Object.freeze({
   enableTactics: true,
   tacticsBottom: true,
   tacticsBottomOptimizer: false,
+  tacticsBottomSafeGuard: false,
   tacticsBid: true,
   tacticsLeadThrow: false,
   tacticsSmartLead: false,
@@ -174,10 +177,12 @@ if (!isMainThread) {
   const { SAFE_LEAD_WEIGHTS } = require('../games/huolong/ai/safe-lead');
   const { POINT_DEFENSE_WEIGHTS } = require('../games/huolong/ai/point-defense');
   const { BOTTOM_OPTIMIZER_WEIGHTS } = require('../games/huolong/ai/bottom-optimizer');
+  const { BOTTOM_GUARD_WEIGHTS } = require('../games/huolong/ai/bottom-guard');
 
   const EVAL_FLAG_MAP = Object.freeze({
     tacticsBottomOptimizer: 'tacticsBottomOptimizer',
     tacticsBottomCombo: 'tacticsBottomOptimizer',
+    tacticsBottomSafeGuard: 'tacticsBottomSafeGuard',
     tacticsSafeLead: 'tacticsSafeLead',
     tacticsSmartLead: 'tacticsSmartLead',
     tacticsLeadThrow: 'tacticsLeadThrow',
@@ -196,6 +201,7 @@ if (!isMainThread) {
   });
 
   const KEY_SOURCE_FILES = Object.freeze([
+    'app/games/huolong/ai/bottom-guard.js',
     'app/games/huolong/ai/bottom-optimizer.js',
     'app/games/huolong/ai/safe-lead.js',
     'app/games/huolong/ai/point-defense.js',
@@ -250,6 +256,7 @@ if (!isMainThread) {
       enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
       tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
       tacticsBottomOptimizer: DEFAULT_AI_FLAGS.tacticsBottomOptimizer !== false,
+      tacticsBottomSafeGuard: DEFAULT_AI_FLAGS.tacticsBottomSafeGuard !== false,
       tacticsBid: DEFAULT_AI_FLAGS.tacticsBid !== false,
       enableBid: DEFAULT_AI_FLAGS.bid !== false,
       tacticsFollowRuff: DEFAULT_AI_FLAGS.tacticsFollowRuff !== false,
@@ -327,9 +334,9 @@ if (!isMainThread) {
         opts.evalSeeds = seeds;
         continue;
       }
-      if (key === 'out') {
+      if (key === 'out' || key === 'out-json') {
         const trimmed = String(raw).trim();
-        if (!trimmed) throw new Error('--out 不能为空');
+        if (!trimmed) throw new Error(`--${key} 不能为空`);
         opts.outPath = trimmed;
         continue;
       }
@@ -920,6 +927,7 @@ if (!isMainThread) {
       maxMs: opts.maxMs,
       weightsSnapshot: {
         lockedParams: { ...params },
+        BOTTOM_GUARD_WEIGHTS: { ...BOTTOM_GUARD_WEIGHTS },
         BOTTOM_OPTIMIZER_WEIGHTS: { ...BOTTOM_OPTIMIZER_WEIGHTS },
         SAFE_LEAD_WEIGHTS: { ...SAFE_LEAD_WEIGHTS },
         POINT_DEFENSE_WEIGHTS: { ...POINT_DEFENSE_WEIGHTS },
