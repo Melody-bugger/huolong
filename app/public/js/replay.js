@@ -60,19 +60,39 @@
   let analysisInFlight = false;
   let lastAnalysisKey = '';
 
-  const replayState = {};
-  [
-    'matchData', 'gameType', 'moves', 'snapshots', 'currentStep', 'playingTimer', 'playSpeedMs',
-    'flippedXiangqi', 'fallbackMoveNumberMode', 'evalHistory', 'evalPointsCache', 'trialMode',
-    'trialBaseStep', 'trialBranch', 'trialDepth', 'trialBoard', 'trialNumbers', 'trialLastMove',
-    'trialNextColor', 'trialSelected', 'canvas', 'ctx', 'blunderSteps', 'aiAnalysisEnabled',
-    'aiCandidates', 'hoveredCandidate', 'analysisTimer', 'analysisSeq', 'analysisAbort',
-    'analysisInFlight', 'lastAnalysisKey'
-  ].forEach((key) => Object.defineProperty(replayState, key, {
-    enumerable: true,
-    get: () => eval(key),
-    set: (value) => { eval(key + ' = value'); }
-  }));
+  const replayState = {
+    get matchData() { return matchData; }, set matchData(v) { matchData = v; },
+    get gameType() { return gameType; }, set gameType(v) { gameType = v; },
+    get moves() { return moves; }, set moves(v) { moves = v; },
+    get snapshots() { return snapshots; }, set snapshots(v) { snapshots = v; },
+    get currentStep() { return currentStep; }, set currentStep(v) { currentStep = v; },
+    get playingTimer() { return playingTimer; }, set playingTimer(v) { playingTimer = v; },
+    get playSpeedMs() { return playSpeedMs; }, set playSpeedMs(v) { playSpeedMs = v; },
+    get flippedXiangqi() { return flippedXiangqi; }, set flippedXiangqi(v) { flippedXiangqi = v; },
+    get fallbackMoveNumberMode() { return fallbackMoveNumberMode; }, set fallbackMoveNumberMode(v) { fallbackMoveNumberMode = v; },
+    get evalHistory() { return evalHistory; }, set evalHistory(v) { evalHistory = v; },
+    get evalPointsCache() { return evalPointsCache; }, set evalPointsCache(v) { evalPointsCache = v; },
+    get trialMode() { return trialMode; }, set trialMode(v) { trialMode = v; },
+    get trialBaseStep() { return trialBaseStep; }, set trialBaseStep(v) { trialBaseStep = v; },
+    get trialBranch() { return trialBranch; }, set trialBranch(v) { trialBranch = v; },
+    get trialDepth() { return trialDepth; }, set trialDepth(v) { trialDepth = v; },
+    get trialBoard() { return trialBoard; }, set trialBoard(v) { trialBoard = v; },
+    get trialNumbers() { return trialNumbers; }, set trialNumbers(v) { trialNumbers = v; },
+    get trialLastMove() { return trialLastMove; }, set trialLastMove(v) { trialLastMove = v; },
+    get trialNextColor() { return trialNextColor; }, set trialNextColor(v) { trialNextColor = v; },
+    get trialSelected() { return trialSelected; }, set trialSelected(v) { trialSelected = v; },
+    get canvas() { return canvas; }, set canvas(v) { canvas = v; },
+    get ctx() { return ctx; }, set ctx(v) { ctx = v; },
+    get blunderSteps() { return blunderSteps; }, set blunderSteps(v) { blunderSteps = v; },
+    get aiAnalysisEnabled() { return aiAnalysisEnabled; }, set aiAnalysisEnabled(v) { aiAnalysisEnabled = v; },
+    get aiCandidates() { return aiCandidates; }, set aiCandidates(v) { aiCandidates = v; },
+    get hoveredCandidate() { return hoveredCandidate; }, set hoveredCandidate(v) { hoveredCandidate = v; },
+    get analysisTimer() { return analysisTimer; }, set analysisTimer(v) { analysisTimer = v; },
+    get analysisSeq() { return analysisSeq; }, set analysisSeq(v) { analysisSeq = v; },
+    get analysisAbort() { return analysisAbort; }, set analysisAbort(v) { analysisAbort = v; },
+    get analysisInFlight() { return analysisInFlight; }, set analysisInFlight(v) { analysisInFlight = v; },
+    get lastAnalysisKey() { return lastAnalysisKey; }, set lastAnalysisKey(v) { lastAnalysisKey = v; }
+  };
 
   const replayView = window.ReplayRender.create({
     state: replayState,

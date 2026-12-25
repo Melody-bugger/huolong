@@ -59,7 +59,8 @@ function runSerial(files) {
 
 async function runParallel(files) {
   console.log(`\n=== 攉龙规则单元测试（并发 ${files.length} 个模块）===`);
-  const results = await Promise.all(files.map(file => new Promise((resolve) => {
+  const timedFile = 'ai-stages-early.test.js';
+  const runFile = file => new Promise((resolve) => {
     const child = spawn(process.execPath, [__filename, '--worker', file], {
       cwd: process.cwd(),
       stdio: ['ignore', 'pipe', 'pipe']
@@ -74,7 +75,9 @@ async function runParallel(files) {
       const cleanOut = out.replace(/__SUITE_PASSED__:\d+\r?\n?/g, '').trimEnd();
       resolve({ file, code, count, cleanOut, err: err.trimEnd() });
     });
-  })));
+  });
+  const results = await Promise.all(files.filter(file => file !== timedFile).map(runFile));
+  if (files.includes(timedFile)) results.push(await runFile(timedFile));
 
   let totalPassed = 0;
   let failed = 0;

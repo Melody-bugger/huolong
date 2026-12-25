@@ -140,7 +140,7 @@
       overlay = document.createElement('div');
       overlay.id = 'siteStatsOverlay';
       overlay.innerHTML = `
-        <div class="site-stats-box" onclick="event.stopPropagation()">
+        <div class="site-stats-box">
           <div class="site-stats-head">
             <div class="site-stats-tabs">
               <button type="button" id="siteStatsTabRecords" class="site-stats-tab">我的战绩</button>
@@ -154,6 +154,7 @@
             <button type="button" class="site-stats-btn" id="siteStatsCloseFootBtn">关闭</button>
           </div>
         </div>`;
+      overlay.querySelector('.site-stats-box').addEventListener('click', (event) => event.stopPropagation());
       overlay.addEventListener('click', () => overlay.classList.remove('show'));
       document.body.appendChild(overlay);
       document.getElementById('siteStatsCloseBtn').onclick = () => overlay.classList.remove('show');
@@ -414,7 +415,7 @@
       overlay = document.createElement('div');
       overlay.id = 'siteAdminOverlay';
       overlay.innerHTML = `
-        <div class="site-stats-box" style="width:820px;max-width:96vw;" onclick="event.stopPropagation()">
+        <div class="site-stats-box" style="width:820px;max-width:96vw;">
           <div class="site-stats-head">
             <div class="site-stats-tabs">
               <button type="button" id="adminTabUsers" class="site-stats-tab active">用户管理</button>
@@ -432,6 +433,7 @@
             <button type="button" class="site-stats-btn" id="adminCloseFootBtn">关闭</button>
           </div>
         </div>`;
+      overlay.querySelector('.site-stats-box').addEventListener('click', (event) => event.stopPropagation());
       overlay.addEventListener('click', () => { overlay.classList.remove('show'); });
       document.body.appendChild(overlay);
       document.getElementById('adminCloseBtn').onclick = () => { overlay.classList.remove('show'); };

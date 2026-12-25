@@ -93,7 +93,7 @@ async function run(ctx) {
       if (realRapfiCache) require.cache[rapfiModulePath] = realRapfiCache;
       try { game.wss.close(); } catch (_) {}
     }
-    
+
     console.log('  [PASS] 五子棋机器人异步思考期间清空 gameState 不抛异常、不产生未处理拒绝');
   } catch (err) {
     console.error('  [FAIL] 五子棋机器人异步竞态测试:', err && err.message ? err.message : err);

@@ -1,10 +1,11 @@
 /**
- * 攉龙 AI 多核坐标寻优器（Stage 99 Wave 1）
+ * 攉龙 AI 多核坐标寻优器（Stage 100.2；锁定 bonus12/bid48，不再调参/选型）
  * 复用 benchmark-sim.js / benchmark-worker.js，仅搜索 4 个核心战术参数各 3 档并输出推荐 JSON，
- * 严禁自动修改任何业务源码。
+ * 严禁自动修改任何业务源码。锁定评测基线 flags 已逐项对齐生产 DEFAULT_AI_FLAGS。
  *
  * 用法：
  *   node app/scripts/tune-huolong-weights.js --workers 8 --pairs 150 --train-seeds 20261224,20261225 --rounds 1
+ *   node app/scripts/tune-huolong-weights.js --evaluate-holdout --pairs 200 --workers 8
  */
 'use strict';
 const fs = require('fs');
@@ -12,6 +13,86 @@ const os = require('os');
 const path = require('path');
 const Module = require('module');
 const { Worker, isMainThread, workerData } = require('worker_threads');
+
+// Stage 100.2: the locked evaluation baseline mirrors production defaults.
+// Production DEFAULT_AI_FLAGS (app/games/huolong/ai/card-utils.js) maps to
+// WAVE1_FLAGS item by item:
+//   tactics->enableTactics, tacticsBottom->tacticsBottom, tacticsBid->tacticsBid,
+//   tacticsLeadThrow->tacticsLeadThrow, tacticsSmartLead->tacticsSmartLead,
+//   tacticsFollowRuff->tacticsFollowRuff, tacticsThreshold->tacticsThreshold,
+//   tacticsEndgameHeur->tacticsEndgameHeur, bid->enableBid,
+//   bayesian->enableBayesian, equivTt->enableEquivTt,
+//   endgamePimc->enablePimc, midPimc->enableMidPimc.
+// legacyLeadBonus=true mirrors resolveStage90Flags' production default.
+// Stage 98 source defaults: ai-tactics.js `sc.callPower >= 48 && sc.T >= 6`;
+// lead-strategy.js FOLLOW_RUFF_PARTNER_VOID_BONUS=12.
+const STAGE98_ACTUAL_BID_CALL_POWER_MIN = 48;
+// Opened in Stage 100.1. Stage 100.2: production baseline record only; never
+// use these seeds for promotion, tuning, or selection.
+const WAVE1_HOLDOUT_SEEDS = Object.freeze([20261228, 20261229]);
+const WAVE1_TRAIN_SEEDS = Object.freeze([20261224, 20261225]);
+const WAVE1_HOLDOUT_THRESHOLDS = Object.freeze({
+  overallDeltaMin: 0.20,
+  perSeedDeltaMin: -0.50,
+  p99MsMax: 5.5
+});
+const WAVE1_FLAGS = Object.freeze({
+  enableTactics: true,
+  tacticsBottom: true,
+  tacticsBid: true,
+  tacticsLeadThrow: false,
+  tacticsSmartLead: false,
+  tacticsFollowRuff: true,
+  tacticsThreshold: false,
+  tacticsEndgameHeur: false,
+  enableBid: true,
+  enablePimc: false,
+  enableBayesian: true,
+  enableEquivTt: true,
+  enableMidPimc: false,
+  legacyLeadBonus: true
+});
+
+// Exactly two Wave 1 groups are pre-registered and locked before any holdout
+// evaluation. Both use the production-aligned WAVE1_FLAGS; only the locked
+// parameters differ. The baseline bonus12/bid48 matches production defaults,
+// so baselineVerified=true is backed by item-by-item flag/parameter equality.
+const WAVE1_CONFIG_GROUPS = Object.freeze([
+  Object.freeze({
+    id: 'baseline_bonus12_bid48',
+    label: 'baseline bonus12/bid48',
+    role: 'baseline',
+    baselineVerified: true,
+    stage98ActualBidCallPowerMin: STAGE98_ACTUAL_BID_CALL_POWER_MIN,
+    params: Object.freeze({ FOLLOW_RUFF_PARTNER_VOID_BONUS: 12, BID_CALL_POWER_MIN: 48 }),
+    flags: WAVE1_FLAGS
+  }),
+  Object.freeze({
+    id: 'bonus16_bid48',
+    label: 'bonus16/bid48',
+    role: 'candidate',
+    baselineVerified: false,
+    stage98ActualBidCallPowerMin: STAGE98_ACTUAL_BID_CALL_POWER_MIN,
+    params: Object.freeze({ FOLLOW_RUFF_PARTNER_VOID_BONUS: 16, BID_CALL_POWER_MIN: 48 }),
+    flags: WAVE1_FLAGS
+  })
+]);
+
+function getWave1ConfigGroup(id) {
+  if (!id) return null;
+  const group = WAVE1_CONFIG_GROUPS.find(entry => entry.id === id);
+  if (!group) throw new Error(`未知 Wave 1 config group: ${id}`);
+  return group;
+}
+
+function assertWave1TrainSeeds(seeds) {
+  const reserved = new Set(WAVE1_HOLDOUT_SEEDS);
+  const blocked = seeds.filter(seed => reserved.has(seed));
+  if (blocked.length > 0) {
+    throw new Error(`Holdout seeds are reserved for the locked holdout evaluation and cannot be used as train seeds: ${blocked.join(',')}`);
+  }
+  return seeds;
+}
 
 if (!isMainThread) {
   // 在加载 benchmark-worker / benchmark-sim / ai-tactics 之前，于 worker 内存内注入 2 个阈值参数
@@ -70,18 +151,18 @@ if (!isMainThread) {
   function buildEvalFlags() {
     return {
       enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
-      tacticsBottom: true,
-      tacticsBid: true,
-      enableBid: true,
-      tacticsFollowRuff: true,
-      tacticsSmartLead: true,
-      enableBayesian: true,
-      enableEquivTt: true,
-      enablePimc: false,
-      enableMidPimc: false,
-      tacticsLeadThrow: false,
-      tacticsThreshold: false,
-      tacticsEndgameHeur: false,
+      tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
+      tacticsBid: DEFAULT_AI_FLAGS.tacticsBid !== false,
+      enableBid: DEFAULT_AI_FLAGS.bid !== false,
+      tacticsFollowRuff: DEFAULT_AI_FLAGS.tacticsFollowRuff !== false,
+      tacticsSmartLead: DEFAULT_AI_FLAGS.tacticsSmartLead !== false,
+      enableBayesian: DEFAULT_AI_FLAGS.bayesian !== false,
+      enableEquivTt: DEFAULT_AI_FLAGS.equivTt !== false,
+      enablePimc: DEFAULT_AI_FLAGS.endgamePimc !== false,
+      enableMidPimc: DEFAULT_AI_FLAGS.midPimc !== false,
+      tacticsLeadThrow: DEFAULT_AI_FLAGS.tacticsLeadThrow !== false,
+      tacticsThreshold: DEFAULT_AI_FLAGS.tacticsThreshold !== false,
+      tacticsEndgameHeur: DEFAULT_AI_FLAGS.tacticsEndgameHeur !== false,
       legacyLeadBonus: true
     };
   }
@@ -90,10 +171,13 @@ if (!isMainThread) {
     const opts = {
       workers: Math.max(1, Math.min(os.cpus().length - 1, 8)),
       pairs: 150,
-      trainSeeds: [20261224, 20261225],
+      trainSeeds: [...WAVE1_TRAIN_SEEDS],
       rounds: 1,
       worlds: 8,
-      maxMs: 500
+      maxMs: 500,
+      configGroup: null,
+      evaluateHoldout: false,
+      trainSeedsProvided: false
     };
     const takeVal = (key, i, inlineVal) => {
       if (inlineVal !== undefined) return inlineVal;
@@ -103,6 +187,10 @@ if (!isMainThread) {
     for (let i = 0; i < argv.length; i++) {
       const arg = argv[i];
       if (!arg.startsWith('--')) throw new Error(`无法识别的参数: ${arg}`);
+      if (arg === '--evaluate-holdout') {
+        opts.evaluateHoldout = true;
+        continue;
+      }
       const eq = arg.indexOf('=');
       const key = eq >= 0 ? arg.slice(2, eq) : arg.slice(2);
       const inlineVal = eq >= 0 ? arg.slice(eq + 1) : undefined;
@@ -125,7 +213,13 @@ if (!isMainThread) {
         if (seeds.length === 0 || !seeds.every(Number.isInteger)) {
           throw new Error(`--train-seeds 必须为逗号分隔的整数，实际: ${raw}`);
         }
-        opts.trainSeeds = seeds;
+        opts.trainSeeds = assertWave1TrainSeeds(seeds);
+        opts.trainSeedsProvided = true;
+        continue;
+      }
+      if (key === 'config-group') {
+        const group = getWave1ConfigGroup(String(raw));
+        opts.configGroup = group.id;
         continue;
       }
       if (key === 'rounds') {
@@ -152,6 +246,13 @@ if (!isMainThread) {
 
   function runTunedWorkerChunk(pairIndices, seed, params, evalFlags, opts) {
     return new Promise((resolve, reject) => {
+      const workerEnv = { ...process.env };
+      if (params.FOLLOW_RUFF_PARTNER_VOID_BONUS !== undefined) {
+        workerEnv.HUOLONG_FOLLOW_RUFF_PARTNER_VOID_BONUS = String(params.FOLLOW_RUFF_PARTNER_VOID_BONUS);
+      }
+      if (params.SMART_LEAD_ENEMY_VOID_PENALTY !== undefined) {
+        workerEnv.HUOLONG_SMART_LEAD_ENEMY_VOID_PENALTY = String(params.SMART_LEAD_ENEMY_VOID_PENALTY);
+      }
       const worker = new Worker(__filename, {
         workerData: {
           pairIndices,
@@ -162,11 +263,7 @@ if (!isMainThread) {
           hintOpts: { worldCount: opts.worlds, maxThinkMs: opts.maxMs },
           tuneParams: { ...params }
         },
-        env: {
-          ...process.env,
-          HUOLONG_FOLLOW_RUFF_PARTNER_VOID_BONUS: String(params.FOLLOW_RUFF_PARTNER_VOID_BONUS),
-          HUOLONG_SMART_LEAD_ENEMY_VOID_PENALTY: String(params.SMART_LEAD_ENEMY_VOID_PENALTY)
-        }
+        env: workerEnv
       });
       let settled = false;
       const finish = (err, value) => {
@@ -187,16 +284,40 @@ if (!isMainThread) {
     });
   }
 
-  async function evaluateParamsMultiWorker(params, opts, evalFlags = buildEvalFlags(), cache = null) {
-    const key = paramKey(params);
-    if (cache && cache.has(key)) return cache.get(key);
+  function buildEvalSummary(params, allDiffs, allTimes, wallSec, telemetry) {
+    const stats = computePairedTStat(allDiffs);
+    const timing = computeTimingStats(allTimes);
+    const sortedTimes = [...allTimes].sort((a, b) => a - b);
+    const p99Ms = quantileSorted(sortedTimes, 0.99);
+    return {
+      params: { ...params },
+      pairs: allDiffs.length,
+      d: Number(stats.mean.toFixed(4)),
+      sd: Number(stats.sd.toFixed(4)),
+      SE: Number(stats.se.toFixed(4)),
+      t: Number.isFinite(stats.t) ? Number(stats.t.toFixed(4)) : stats.t,
+      meanMs: Number((timing.meanMs || 0).toFixed(3)),
+      p99Ms: Number((p99Ms || 0).toFixed(3)),
+      decisions: timing.count,
+      wallSec: Number(wallSec.toFixed(2)),
+      actualBottomCalls: telemetry.actualBottomCalls,
+      actualBottomDiffs: telemetry.actualBottomDiffs,
+      actualBidCalls: telemetry.actualBidCalls,
+      actualBidDiffs: telemetry.actualBidDiffs
+    };
+  }
+
+  async function evaluateParamsMultiWorkerOnSeeds(params, opts, evalFlags, seeds) {
     const wallStart = Date.now();
     const allDiffs = [];
     const allTimes = [];
     const telemetry = createTelemetry();
     const workerCount = Math.max(1, opts.workers);
+    const perSeed = [];
 
-    for (const seed of opts.trainSeeds) {
+    for (const seed of seeds) {
+      const seedDiffs = [];
+      const seedTimes = [];
       const chunkSize = Math.ceil(opts.pairs / workerCount);
       const childResults = [];
       const childPromises = [];
@@ -216,38 +337,111 @@ if (!isMainThread) {
       await Promise.all(childPromises);
       childResults.sort((a, b) => a.pairIdx - b.pairIdx);
       for (const wr of childResults) {
-        allDiffs.push(wr.diff);
-        allTimes.push(...wr.timing);
+        seedDiffs.push(wr.diff);
+        seedTimes.push(...wr.timing);
       }
+      const seedSummary = buildEvalSummary(params, seedDiffs, seedTimes, 0, createTelemetry());
+      perSeed.push({
+        seed,
+        pairs: seedSummary.pairs,
+        d: seedSummary.d,
+        sd: seedSummary.sd,
+        SE: seedSummary.SE,
+        t: seedSummary.t,
+        meanMs: seedSummary.meanMs,
+        p99Ms: seedSummary.p99Ms,
+        decisions: seedSummary.decisions
+      });
+      allDiffs.push(...seedDiffs);
+      allTimes.push(...seedTimes);
     }
 
-    const stats = computePairedTStat(allDiffs);
-    const timing = computeTimingStats(allTimes);
-    const sortedTimes = [...allTimes].sort((a, b) => a - b);
-    const p99Ms = quantileSorted(sortedTimes, 0.99);
     const wallSec = (Date.now() - wallStart) / 1000;
-    const summary = {
-      params: { ...params },
-      pairs: allDiffs.length,
-      d: Number(stats.mean.toFixed(4)),
-      sd: Number(stats.sd.toFixed(4)),
-      SE: Number(stats.se.toFixed(4)),
-      t: Number.isFinite(stats.t) ? Number(stats.t.toFixed(4)) : stats.t,
-      meanMs: Number((timing.meanMs || 0).toFixed(3)),
-      p99Ms: Number((p99Ms || 0).toFixed(3)),
-      decisions: timing.count,
-      wallSec: Number(wallSec.toFixed(2)),
-      actualBottomCalls: telemetry.actualBottomCalls,
-      actualBottomDiffs: telemetry.actualBottomDiffs,
-      actualBidCalls: telemetry.actualBidCalls,
-      actualBidDiffs: telemetry.actualBidDiffs
-    };
+    const summary = buildEvalSummary(params, allDiffs, allTimes, wallSec, telemetry);
+    return { summary, perSeed };
+  }
+
+  async function evaluateParamsMultiWorker(params, opts, evalFlags = buildEvalFlags(), cache = null) {
+    assertWave1TrainSeeds(opts.trainSeeds);
+    const key = paramKey(params);
+    if (cache && cache.has(key)) return cache.get(key);
+    const { summary } = await evaluateParamsMultiWorkerOnSeeds(params, opts, evalFlags, opts.trainSeeds);
     if (cache) cache.set(key, summary);
     return summary;
   }
 
+  function computeWave1HoldoutVerdict(baseline, candidate) {
+    if (!baseline || !candidate) throw new Error('holdout 裁决缺少 baseline 或 candidate 结果');
+    const perSeed = WAVE1_HOLDOUT_SEEDS.map((seed) => {
+      const b = baseline.perSeed.find(s => s.seed === seed);
+      const c = candidate.perSeed.find(s => s.seed === seed);
+      if (!b || !c) throw new Error(`holdout 结果缺少种子 ${seed}`);
+      return {
+        seed,
+        baselineD: b.d,
+        candidateD: c.d,
+        delta: Number((c.d - b.d).toFixed(4)),
+        baselineP99Ms: b.p99Ms,
+        candidateP99Ms: c.p99Ms
+      };
+    });
+    const overallDelta = Number((candidate.summary.d - baseline.summary.d).toFixed(4));
+    const maxCandidateP99Ms = Math.max(...perSeed.map(s => s.candidateP99Ms));
+    const passDelta = overallDelta >= WAVE1_HOLDOUT_THRESHOLDS.overallDeltaMin;
+    const passPerSeed = perSeed.every(s => s.delta >= WAVE1_HOLDOUT_THRESHOLDS.perSeedDeltaMin);
+    const passP99 = maxCandidateP99Ms <= WAVE1_HOLDOUT_THRESHOLDS.p99MsMax;
+    return {
+      thresholds: WAVE1_HOLDOUT_THRESHOLDS,
+      overallDelta,
+      maxCandidateP99Ms,
+      perSeed,
+      passDelta,
+      passPerSeed,
+      passP99,
+      passed: passDelta && passPerSeed && passP99
+    };
+  }
+
+  function validateWave1HoldoutOptions(opts) {
+    if (opts.configGroup) {
+      throw new Error('holdout 评估只运行已锁定的两组配置，不接受 --config-group');
+    }
+    if (opts.trainSeedsProvided) {
+      throw new Error('holdout 评估只使用保留种子，不接受 --train-seeds');
+    }
+  }
+
+  async function runWave1HoldoutEvaluation(opts) {
+    validateWave1HoldoutOptions(opts);
+    const results = [];
+    for (const group of WAVE1_CONFIG_GROUPS) {
+      const { summary, perSeed } = await evaluateParamsMultiWorkerOnSeeds(group.params, opts, group.flags, WAVE1_HOLDOUT_SEEDS);
+      results.push({
+        id: group.id,
+        label: group.label,
+        role: group.role,
+        params: { ...group.params },
+        flags: { ...group.flags },
+        summary,
+        perSeed
+      });
+    }
+    const baseline = results.find(r => r.role === 'baseline');
+    const candidate = results.find(r => r.role === 'candidate');
+    const verdict = computeWave1HoldoutVerdict(baseline, candidate);
+    return {
+      groups: results,
+      holdoutSeeds: [...WAVE1_HOLDOUT_SEEDS],
+      pairsPerSeed: opts.pairs,
+      worlds: opts.worlds,
+      maxMs: opts.maxMs,
+      verdict
+    };
+  }
+
   async function runCoordinateSearch(opts) {
-    const evalFlags = buildEvalFlags();
+    const selectedGroup = getWave1ConfigGroup(opts.configGroup);
+    const evalFlags = selectedGroup ? selectedGroup.flags : buildEvalFlags();
     const cache = new Map();
     const history = [];
     const paramNames = Object.keys(PARAM_GRID);
@@ -255,10 +449,14 @@ if (!isMainThread) {
     console.log(`=== 攉龙 AI 多核坐标寻优（workers=${opts.workers} pairs=${opts.pairs}/seed trainSeeds=${opts.trainSeeds.join(',')} rounds=${opts.rounds} worlds=${opts.worlds}/${opts.maxMs}ms）===`);
     console.log('仅输出推荐 JSON，严禁自动修改业务源码。');
 
-    const baseline = await evaluateParamsMultiWorker(DEFAULT_PARAMS, opts, evalFlags, cache);
+    const baselineParams = selectedGroup ? selectedGroup.params : DEFAULT_PARAMS;
+    if (selectedGroup) {
+      console.log(`[WAVE1] ${selectedGroup.label}; Stage 98 actual bid default=${selectedGroup.stage98ActualBidCallPowerMin}; holdout seeds reserved=${WAVE1_HOLDOUT_SEEDS.join(',')}`);
+    }
+    const baseline = await evaluateParamsMultiWorker(baselineParams, opts, evalFlags, cache);
     console.log(`[BASELINE] d=${baseline.d.toFixed(4)} SE=${baseline.SE.toFixed(4)} t=${baseline.t.toFixed(3)} meanMs=${baseline.meanMs.toFixed(3)} p99Ms=${baseline.p99Ms.toFixed(3)} wallSec=${baseline.wallSec.toFixed(2)} params=${JSON.stringify(baseline.params)}`);
 
-    let current = { ...DEFAULT_PARAMS };
+    let current = { ...baselineParams };
     let best = baseline;
 
     for (let round = 1; round <= opts.rounds; round++) {
@@ -284,6 +482,8 @@ if (!isMainThread) {
         workers: opts.workers,
         pairsPerSeed: opts.pairs,
         trainSeeds: opts.trainSeeds,
+        holdoutSeedsReserved: [...WAVE1_HOLDOUT_SEEDS],
+        configGroup: selectedGroup ? selectedGroup.id : null,
         rounds: opts.rounds,
         worlds: opts.worlds,
         maxMs: opts.maxMs,
@@ -299,9 +499,37 @@ if (!isMainThread) {
     return output;
   }
 
+  async function runWave1ConfigGroups(opts) {
+    assertWave1TrainSeeds(opts.trainSeeds);
+    const cache = new Map();
+    const results = [];
+    for (const group of WAVE1_CONFIG_GROUPS) {
+      const summary = await evaluateParamsMultiWorker(group.params, opts, group.flags, cache);
+      results.push({
+        id: group.id,
+        label: group.label,
+        params: { ...group.params },
+        summary
+      });
+    }
+    return {
+      groups: results,
+      holdoutSeedsReserved: [...WAVE1_HOLDOUT_SEEDS]
+    };
+  }
+
   if (require.main === module) {
     Promise.resolve()
-      .then(() => runCoordinateSearch(parseArgs()))
+      .then(() => {
+        const opts = parseArgs();
+        if (opts.evaluateHoldout) return runWave1HoldoutEvaluation(opts);
+        return runCoordinateSearch(opts);
+      })
+      .then((output) => {
+        if (output && output.holdoutSeeds) {
+          console.log(`\nWAVE1_HOLDOUT_RESULT_JSON=${JSON.stringify(output, null, 2)}`);
+        }
+      })
       .catch((err) => {
         console.error(`TUNE-ERROR: ${err && err.message ? err.message : String(err)}`);
         process.exitCode = 1;
@@ -311,8 +539,21 @@ if (!isMainThread) {
   module.exports = {
     PARAM_GRID,
     DEFAULT_PARAMS,
+    STAGE98_ACTUAL_BID_CALL_POWER_MIN,
+    WAVE1_TRAIN_SEEDS,
+    WAVE1_HOLDOUT_SEEDS,
+    WAVE1_HOLDOUT_THRESHOLDS,
+    WAVE1_FLAGS,
+    WAVE1_CONFIG_GROUPS,
+    buildEvalFlags,
+    getWave1ConfigGroup,
+    assertWave1TrainSeeds,
     parseArgs,
     evaluateParamsMultiWorker,
+    validateWave1HoldoutOptions,
+    computeWave1HoldoutVerdict,
+    runWave1ConfigGroups,
+    runWave1HoldoutEvaluation,
     runCoordinateSearch
   };
 }

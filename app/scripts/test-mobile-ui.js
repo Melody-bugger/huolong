@@ -439,6 +439,90 @@ async function main() {
       !replayLayout.overflowX,
       `scrollWidth=${replayLayout.scrollWidth}/${replayLayout.innerWidth}`);
 
+    // 真实页面和脚本，棋谱响应使用固定夹具，覆盖状态桥接与切步。
+    const replayFixtures = {
+      gomoku: [[7, 7, 1], [7, 8, 2]],
+      go: [[3, 3, 1], [3, 4, 2]],
+      xiangqi: [[6, 0, 5, 0, 1], [3, 0, 4, 0, 2]],
+      huolong: { initialHands: [[], [], [], []], tricks: [{ plays: [{ seat: 0, cards: [] }] }] }
+    };
+    cdp.on('Fetch.requestPaused', async ({ requestId, responseHeaders }) => {
+      try {
+        const body = await cdp.send('Fetch.getResponseBody', { requestId });
+        const headers = (responseHeaders || []).filter(h => h.name.toLowerCase() !== 'content-security-policy');
+        headers.push({ name: 'Content-Security-Policy', value: "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'" });
+        await cdp.send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: headers,
+          body: body.base64Encoded ? body.body : Buffer.from(body.body).toString('base64') });
+      } catch (err) { pageErrors.push(String(err)); }
+    });
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*replay.html*', resourceType: 'Document', requestStage: 'Response' }] });
+    const injected = await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        window.__cspViolations = [];
+        document.addEventListener('securitypolicyviolation', e => window.__cspViolations.push(e.violatedDirective));
+        const originalFetch = window.fetch;
+        window.fetch = function(input, init) {
+          const url = typeof input === 'string' ? input : input.url;
+          const match = /\\/api\\/records\\/(gomoku|go|xiangqi|huolong)\\/replay/.exec(url);
+          if (!match) return originalFetch.call(this, input, init);
+          const fixture = ${JSON.stringify(replayFixtures)}[match[1]];
+          return Promise.resolve(new Response(JSON.stringify({ ok: true, match: {
+            game: match[1], roomId: 1, replay: match[1] === 'huolong' ? fixture : { moves: fixture }, players: []
+          }}), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        };
+      })();`
+    });
+    for (const game of Object.keys(replayFixtures)) {
+      await gotoPage(`/replay.html?id=${game}`);
+      if (game === 'huolong') {
+        const state = await evalJs(`(() => {
+          const root = document.getElementById('replayHuolongRoot');
+          if (!root || root.classList.contains('hidden')) return null;
+          document.getElementById('hlNextPlayBtn').click();
+          document.getElementById('hlViewSingleBtn').click();
+          return { step: window.ReplayHuolong._state.stepIdx, view: window.ReplayHuolong._state.viewMode,
+            violations: window.__cspViolations };
+        })()`);
+        check('严格 CSP 攉龙复盘切步与视角', state && state.step === 1 && state.view === 'single' && state.violations.length === 0, JSON.stringify(state));
+        continue;
+      }
+      const replayState = await evalJs(`(() => {
+        const counter = document.getElementById('stepCounter');
+        const before = counter.textContent.trim();
+        document.getElementById('btnFirst').click();
+        const first = counter.textContent.trim();
+        document.getElementById('btnNext').click();
+        const next = counter.textContent.trim();
+        return { before, first, next, visible: !document.getElementById('replayControls').classList.contains('hidden'),
+          canvas: !document.getElementById('replayBoard').classList.contains('hidden'), violations: window.__cspViolations };
+      })()`);
+      check(`${game} 棋谱复盘加载与切步`, replayState.visible && replayState.canvas &&
+        replayState.before === '2 / 2' && replayState.first === '0 / 2' && replayState.next === '1 / 2' && replayState.violations.length === 0,
+      JSON.stringify(replayState));
+      if (game === 'gomoku') {
+        const modal = await evalJs(`(() => {
+          const stats = window._ensureStatsModalDom();
+          stats.classList.add('show');
+          stats.querySelector('.site-stats-box').click();
+          const statsInner = stats.classList.contains('show');
+          stats.click();
+          const statsOutside = !stats.classList.contains('show');
+          window.openAdminModal('users');
+          const admin = document.getElementById('siteAdminOverlay');
+          admin.querySelector('.site-stats-box').click();
+          const adminInner = admin.classList.contains('show');
+          admin.click();
+          return { statsInner, statsOutside, adminInner, adminOutside: !admin.classList.contains('show') };
+        })()`);
+        check('严格 CSP 弹窗内点击不关闭且外部点击关闭', Object.values(modal).every(Boolean), JSON.stringify(modal));
+        await new Promise(r => setTimeout(r, 150));
+        const violations = await evalJs('window.__cspViolations');
+        check('严格 CSP 弹窗交互无违规', violations.length === 0, JSON.stringify(violations));
+      }
+    }
+    await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: injected.identifier });
+    await cdp.send('Fetch.disable');
+
     check('全站移动端遍历期间无未捕获 JS 运行时异常', pageErrors.length === 0,
       pageErrors.length ? pageErrors[0] : '0 异常');
 

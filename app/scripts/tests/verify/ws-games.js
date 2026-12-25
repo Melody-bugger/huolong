@@ -12,6 +12,7 @@ async function run(ctx) {
   void fail;
   const { u1Name, u2Name, u3Name, u4Name } = shared;
   let { u1, u2, u3, u4, reLogin4, siteUtilsTxtRes } = shared;
+  if (ctx.verifyPartition !== 'huolong') {
   console.log('\n=== 5. WebSocket 未鉴权拦截 ===');
   const unauthWs = await connectWs('/ws/huolong', null);
   unauthWs.sendJson({ type: 'identify', playerId: 'bad_id', name: u1Name });
@@ -185,6 +186,8 @@ async function run(ctx) {
     w2.close();
   }
 
+  }
+  if (ctx.verifyPartition !== 'board') {
   console.log('\n=== 9. 攉龙 WS 四人开局发牌回归 ===');
   {
     const sockets = await Promise.all([
@@ -441,6 +444,7 @@ async function run(ctx) {
     }
   }
 
+  }
   Object.assign(shared, { u1, u2, u3, u4, reLogin4, siteUtilsTxtRes });
 
 }

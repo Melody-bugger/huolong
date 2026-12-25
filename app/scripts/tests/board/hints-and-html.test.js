@@ -13,6 +13,12 @@ async function run(ctx) {
   } = createBoardTestEnv(ctx);
   void test; void runAsyncTest; void attachMockedGame; void startTwoPlayerGame; void waitFor; void xiangqi;
   try {
+  test('复盘脚本禁止动态代码执行', () => {
+    for (const file of ['replay.js', 'replay-board.js', 'replay-render.js', 'replay-huolong.js']) {
+      const source = fs.readFileSync(path.join(__dirname, '../../../public/js', file), 'utf8');
+      assert.doesNotMatch(source, /\beval\s*\(|\bnew\s+Function\s*\(/, file);
+    }
+  });
   await runAsyncTest('阶段 86：GTP 坐标跳过 I 列（J4/H4）且 PV 截断上限 6 手边界正确', async () => {
     const katagoEngine = require('../../../engines/katago');
     assert.strictEqual(typeof katagoEngine.gtpToCoord, 'function', '应导出 gtpToCoord');
