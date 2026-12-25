@@ -60,10 +60,11 @@
 - **2026-12-21**：阶段 82 编制精简为固定 4 角色（工作一点没少，只是 bot 少了）——项目经理（攉龙大王）、技术经理（测试 + 审查 + 验收）、开发（服务端 + 安全 + AI，原「后端」更名）、前端（前端开发 + 页面设计 + 美术视觉）；`docs/team-skills/` 由 10 套精简为 4 套（`huolong-rules`、`huolong-frontend-ui`、`huolong-dev-ai`、`huolong-tech-review`），旧 6 套目录已删除；外部 Skill 仅允许只读发现，严禁 Agent 自动执行安装命令。
 - **2026-12-21**：汇报任务进度一律用图表（Orca inline visual HTML 图表），并标注**总进度**（如已完成/返修中/待办的占比与整体百分比），不要只发纯文字。
 - **2026-12-21**：登录**只接受 bcrypt 加盐哈希**（`$2a$/$2b$/$2y$`），不恢复 legacy 无盐 SHA-256 兼容分支；旧 SHA-256 账号需重置密码方可登录。
-- **2026-12-23**：永久固定 4 角色协作模式（工作一点没少，只是 bot 少了）：**项目经理（攉龙大王）**、**技术经理**（测试+审查+验收）、**开发**（服务端+安全+AI，原「后端」更名）、**前端**（前端开发+页面设计+美术视觉）；所有 `plan`、调度与汇报统一使用该 4 角色称呼。
+- **2026-12-23**：永久固定 4 角色协作模式（工作一点没少，只是 bot 少了）：**项目经理（攉龙大王）**、**技术经理**（测试+审查+验收）、**开发**（服务端+安全+AI，原「后端」更名）、**前端**（前端开发+页面设计+美术视觉）；所有 `plan`、调度与汇报统一使用该 4 角色称呼。（2026-12-25 更新：原「前端/后端」切分作废，角色调整为 **AI 出牌优化** 与 **代码开发**，见第八节）
 - **2026-12-23**：任务调度坚持**并行优先、能并行则并行**。由 **项目经理（攉龙大王）** 先锁定接口契约与独占文件清单，随后同时派发 **开发**、**前端**、**技术经理**（如并行编写单测与审查清单）在各自独立 worktree 推进；严禁无依赖任务串行排队。仅在代码强依赖及最终联调验收/Git 提交处汇合（同时遵守同一 API 配额池最大并发 ≤ 2）。
 - **2026-12-23**：精简根目录文档，移除 `CHANGELOG.md`、`docs/archive/` 与独立 `DESIGN.md`（视觉规范并入 `huolong-frontend-ui/SKILL.md`），`DATABASE.md` 与 `DEPLOY.md` 移入 `docs/`；改动历史统一以 `git log` 为准。
 - **2026-12-23**：验收通过后攉龙大王直接提交并 push `anti`，同时合并 `main` 并 `git push origin main`（**无需再询问 owner**），最后切回 `anti` 并汇报。
+- **2026-12-25**：固定 4 角色分工调整（原「前端/后端」切分作废）：**项目经理（攉龙大王）**（统筹拆波次、盯验收、合并回传报告，不直接改业务代码）、**技术经理**（把关规则/防作弊/引擎红线、消融数据裁决、跑门禁与 Git 推送）、**AI 出牌优化**（独占 `app/games/huolong/ai*`、`hint-ai.js`、`bot.js`、`value-net.js`、`value-model.json`、`benchmark-huolong-ai.js` 及攉龙 AI 专项单测）、**代码开发**（独占 `app/public/`、`app/pokers/`、复盘/打印/提示组件、巨型文件拆分、通用测试与构建脚本；轻量服务端/数据库胶水 `app/server.js`、`app/shared/db.js`、`app/games/huolong/replay-store.js` 由代码开发按契约维护、技术经理复核）。架构定位：**前端主导、轻量 Node/引擎胶水**。保留红线：纯引擎胜率铁律（KataGo/Rafpi/Pikafish）、三引擎坐标系与 `_queue` 串行、过期回包校验、闲家隔离底牌、Git 推送纪律。出 plan / 验收汇报规范：计算与出牌逻辑写透判定条件/边界/权重/易错点，最终按合并模板输出回传报告。
 
 ## 七、多 Bot 协作与调度铁律（阶段 80 固化）
 
@@ -71,19 +72,20 @@
 2. **返工两次停工**：同一任务/同一文件功能块被打回 2 次即停工；同一根因类别 3 天内跨任务 ≥ 2 次同样停工；由项目经理判定，外部回执或负责人书面放行后恢复。
 3. **工作区保留**：未验收并确认合入/丢弃前，严禁删除 worker 的 git worktree。
 4. **机检闸门**：`npm run check:gates`（`app/scripts/check-quality-gates.js`，支持 `--report-only` 只读）卡 4 项：`resolveAlgoVersion` 必须有 `throw` 且无顶层静默 `return 'v5'`；benchmark 无 `quadrantLabel` 静默兜底且无硬编码 `V5B_QUADRANT_ALGOS`；`app/games/huolong/*.js` 均被 `test-*.js` 引用；eslint 已为 `app/games` 与 `app/scripts` 开启 `no-unused-vars`。新改文件须严格模式通过。
+5. **两路写锁隔离（阶段 92 起）**：**AI 出牌优化** 与 **代码开发** 按第八节独占文件清单并行，严禁跨角色改同一文件；需要对方文件时先向项目经理报告并由项目经理改派。出 plan / 验收汇报必须把计算与出牌逻辑的判定条件、边界、权重与易错点写透，最终按合并模板输出回传报告。
 
 ## 八、Orca 团队成员与 Skill 映射
 
 > 全员 Skill 源文件版本化保存在 `docs/team-skills/<skill>/SKILL.md`（换机 `git pull` 即恢复；开发流程与 AI 出牌规范并入对应 SKILL）。
 
-> 阶段 82 起编制精简、自 2026-12-23 起永久固定 **4 角色协作模式**（**工作一点没少，只是 bot 少了**）：**项目经理（攉龙大王）**、**技术经理**（测试 + 审查 + 验收）、**开发**（服务端 + 安全 + AI，原「后端」更名）、**前端**（前端开发 + 页面设计 + 美术视觉）；调度规则见第七节与 `docs/team-skills/huolong-rules/SKILL.md`。Skill 索引共 4 套：
+> 阶段 82 起编制精简、2026-12-25 起固定 **4 角色协作模式**（**工作一点没少，只是 bot 少了**；原「前端/后端」切分作废）：**项目经理（攉龙大王）**、**技术经理**、**AI 出牌优化**（攉龙 AI 算法/出牌逻辑/基准）、**代码开发**（前端主导 + 工程化/接口胶水 + 复盘/打印/提示组件 + 巨型文件拆分 + 通用测试与构建脚本）；架构定位为「**前端主导、轻量 Node/引擎胶水**」。调度规则见第七节与 `docs/team-skills/huolong-rules/SKILL.md`。Skill 索引共 4 套：
 
 | 角色 | 对应 `docs/team-skills/`（必读） | 必读 `.md`（单一权威源） | 按需参考 |
 | --- | --- | --- | --- |
 | **项目经理（攉龙大王）** | `huolong-rules` | `AGENTS.md`、`README.md`、`docs/plan.md`（如有） | 全部 `docs/*.md` 与 3 套角色 SKILL |
 | **技术经理**（测试 + 审查 + 验收） | `huolong-rules`、`huolong-tech-review` | `AGENTS.md`、`README.md`、`docs/DATABASE.md`、`docs/DEPLOY.md`、`docs/plan.md`（如有） | 四款游戏 `rules.md`、`huolong-dev-ai`、`huolong-frontend-ui` |
-| **开发**（服务端 + 安全 + AI） | `huolong-rules`、`huolong-dev-ai` | `AGENTS.md`、`README.md`、`docs/DATABASE.md`、`docs/plan.md`（如有）、`app/games/huolong/rules.md` | `docs/DEPLOY.md`、三款棋类 `rules.md`、`huolong-tech-review` |
-| **前端**（前端开发 + 页面设计 + 美术视觉） | `huolong-rules`、`huolong-frontend-ui` | `AGENTS.md`、`README.md` | 四款游戏 `rules.md`、`docs/DATABASE.md`、`huolong-tech-review` |
+| **AI 出牌优化**（攉龙 AI 算法 + 出牌逻辑 + 基准） | `huolong-rules`、`huolong-dev-ai` | `AGENTS.md`、`README.md`、`docs/plan.md`（如有）、`app/games/huolong/rules.md` | `docs/DATABASE.md`、`docs/DEPLOY.md`、三款棋类 `rules.md`、`huolong-tech-review` |
+| **代码开发**（前端主导 + 页面设计 + 美术视觉 + 工程化/接口胶水） | `huolong-rules`、`huolong-frontend-ui` | `AGENTS.md`、`README.md`、`docs/DATABASE.md` | 四款游戏 `rules.md`、`docs/DEPLOY.md`、`huolong-dev-ai`、`huolong-tech-review` |
 
 ### 团队通用准则（全员适用）
 
@@ -98,12 +100,12 @@
 
 > **工作一点没少，只是 bot 少了。** 原 7 个细分岗位的全部工作一项未删减，合并为固定 4 角色；所有 `plan`、调度与汇报统一使用该 4 角色称呼。
 
-| 角色 | 负责范围 | 核心职责（承接原岗位） |
+| 角色 | 独占范围（写锁隔离） | 核心职责 |
 | --- | --- | --- |
-| **项目经理（攉龙大王）** | 全局 | 唯一对接负责人；需求策划与拆解、定契约与独占文件、调度流水线、验收并同步 Git（验收后 push `anti` + 合并 `main` 并 push `origin/main`，无需再询问 owner） |
-| **技术经理**（测试 + 审查 + 验收） | 全局所有文件 | 全量文件审查（严禁跳过）、架构决策、最终技术验收、测试与质量保障（承接原测试与技术经理职责）、疑难解答；严禁假通过 |
-| **开发**（服务端 + 安全 + AI） | `app/server.js`、`app/shared/`、`app/games/`（含 AI）、`app/engines/`、`app/scripts/`、`deploy/` 安全配置 | 服务端逻辑 + 数据安全 + 防作弊 + AI 算法（承接原后端开发、安全与反外挂职责，原「后端」统一更名「开发」）；并发/重连/SQLite 事务、限流防 OOM、零信任入参、bcrypt 唯一哈希、防透视、外挂检测、数据库防护、攉龙 AI |
-| **前端**（前端开发 + 页面设计 + 美术视觉） | `app/public/` 全部 HTML、交互 JS 与 CSS，各页 `<style>`、牌面/图片/动图、`CDN_BASE_URL` 适配 | 前端功能开发 + 页面设计 + 美术视觉（承接原前端、美术与用户体验走查职责）；前后端契约对齐、断线恢复/防连点、XSS 转义、4 套主题与 375px 适配、国风质感与牌面 ≤15KB、不破坏 DOM/JS |
+| **项目经理（攉龙大王）** | 全局（不改业务代码） | 唯一对接负责人；统筹拆波次、定契约与独占文件、盯验收、合并回传报告、验收后 push `anti` + 合并 `main` 并 push `origin/main`（无需再询问 owner） |
+| **技术经理**（测试 + 审查 + 验收） | 全局所有文件（只读审查；门禁/Git 推送由 PM 执行或授权） | 把关规则/防作弊/引擎红线、消融数据裁决、Code Review、跑门禁与最终技术验收；严禁假通过 |
+| **AI 出牌优化**（原算法/AI 侧） | `app/games/huolong/ai*`（含 ai-belief/ai-tactics/ai-pimc/ai-worker/ai-worker-pool/ai-review）、`hint-ai.js`、`bot.js`、`value-net.js`、`value-model.json`、`benchmark-huolong-ai.js`、攉龙 AI 专项单测（`tests/huolong/ai-*.test.js` 等） | 攉龙 AI 核心计算与出牌逻辑、信念状态机/采样、残局与中局 PIMC、价值网训练与推理、基准消融与调参；闲家隔离底牌、零透视、算力/降级阀红线 |
+| **代码开发**（原前端 + 工程化/接口胶水侧） | `app/public/`、`app/pokers/`、复盘/打印/提示组件、巨型文件拆分、通用测试与构建脚本；轻量服务端/数据库胶水 `app/server.js`、`app/shared/db.js`、`app/games/huolong/replay-store.js`（按契约维护，技术经理复核） | 前端功能开发 + 页面设计 + 美术视觉 + 工程化与接口胶水（4 主题/375px/XSS/断线重连/牌面 ≤15KB/不破坏 DOM；服务端轻量胶水与通用测试、构建脚本；巨型单体拆分只搬家不改逻辑、导出签名兼容） |
 
 ## 九、Orca 双模型协同（沿用）
 

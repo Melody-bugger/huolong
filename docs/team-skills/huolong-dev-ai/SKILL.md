@@ -1,12 +1,12 @@
 ---
 name: huolong-dev-ai
-description: huolong 开发（服务端 + 安全 + AI）开发规范。包含服务端并发/SQLite/重连稳定性、零信任入参/bcrypt 唯一哈希/防透视/限流/Session 哈希入库等安全红线、poker-ai 四大核心原则、基准对比与训练/推理一致性守则。
+description: huolong AI 出牌优化（攉龙 AI 算法、出牌逻辑、基准与调参）与后端安全开发规范。包含服务端并发/SQLite/重连稳定性、零信任入参/bcrypt 唯一哈希/防透视/限流/Session 哈希入库等安全红线、poker-ai 四大核心原则、基准对比与训练/推理一致性守则。
 ---
 
-# huolong 开发（服务端 + 安全 + AI）开发规范
+# huolong AI 出牌优化与后端安全开发规范
 
 > 本 SKILL 已合并原 `poker-ai`、`dev-workflow` 与 `huolong-security` 的核心条目（原独立说明文件已删除）。
-> 岗位定位：**开发**（服务端 + 安全 + AI；原「项目开发 + 网络安全」合一，原「后端」统一更名「开发」）。团队固定 4 角色：项目经理（攉龙大王）、技术经理、开发、前端。
+> 岗位定位：**AI 出牌优化**（独占 `app/games/huolong/ai*`、`hint-ai.js`、`bot.js`、`value-net.js`、`value-model.json`、`benchmark-huolong-ai.js` 及攉龙 AI 专项单测；负责攉龙 AI 核心算法、出牌逻辑、信念采样/PIMC、价值网训练与基准调参）；本 SKILL 中的服务端安全红线供 **代码开发** 维护轻量服务端/DB 胶水（`app/server.js`、`app/shared/db.js`、`app/games/huolong/replay-store.js`）时遵守、由 **技术经理** 复核。团队固定 4 角色：项目经理（攉龙大王）、技术经理、AI 出牌优化、代码开发；架构定位「前端主导、轻量 Node/引擎胶水」。
 
 ## 0. 负责范围
 - `app/server.js`、`app/shared/`（`db.js` / `index.js` / `logger.js` / `security.js`）、`app/games/`（攉龙与围棋/中国象棋/五子棋规则及 AI）、`app/engines/`、`app/scripts/`、`deploy/` 安全配置。

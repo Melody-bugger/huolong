@@ -6,7 +6,7 @@ description: huolong 技术经理（测试 + 审查 + 验收）规范。覆盖 c
 # huolong 技术经理测试、审查与验收规范
 
 > 本 SKILL 已合并原 `dev-workflow`、`poker-ai` 的验收判据与 `huolong-qa`、`huolong-security`、`huolong-diagrams` 的核心条目（原独立说明文件已删除；出牌规范细节见 `docs/team-skills/huolong-dev-ai/SKILL.md`）。
-> 岗位定位：**技术经理**（测试 + 审查 + 验收；原「技术经理 + 项目测试」合一，兜底全部测试、代码审查、安全核验与最终验收）。团队固定 4 角色：项目经理（攉龙大王）、技术经理、开发（服务端 + 安全 + AI，原「后端」更名）、前端（前端开发 + 页面设计 + 美术视觉）。
+> 岗位定位：**技术经理**（测试 + 审查 + 验收；原「技术经理 + 项目测试」合一，兜底全部测试、代码审查、安全核验与最终验收；把关规则/防作弊/引擎红线、消融数据裁决、跑门禁与 Git 推送）。团队固定 4 角色：项目经理（攉龙大王）、技术经理、AI 出牌优化（`ai*`/`hint-ai.js`/`bot.js`/`value-net.js`/`value-model.json`/`benchmark-huolong-ai.js` 及 AI 专项单测）、代码开发（`app/public/`、`app/pokers/`、复盘/打印/提示组件、巨型文件拆分、通用测试与构建脚本；轻量服务端/DB 胶水按契约维护、技术经理复核）；架构定位「前端主导、轻量 Node/引擎胶水」。
 
 ## 0. 负责范围（全量文件审查）
 - **铁律：对本次变更的 *所有* 文件负责（严禁跳过任何文件！）**——包括业务代码、前端 HTML/JS/CSS、SVG/视觉资源、测试脚本、配置模板、`AGENTS.md`、`README.md`、`docs/DATABASE.md`、`docs/DEPLOY.md`、`docs/` 下所有文档与 Skill。每一份改动都必须逐一核查，不允许以“只是文档/样式/配置”为由跳过检验。
