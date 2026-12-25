@@ -21,6 +21,7 @@ const {
   normalizeSeat,
   DEFAULT_BOTTOM_COUNT
 } = require('./ai-belief');
+const bottomOptimizer = require('./ai/bottom-optimizer');
 
 // settlement.js 目前未导出 thresholds 常量（只内联 120/300 判定）；回退值取 docs/plan.md Task3 阶梯 [0,40,80,120,160,200]，调用方可传 thresholds 覆盖
 const PLAN_THRESHOLDS = Object.freeze([0, 40, 80, 120, 160, 200]);
@@ -357,7 +358,7 @@ function chooseOptimalBottom(hand, options = {}) {
     }
   }
 
-  return {
+  const greedyResult = {
     cards: best.selected.map(e => e.card),
     cardIds: best.selected.map(e => e.card && e.card.id).filter(Boolean),
     score: best.total,
@@ -366,6 +367,22 @@ function chooseOptimalBottom(hand, options = {}) {
     candidatesGenerated: combos.length * MODES.length,
     bottomCount
   };
+  if (options.tacticsBottomOptimizer || options.tacticsBottomCombo || options.useBottomOptimizer) {
+    const opt = bottomOptimizer.optimizeBottom(handArr, {
+      trumpSuit,
+      trumpRank,
+      bottomCount,
+      greedyCards: greedyResult.cards,
+      weights: options.optimizerWeights
+    });
+    if (opt && Array.isArray(opt.cards) && opt.cards.length === bottomCount) {
+      return {
+        ...opt,
+        candidatesGenerated: candidates.length
+      };
+    }
+  }
+  return greedyResult;
 }
 
 function isPairOrTractor(cards, trumpSuit, trumpRank) {

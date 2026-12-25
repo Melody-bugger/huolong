@@ -47,11 +47,13 @@ const STAGE101_THRESHOLDS = Object.freeze({
 });
 const STAGE102_SEEDS = Object.freeze([20270101, 20270102]);
 const STAGE103_HOLDOUT_SEEDS = Object.freeze([20270103, 20270104]);
+const STAGE104_HOLDOUT_SEEDS = Object.freeze([20270105, 20270106]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
   ...STAGE102_SEEDS,
-  ...STAGE103_HOLDOUT_SEEDS
+  ...STAGE103_HOLDOUT_SEEDS,
+  ...STAGE104_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -66,6 +68,7 @@ const STAGE101_LOCKED_PARAMS = Object.freeze({
 const WAVE1_FLAGS = Object.freeze({
   enableTactics: true,
   tacticsBottom: true,
+  tacticsBottomOptimizer: false,
   tacticsBid: true,
   tacticsLeadThrow: false,
   tacticsSmartLead: false,
@@ -170,8 +173,11 @@ if (!isMainThread) {
   const { DEFAULT_AI_FLAGS } = require('../games/huolong/ai/card-utils');
   const { SAFE_LEAD_WEIGHTS } = require('../games/huolong/ai/safe-lead');
   const { POINT_DEFENSE_WEIGHTS } = require('../games/huolong/ai/point-defense');
+  const { BOTTOM_OPTIMIZER_WEIGHTS } = require('../games/huolong/ai/bottom-optimizer');
 
   const EVAL_FLAG_MAP = Object.freeze({
+    tacticsBottomOptimizer: 'tacticsBottomOptimizer',
+    tacticsBottomCombo: 'tacticsBottomOptimizer',
     tacticsSafeLead: 'tacticsSafeLead',
     tacticsSmartLead: 'tacticsSmartLead',
     tacticsLeadThrow: 'tacticsLeadThrow',
@@ -190,10 +196,12 @@ if (!isMainThread) {
   });
 
   const KEY_SOURCE_FILES = Object.freeze([
+    'app/games/huolong/ai/bottom-optimizer.js',
     'app/games/huolong/ai/safe-lead.js',
     'app/games/huolong/ai/point-defense.js',
     'app/games/huolong/ai/lead-strategy.js',
     'app/games/huolong/ai/card-utils.js',
+    'app/games/huolong/ai-tactics.js',
     'app/games/huolong/hint-ai.js',
     'app/games/huolong/bot.js',
     'app/games/huolong/turn-flow.js',
@@ -241,6 +249,7 @@ if (!isMainThread) {
     return {
       enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
       tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
+      tacticsBottomOptimizer: DEFAULT_AI_FLAGS.tacticsBottomOptimizer !== false,
       tacticsBid: DEFAULT_AI_FLAGS.tacticsBid !== false,
       enableBid: DEFAULT_AI_FLAGS.bid !== false,
       tacticsFollowRuff: DEFAULT_AI_FLAGS.tacticsFollowRuff !== false,
@@ -393,6 +402,15 @@ if (!isMainThread) {
       return execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', cwd: path.resolve(__dirname, '../..') }).trim();
     } catch (_e) {
       return 'unknown';
+    }
+  }
+
+  function readGitDirty() {
+    try {
+      const status = execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8', cwd: path.resolve(__dirname, '../..') });
+      return status.trim().length > 0;
+    } catch (_e) {
+      return null;
     }
   }
 
@@ -842,10 +860,14 @@ if (!isMainThread) {
     const isRecordOnly = hitReserved.length > 0;
     const startedAt = new Date().toISOString();
     const t0 = Date.now();
+    const gitHeadAtStart = readGitHead();
+    const gitDirty = readGitDirty();
+    const sourceHashesBefore = collectKeySourceHashes();
     const params = STAGE101_LOCKED_PARAMS;
     const offFlags = buildEvalFlags({ [evalKey]: false });
     const onFlags = buildEvalFlags({ [evalKey]: true });
     const direct = await evaluateParamsMultiWorkerOnSeeds(params, opts, onFlags, seeds, offFlags);
+    const sourceHashesAfter = collectKeySourceHashes();
     const perSeed = seeds.map((seed) => {
       const s = direct.perSeed.find(entry => entry.seed === seed);
       if (!s) throw new Error(`评估结果缺少种子 ${seed}`);
@@ -883,8 +905,11 @@ if (!isMainThread) {
         arch: process.arch,
         release: os.release()
       },
-      gitHead: readGitHead(),
-      sourceHashes: collectKeySourceHashes(),
+      gitHead: gitHeadAtStart,
+      gitDirty,
+      sourceHashesBefore,
+      sourceHashesAfter,
+      sourceHashes: sourceHashesAfter,
       startedAt,
       finishedAt,
       wallSec: totalWallSec,
@@ -895,6 +920,7 @@ if (!isMainThread) {
       maxMs: opts.maxMs,
       weightsSnapshot: {
         lockedParams: { ...params },
+        BOTTOM_OPTIMIZER_WEIGHTS: { ...BOTTOM_OPTIMIZER_WEIGHTS },
         SAFE_LEAD_WEIGHTS: { ...SAFE_LEAD_WEIGHTS },
         POINT_DEFENSE_WEIGHTS: { ...POINT_DEFENSE_WEIGHTS },
         newFlags: { ...onFlags },
@@ -1039,6 +1065,7 @@ if (!isMainThread) {
     STAGE101_THRESHOLDS,
     STAGE102_SEEDS,
     STAGE103_HOLDOUT_SEEDS,
+    STAGE104_HOLDOUT_SEEDS,
     ALL_RESERVED_HOLDOUT_SEEDS,
     STAGE102_THRESHOLDS,
     STAGE101_LOCKED_PARAMS,

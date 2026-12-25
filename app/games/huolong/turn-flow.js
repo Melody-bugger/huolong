@@ -812,7 +812,10 @@ function tryAutoBuryBanker(room, _roomId) {
   if (!gs || gs.phase !== 'burying') return false;
   const banker = room.players[gs.bankerIndex];
   if (!banker || !banker.ws) return false;
-  const autoCards = getAutoBuryCards(banker, gs);
+  const autoCards = getAutoBuryCards(banker, {
+    ...gs,
+    aiFlags: gs && gs.aiFlags ? { ...gs.aiFlags } : { ...DEFAULT_AI_FLAGS }
+  });
   if (!autoCards || autoCards.length !== 6) return false;
   return handleBuryCards(banker.ws, { cardIds: autoCards });
 }

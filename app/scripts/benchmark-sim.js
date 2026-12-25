@@ -40,6 +40,7 @@ const VALID_TRUMP_SUITS = new Set(['spade', 'heart', 'diamond', 'club']);
 const ALL_OFF_AI_FLAGS = Object.freeze({
   enableTactics: false,
   tacticsBottom: false,
+  tacticsBottomOptimizer: false,
   tacticsBid: false,
   tacticsLeadThrow: false,
   tacticsSmartLead: false,
@@ -62,6 +63,7 @@ function buildProductionEvalFlags(overrides = {}) {
   return {
     enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
     tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
+    tacticsBottomOptimizer: DEFAULT_AI_FLAGS.tacticsBottomOptimizer !== false,
     tacticsBid: DEFAULT_AI_FLAGS.tacticsBid !== false,
     tacticsLeadThrow: DEFAULT_AI_FLAGS.tacticsLeadThrow !== false,
     tacticsSmartLead: DEFAULT_AI_FLAGS.tacticsSmartLead !== false,
@@ -665,6 +667,9 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
     aiFlags: {
       tactics: flags.enableTactics !== false,
       tacticsBottom: flags.tacticsBottom !== undefined ? !!flags.tacticsBottom : (flags.enableTactics !== false),
+      tacticsBottomOptimizer: (flags.tacticsBottomOptimizer !== undefined || flags.tacticsBottomCombo !== undefined)
+        ? !!(flags.tacticsBottomOptimizer || flags.tacticsBottomCombo)
+        : false,
       tacticsBid: flags.tacticsBid !== undefined ? !!flags.tacticsBid : (flags.enableTactics !== false),
       tacticsLeadThrow: flags.tacticsLeadThrow !== undefined ? !!flags.tacticsLeadThrow : (flags.enableTactics !== false),
       tacticsSmartLead: flags.tacticsSmartLead !== undefined ? !!flags.tacticsSmartLead : (flags.enableTactics !== false),
@@ -763,10 +768,22 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
   if (tRef) {
     const handCopy = state.hands.top.slice();
     const gsTrue = buildAlignedDecisionGs(legDeal, state, 'top', 0, {
-      ...cfg.newFlags, enableTactics: true, tacticsBottom: true, enableBid: true, tacticsBid: true
+      ...cfg.newFlags,
+      enableTactics: true,
+      tacticsBottom: true,
+      tacticsBottomOptimizer: false,
+      tacticsBottomCombo: false,
+      enableBid: true,
+      tacticsBid: true
     });
     const gsFalse = buildAlignedDecisionGs(legDeal, state, 'top', 0, {
-      ...cfg.newFlags, enableTactics: false, tacticsBottom: false, enableBid: false, tacticsBid: false
+      ...cfg.newFlags,
+      enableTactics: false,
+      tacticsBottom: false,
+      tacticsBottomOptimizer: false,
+      tacticsBottomCombo: false,
+      enableBid: false,
+      tacticsBid: false
     });
     const buryTrue = getAutoBuryCards({ position: 'top', seat: 0, hand: handCopy }, gsTrue).slice().sort().join(',');
     const buryFalse = getAutoBuryCards({ position: 'top', seat: 0, hand: handCopy }, gsFalse).slice().sort().join(',');

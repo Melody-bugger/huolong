@@ -30,6 +30,7 @@ const STAGE90_LEAD_TACTICS_WEIGHT = 0.25;
 const DEFAULT_AI_FLAGS = Object.freeze({
   tactics: true,
   tacticsBottom: true,
+  tacticsBottomOptimizer: false,
   tacticsBid: true,
   tacticsLeadThrow: false,
   tacticsSmartLead: false,
@@ -475,6 +476,15 @@ function resolveStage90Flags(gs, options) {
     if (aiFlags && aiFlags[subKey] !== undefined) return !!aiFlags[subKey];
     return !!DEFAULT_AI_FLAGS[subKey];
   };
+  const tacticsBottomOptimizer = (() => {
+    const hasAi = aiFlags && (aiFlags.tacticsBottomOptimizer !== undefined || aiFlags.tacticsBottomCombo !== undefined);
+    if (hasAi) return !!(aiFlags.tacticsBottomOptimizer || aiFlags.tacticsBottomCombo);
+    const hasOpt = options && (options.tacticsBottomOptimizer !== undefined || options.tacticsBottomCombo !== undefined);
+    if (hasOpt) return !!(options.tacticsBottomOptimizer || options.tacticsBottomCombo);
+    const hasGs = gs && (gs.tacticsBottomOptimizer !== undefined || gs.tacticsBottomCombo !== undefined);
+    if (hasGs) return !!(gs.tacticsBottomOptimizer || gs.tacticsBottomCombo);
+    return !!DEFAULT_AI_FLAGS.tacticsBottomOptimizer;
+  })();
   const enableBid = pick('bid', 'enableBid');
   const pointDefense = (() => {
     if (aiFlags && aiFlags.pointDefense !== undefined) return !!aiFlags.pointDefense;
@@ -491,6 +501,7 @@ function resolveStage90Flags(gs, options) {
   return {
     enableTactics,
     tacticsBottom: pickTacticsSub('tacticsBottom'),
+    tacticsBottomOptimizer,
     tacticsBid: pickTacticsSub('tacticsBid'),
     tacticsLeadThrow: pickTacticsSub('tacticsLeadThrow'),
     tacticsSmartLead: pickTacticsSub('tacticsSmartLead'),

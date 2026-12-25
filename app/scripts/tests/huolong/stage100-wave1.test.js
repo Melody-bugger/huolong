@@ -9,6 +9,7 @@ const { DEFAULT_AI_FLAGS } = require('../../../games/huolong/ai/card-utils');
 const PROD_TO_EVAL = Object.freeze({
   tactics: 'enableTactics',
   tacticsBottom: 'tacticsBottom',
+  tacticsBottomOptimizer: 'tacticsBottomOptimizer',
   tacticsBid: 'tacticsBid',
   tacticsLeadThrow: 'tacticsLeadThrow',
   tacticsSmartLead: 'tacticsSmartLead',
@@ -44,6 +45,7 @@ function run(test) {
       assert.deepStrictEqual(group.flags, {
         enableTactics: true,
         tacticsBottom: true,
+        tacticsBottomOptimizer: DEFAULT_AI_FLAGS.tacticsBottomOptimizer,
         tacticsBid: true,
         tacticsLeadThrow: false,
         tacticsSmartLead: false,
