@@ -53,6 +53,7 @@ function run(test) {
 // ===================== VIP 超人类军师（记牌/断门/被压概率/120分坐庄/PIMC）专项测试 =====================
 
 const hintAi = require('../../../games/huolong/hint-ai');
+const { evaluateCandidateAnalytically } = require('../../../games/huolong/ai/lead-strategy');
 
 test('VIP 军师记牌推算绝顶：3 张红桃 A 已出时红桃 K 识别为绝顶且被压概率大幅下降', () => {
   const hand = [
@@ -1070,6 +1071,125 @@ test('R1 env 终局：完整一局 step 到底，payoff 与 benchmark 同口径'
   const payoff = env.getTerminalPayoff(st);
   assert.ok(Number.isFinite(payoff.bankerPayoff) && Number.isFinite(payoff.idlePayoff));
   assert.strictEqual(payoff.bankerPayoff, -payoff.idlePayoff, '庄闲 payoff 应互为相反数（零和）');
+});
+
+test('test_smart_lead_no_non_master_trump_pair_bias', () => {
+  const bj0 = { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' };
+  const bj1 = { id: '1BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' };
+  const s60 = { id: '0spade6', suit: 'spade', value: '6', isJoker: false };
+  const s61 = { id: '1spade6', suit: 'spade', value: '6', isJoker: false };
+  const hand = [
+    bj0, bj1, s60, s61,
+    { id: '0spade7', suit: 'spade', value: '7', isJoker: false },
+    { id: '0spade8', suit: 'spade', value: '8', isJoker: false },
+    { id: '0spade9', suit: 'spade', value: '9', isJoker: false },
+    { id: '0spadeJ', suit: 'spade', value: 'J', isJoker: false },
+    { id: '0heart4', suit: 'heart', value: '4', isJoker: false },
+    { id: '0club7', suit: 'club', value: '7', isJoker: false }
+  ];
+  const player = { position: 'top', seat: 0, hand };
+  const gs = {
+    trumpSuit: 'spade',
+    currentLevel: '3',
+    bankerPosition: 'top',
+    bankerSeat: 0,
+    mySeat: 0,
+    idleScore: 20,
+    handCounts: { top: 10, left: 10, bottom: 10, right: 10 },
+    roundPlays: [],
+    playedHistory: []
+  };
+  const mem = hintAi.buildPublicMemory(player, gs);
+  const sit = hintAi.analyzeScoreSituation(player, gs, mem);
+  const stageOff = { enableTactics: false, tacticsSmartLead: false, tacticsFollowRuff: true, mySeat: 0, bankerSeat: 0 };
+  const stageOn = { ...stageOff, tacticsSmartLead: true };
+
+  // 非绝顶主对 ♠66 不得获得 smart_lead 多张主牌领出加分
+  const nonMasterOff = evaluateCandidateAnalytically({ cards: [s60, s61], kind: 'lead_pair' }, player, gs, mem, sit, ['left', 'bottom', 'right'], 'v5', null, null, stageOff);
+  const nonMasterOn = evaluateCandidateAnalytically({ cards: [s60, s61], kind: 'lead_pair' }, player, gs, mem, sit, ['left', 'bottom', 'right'], 'v5', null, null, stageOn);
+  assert.ok(Math.abs(nonMasterOn.utility - nonMasterOff.utility) < 1e-9, `非绝顶主对不应有 smart_lead 加分，实际差值=${nonMasterOn.utility - nonMasterOff.utility}`);
+
+  // 绝顶主对 BJ+BJ 满足双门禁且未触发护底时恰好 +8
+  const masterOff = evaluateCandidateAnalytically({ cards: [bj0, bj1], kind: 'lead_pair' }, player, gs, mem, sit, ['left', 'bottom', 'right'], 'v5', null, null, stageOff);
+  const masterOn = evaluateCandidateAnalytically({ cards: [bj0, bj1], kind: 'lead_pair' }, player, gs, mem, sit, ['left', 'bottom', 'right'], 'v5', null, null, stageOn);
+  assert.ok(Math.abs((masterOn.utility - masterOff.utility) - 8) < 1e-9, `绝顶主对 smart_lead 加分应为 +8，实际=${masterOn.utility - masterOff.utility}`);
+
+  const hint = bot.getHintCards(player, gs, {
+    isVip: true,
+    algoVersion: 'v5',
+    aiFlags: { tactics: false, tacticsSmartLead: true, tacticsFollowRuff: true, bid: false, bayesian: true, equivTt: true, endgamePimc: false, midPimc: false }
+  });
+  assertLegalPlay(hand, hint.cardIds, gs);
+});
+
+test('test_smart_lead_respects_koudi_protect', () => {
+  const bj0 = { id: '0BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' };
+  const bj1 = { id: '1BJ', suit: 'joker', value: 'BJ', isJoker: true, jokerType: 'big' };
+  const sj0 = { id: '0SJ', suit: 'joker', value: 'SJ', isJoker: true, jokerType: 'small' };
+  const sj1 = { id: '1SJ', suit: 'joker', value: 'SJ', isJoker: true, jokerType: 'small' };
+  const stageOff = { enableTactics: false, tacticsSmartLead: false, tacticsFollowRuff: true, mySeat: 0, bankerSeat: 0 };
+  const stageOn = { ...stageOff, tacticsSmartLead: true };
+
+  // 场景 1：hand.length <= 6 触发护底保护，绝顶主对不得加分
+  const hand6 = [
+    bj0, bj1,
+    { id: '0spade6', suit: 'spade', value: '6', isJoker: false },
+    { id: '0spade7', suit: 'spade', value: '7', isJoker: false },
+    { id: '0spade8', suit: 'spade', value: '8', isJoker: false },
+    { id: '0spade9', suit: 'spade', value: '9', isJoker: false }
+  ];
+  const p1 = { position: 'top', seat: 0, hand: hand6 };
+  const gs1 = {
+    trumpSuit: 'spade', currentLevel: '3', bankerPosition: 'top', bankerSeat: 0, mySeat: 0,
+    idleScore: 20, handCounts: { top: 6, left: 6, bottom: 6, right: 6 }, roundPlays: [], playedHistory: []
+  };
+  const m1 = hintAi.buildPublicMemory(p1, gs1);
+  const s1 = hintAi.analyzeScoreSituation(p1, gs1, m1);
+  const e1Off = evaluateCandidateAnalytically({ cards: [bj0, bj1], kind: 'lead_pair' }, p1, gs1, m1, s1, ['left', 'bottom', 'right'], 'v5', null, null, stageOff);
+  const e1On = evaluateCandidateAnalytically({ cards: [bj0, bj1], kind: 'lead_pair' }, p1, gs1, m1, s1, ['left', 'bottom', 'right'], 'v5', null, null, stageOn);
+  assert.ok(Math.abs(e1On.utility - e1Off.utility) < 1e-9, `hand.length<=6 时 smart_lead 不得加分，实际=${e1On.utility - e1Off.utility}`);
+
+  // 场景 2：remUnknownTrumps > 0 且 myMasterTrumpCount <= 1 触发护底保护，主对不得加分
+  const hand8OneMaster = [
+    bj0, sj0, sj1,
+    { id: '0spade6', suit: 'spade', value: '6', isJoker: false },
+    { id: '0spade7', suit: 'spade', value: '7', isJoker: false },
+    { id: '0spade8', suit: 'spade', value: '8', isJoker: false },
+    { id: '0heart4', suit: 'heart', value: '4', isJoker: false },
+    { id: '0club7', suit: 'club', value: '7', isJoker: false }
+  ];
+  const p2 = { position: 'top', seat: 0, hand: hand8OneMaster };
+  const gs2 = {
+    trumpSuit: 'spade', currentLevel: '3', bankerPosition: 'top', bankerSeat: 0, mySeat: 0,
+    idleScore: 20, handCounts: { top: 8, left: 8, bottom: 8, right: 8 }, roundPlays: [],
+    playedHistory: [{ position: 'left', leadSuit: '__main__', leadIsMain: true, cards: [bj1] }]
+  };
+  const m2 = hintAi.buildPublicMemory(p2, gs2);
+  const s2 = hintAi.analyzeScoreSituation(p2, gs2, m2);
+  const e2Off = evaluateCandidateAnalytically({ cards: [sj0, sj1], kind: 'lead_pair' }, p2, gs2, m2, s2, ['left', 'bottom', 'right'], 'v5', null, null, stageOff);
+  const e2On = evaluateCandidateAnalytically({ cards: [sj0, sj1], kind: 'lead_pair' }, p2, gs2, m2, s2, ['left', 'bottom', 'right'], 'v5', null, null, stageOn);
+  assert.ok(Math.abs(e2On.utility - e2Off.utility) < 1e-9, `仅 1 张绝顶主时 smart_lead 不得加分，实际=${e2On.utility - e2Off.utility}`);
+
+  // 场景 3：myTrumpCount < 6 不满足主牌门禁，绝顶主对不得加分
+  const hand8ShortTrump = [
+    bj0, bj1,
+    { id: '0spade6', suit: 'spade', value: '6', isJoker: false },
+    { id: '0spade7', suit: 'spade', value: '7', isJoker: false },
+    { id: '0spade8', suit: 'spade', value: '8', isJoker: false },
+    { id: '0heart4', suit: 'heart', value: '4', isJoker: false },
+    { id: '0club7', suit: 'club', value: '7', isJoker: false },
+    { id: '0diamond9', suit: 'diamond', value: '9', isJoker: false }
+  ];
+  const p3 = { position: 'top', seat: 0, hand: hand8ShortTrump };
+  const gs3 = {
+    trumpSuit: 'spade', currentLevel: '3', bankerPosition: 'top', bankerSeat: 0, mySeat: 0,
+    idleScore: 20, handCounts: { top: 8, left: 8, bottom: 8, right: 8 }, roundPlays: [], playedHistory: []
+  };
+  const m3 = hintAi.buildPublicMemory(p3, gs3);
+  const s3 = hintAi.analyzeScoreSituation(p3, gs3, m3);
+  const e3Off = evaluateCandidateAnalytically({ cards: [bj0, bj1], kind: 'lead_pair' }, p3, gs3, m3, s3, ['left', 'bottom', 'right'], 'v5', null, null, stageOff);
+  const e3On = evaluateCandidateAnalytically({ cards: [bj0, bj1], kind: 'lead_pair' }, p3, gs3, m3, s3, ['left', 'bottom', 'right'], 'v5', null, null, stageOn);
+  assert.ok(Math.abs(e3On.utility - e3Off.utility) < 1e-9, `主牌<6张时 smart_lead 不得加分，实际=${e3On.utility - e3Off.utility}`);
 });
 
 }

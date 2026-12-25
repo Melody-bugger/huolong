@@ -10,8 +10,9 @@ const { spawn } = require('child_process');
 const WebSocket = require('ws');
 
 const ROOT = path.join(__dirname, '..', '..');
-const PORT = Number(process.env.VERIFY_PORT) || 3199;
-const BASE = `http://127.0.0.1:${PORT}`;
+const requestedPort = process.env.VERIFY_PORT ?? process.env.PORT;
+let PORT = requestedPort === undefined ? 3199 : Number(requestedPort);
+let BASE = `http://127.0.0.1:${PORT}`;
 
 let failures = 0;
 let passed = 0;
@@ -81,6 +82,29 @@ function waitForHealth(timeoutMs = 10000) {
       setTimeout(poll, 150);
     };
     poll();
+  });
+}
+
+function waitForServerPort(serverProc, timeoutMs = 10000) {
+  if (PORT > 0) return Promise.resolve(PORT);
+  const started = Date.now();
+  return new Promise((resolve, reject) => {
+    const onData = (chunk) => {
+      const text = chunk.toString();
+      const match = text.match(/http:\/\/localhost:(\d+)\/login\.html/);
+      if (!match) return;
+      PORT = Number(match[1]);
+      BASE = `http://127.0.0.1:${PORT}`;
+      clearInterval(timer);
+      resolve(PORT);
+    };
+    serverProc.stdout.on('data', onData);
+    const timer = setInterval(() => {
+      if (Date.now() - started > timeoutMs) {
+        clearInterval(timer);
+        reject(new Error('Server port discovery timed out'));
+      }
+    }, 100);
   });
 }
 
@@ -168,7 +192,10 @@ async function runTests(tempDb) {
 }
 
 async function main() {
-  const tempDb = path.join(ROOT, 'data', `verify-tmp-${Date.now()}.db`);
+  failures = 0;
+  passed = 0;
+  const startedAt = Date.now();
+  const tempDb = path.join(ROOT, 'data', `verify-tmp-${Date.now()}-${process.pid}.db`);
   const serverProc = spawn(process.execPath, [path.join(ROOT, 'app', 'server.js')], {
     cwd: ROOT,
     env: {
@@ -186,6 +213,7 @@ async function main() {
   serverProc.stderr.on('data', (d) => { serverErr += d.toString(); });
 
   try {
+    await waitForServerPort(serverProc, 10000);
     await waitForHealth(10000);
     await runTests(tempDb);
   } catch (e) {
@@ -207,10 +235,23 @@ async function main() {
     }
   }
 
+  const durationMs = Date.now() - startedAt;
+  const cleaned = ![tempDb, `${tempDb}-wal`, `${tempDb}-shm`].some((f) => fs.existsSync(f));
   console.log(`\n========================================`);
-  console.log(`回归测试结果: 通过 ${passed} 项, 失败 ${failures} 项`);
+  console.log(`回归测试结果: 通过 ${passed} 项 | 失败 ${failures} 项 | 端口 ${PORT} | 临时库清理 ${cleaned ? '是' : '否'} | 耗时 ${durationMs}ms`);
   console.log(`========================================\n`);
-  process.exit(failures > 0 ? 1 : 0);
+  console.log(`__VERIFY_RESULT__:${JSON.stringify({ passed, failures, durationMs, port: PORT, cleaned })}`);
+  return failures > 0 ? 1 : 0;
 }
 
-main();
+function runWorkerProcess() {
+  return main().then((code) => process.exit(code)).catch((err) => {
+    console.error(err.stack || err.message);
+    process.exit(1);
+  });
+}
+
+if (process.argv.includes('--parallel')) {
+  console.error('并行验证暂不可用：各套件依赖共享账号及状态，尚未完成隔离拆分。');
+  process.exitCode = 1;
+} else runWorkerProcess();

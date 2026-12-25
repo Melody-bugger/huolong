@@ -521,7 +521,10 @@ const ABLATION_MATRIX_CONFIGS = [
   { label: 'only_follow_ruff', flags: { ...ABLATION_MATRIX_BASE_FLAGS, tacticsFollowRuff: true } },
   { label: 'best_combo', flags: { ...ABLATION_MATRIX_BASE_FLAGS, tacticsBid: true, tacticsSmartLead: true, tacticsFollowRuff: true, tacticsEndgameHeur: true, enableBid: true } }
 ];
-const ABLATION_MATRIX_BY_LABEL = new Map(ABLATION_MATRIX_CONFIGS.map(entry => [entry.label, entry]));
+const ABLATION_EXTRA_PRESETS = [
+  { label: 'follow_plus_smart_lead', flags: { ...ABLATION_MATRIX_BASE_FLAGS, tacticsFollowRuff: true, tacticsSmartLead: true } }
+];
+const ABLATION_MATRIX_BY_LABEL = new Map([...ABLATION_MATRIX_CONFIGS, ...ABLATION_EXTRA_PRESETS].map(entry => [entry.label, entry]));
 
 function parseDuplexArgs(argv) {
   const cfg = {

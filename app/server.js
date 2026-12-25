@@ -1234,9 +1234,10 @@ process.on('SIGTERM', () => shutdownServer('SIGTERM'));
 process.on('SIGINT', () => shutdownServer('SIGINT'));
 
 server.listen(PORT, () => {
+  const actualPort = server.address() && server.address().port;
   const labelMap = { huolong: '攉龙', gomoku: '五子棋', xiangqi: '中国象棋', go: '围棋' };
   console.log(`\n🎮  游戏中心已启动`);
-  console.log(`🌐  访问: http://localhost:${PORT}/login.html`);
+  console.log(`🌐  访问: http://localhost:${actualPort || PORT}/login.html`);
   console.log(`📁  已启用游戏: ${enabledGames.map(g => labelMap[g] || g).join(' / ')}`);
   console.log('');
 });

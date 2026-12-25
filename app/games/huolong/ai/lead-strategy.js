@@ -14,6 +14,16 @@ const { DEFAULT_V5_WEIGHTS, SEAT_TURN_ORDER, STAGE90_LEAD_TACTICS_WEIGHT, breaks
 const { computeBottomVsScoreTradeoff } = require('./follow-strategy.js');
 const { generateMinimaxMoves } = require('./legacy-endgame.js');
 
+function readEnvNumber(name, fallback) {
+  const raw = process && process.env ? process.env[name] : undefined;
+  if (raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+const FOLLOW_RUFF_PARTNER_VOID_BONUS = readEnvNumber('HUOLONG_FOLLOW_RUFF_PARTNER_VOID_BONUS', 12);
+const SMART_LEAD_ENEMY_VOID_PENALTY = readEnvNumber('HUOLONG_SMART_LEAD_ENEMY_VOID_PENALTY', 16);
+
 function generateCandidates(player, gs, memory, algoVersion = 'v5') {
   const { useV1, useV2, useP2 } = getAlgoFlags(algoVersion);
   const { trumpSuit, currentLevel } = gs;
@@ -569,21 +579,42 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
         });
       }
     }
-    // Stage 97 tacticsSmartLead: 零搜索开销领出战术（<0.3ms，不调多组件甩牌枚举）
+    // Stage 97/99 tacticsSmartLead: 零搜索开销领出战术（双门禁防非绝顶主对偏移 + 温和化避敌绝门/助攻对家绝门）
     if (s90SmartLead) {
-      const isBankerSideLead = Boolean((situation && situation.isBankerTeam) || (stage90 && stage90.mySeat >= 0 && stage90.bankerSeat >= 0 && (stage90.mySeat % 2 === stage90.bankerSeat % 2)));
-      const remTrumps = (memory.unknownByBucket && memory.unknownByBucket.__main__ ? memory.unknownByBucket.__main__.length : 0);
-      if (isBankerSideLead && effIsMain && cards.length >= 2 && trumpCountInHand >= 5 && remTrumps >= 2) {
-        utility += 16;
-      } else if (!effIsMain && beatInfo.knownVoidHits && beatInfo.knownVoidHits.length > 0 && remTrumps > 0) {
-        if (cardScore > 0) utility -= 24;
-        else if (cards.some(c => c && c.value === 'A')) utility -= 14;
+      const isBankerSide = Boolean(
+        (situation && (situation.amBankerTeam || situation.isBankerTeam)) ||
+        (stage90 && stage90.mySeat >= 0 && stage90.bankerSeat >= 0 && (stage90.mySeat % 2 === stage90.bankerSeat % 2))
+      );
+      const unknownMain = (memory.unknownByBucket && memory.unknownByBucket.__main__) || [];
+      const remUnknownTrumps = unknownMain.length;
+      const isTrumpMulti = effIsMain && cards.length >= 2 && cards.every(c => isMainCard(c, trumpSuit, currentLevel));
+      let maxUnknownTrumpPow = -Infinity;
+      for (let i = 0; i < unknownMain.length; i++) {
+        const p = getCardPower(unknownMain[i], trumpSuit, currentLevel);
+        if (p > maxUnknownTrumpPow) maxUnknownTrumpPow = p;
+      }
+      let myMasterTrumpCount = 0;
+      for (let i = 0; i < hand.length; i++) {
+        if (isMainCard(hand[i], trumpSuit, currentLevel) && getCardPower(hand[i], trumpSuit, currentLevel) >= maxUnknownTrumpPow) {
+          myMasterTrumpCount++;
+        }
+      }
+      const allCardsAreMaster = Boolean(
+        beatInfo.isMasterCard &&
+        cards.every(c => getCardPower(c, trumpSuit, currentLevel) >= maxUnknownTrumpPow)
+      );
+      const smartNeedKouDiProtect = hand.length <= 6 || (remUnknownTrumps > 0 && myMasterTrumpCount <= 1);
+      if (isBankerSide && trumpCountInHand >= 6 && remUnknownTrumps >= 3 && isTrumpMulti && allCardsAreMaster && !smartNeedKouDiProtect) {
+        utility += 8;
+      } else if (!effIsMain && beatInfo.knownVoidHits && beatInfo.knownVoidHits.length > 0 && remUnknownTrumps > 0) {
+        if (cardScore > 0) utility -= SMART_LEAD_ENEMY_VOID_PENALTY;
+        else if (cards.some(c => c && c.value === 'A')) utility -= 10;
       } else if (!effIsMain && trumpCountInHand <= 4) {
         const partnerPosLead = getPartnerPos(player.position);
         const partnerVoidLead = !!(partnerPosLead && memory.knownVoids && memory.knownVoids[partnerPosLead] && memory.knownVoids[partnerPosLead].has(effBucket));
         if (partnerVoidLead && (!beatInfo.knownVoidHits || beatInfo.knownVoidHits.length === 0)) {
           const hasA = cards.some(c => c && c.value === 'A');
-          if (!hasA && cardScore <= 5) utility += 12;
+          if (!hasA && cardScore <= 5) utility += 8;
         }
       }
     }
@@ -631,7 +662,7 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
           trumpSaveCost = 18;
         }
         const leadCount = roundPlays[0].cards.length;
-        const expectedPartnerPoints = (leadCount >= 2 ? 20 : 12) * (1 - overruffRisk);
+        const expectedPartnerPoints = (leadCount >= 2 ? FOLLOW_RUFF_PARTNER_VOID_BONUS + 8 : FOLLOW_RUFF_PARTNER_VOID_BONUS) * (1 - overruffRisk);
         enemyBigRuffActive = true;
         enemyBigRuffNet = trickPoints + expectedPartnerPoints - trumpSaveCost;
       }
