@@ -1198,6 +1198,16 @@ function playSelectedCards() {
     showNotification('还没到您的回合', 'error');
     return;
   }
+  if (gameState.roundLeadCount == null) {
+    const selectedCards = (gameState.myHand || []).filter(c => c && gameState.selectedCardIds.has(c.id));
+    const leadError = selectedCards.length !== gameState.selectedCardIds.size
+      ? LEAD_PATTERN_ERROR
+      : validateLeadSelection(selectedCards);
+    if (leadError) {
+      showNotification(leadError, 'error');
+      return;
+    }
+  }
 
   playSubmitPending = true;
   if (playSubmitTimer) clearTimeout(playSubmitTimer);

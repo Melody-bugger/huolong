@@ -39,6 +39,16 @@ function showNotification(msg, type = 'info', duration = 3000) {
   notifTimer = setTimeout(() => { el.className = 'notification hidden'; }, duration);
 }
 
+// 领出牌型校验（与服务端 rules.js 同口径）：仅允许单张、单对、单三张，禁止拖拉机与甩牌
+const LEAD_PATTERN_ERROR = '仅允许出单张、单对或单三张，禁止拖拉机和甩牌';
+function validateLeadSelection(cards) {
+  if (!Array.isArray(cards) || cards.length < 1 || cards.length > 3) return LEAD_PATTERN_ERROR;
+  const first = cards[0];
+  if (!first) return LEAD_PATTERN_ERROR;
+  if (!cards.every(c => c && c.suit === first.suit && c.value === first.value)) return LEAD_PATTERN_ERROR;
+  return '';
+}
+
 // ===================== 主题（背景设置） =====================
 
 function normalizeThemeMode(mode) {

@@ -344,6 +344,7 @@ function initHandPointerSelection() {
         }
       }
       updatePlayButton();
+      if (changed) notifyInvalidLeadSelection();
     }
 
     if (changed) {
@@ -624,6 +625,20 @@ function toggleSelectCard(cardId, el) {
     el.classList.add('selected');
   }
   updatePlayButton();
+  notifyInvalidLeadSelection();
+}
+
+function getSelectedHandCards() {
+  const ids = gameState.selectedCardIds;
+  return (gameState.myHand || []).filter(c => c && ids.has(c.id));
+}
+
+function notifyInvalidLeadSelection() {
+  if (gameState.roundLeadCount != null) return;
+  const selectedCards = getSelectedHandCards();
+  if (selectedCards.length < 2 || selectedCards.length !== gameState.selectedCardIds.size) return;
+  const err = validateLeadSelection(selectedCards);
+  if (err) showNotification(err, 'error', 1800);
 }
 
 function updatePlayButton() {
@@ -635,7 +650,8 @@ function updatePlayButton() {
   if (n > 0) {
     const lead = gameState.roundLeadCount;
     if (lead == null) {
-      countOk = n >= 1 && n <= 3;
+      const selectedCards = getSelectedHandCards();
+      countOk = selectedCards.length === n && validateLeadSelection(selectedCards) === '';
     } else {
       countOk = n === lead;
     }

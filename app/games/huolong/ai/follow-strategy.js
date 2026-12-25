@@ -7,7 +7,8 @@ const {
   isMainCard,
   getCardScore,
   getCardPower,
-  getPlayPower
+  getPlayPower,
+  validateLead
 } = require('../rules');
 const { extractStateFeatures, predictValue, loadValueModel } = require('../value-net');
 const { DEFAULT_V5_WEIGHTS, LOOKAHEAD_TRICKS, MAX_THINK_MS, SEAT_TURN_ORDER, WORLD_COUNT, buildRemainingCardTracker, canBeatWinner, clamp, createSeededRng, evaluateTerminalPayoff, extractHistoryTricks, findCurrentRoundWinner, getAlgoFlags, getBucket, getPartnerPos, getRemainingActors, getStage90Seats, groupIdenticalCards, hashPublicState, inferVoidSuits, isCardHighProtect, isPartnerPos, listSameTypeCandidates, pickWeightedIndex, removeCardsFromHand, resolveAlgoVersion } = require('./card-utils.js');
@@ -706,7 +707,10 @@ function fastLeadPlay(hand, trumpSuit, currentLevel, pos = null, rolloutCtx = nu
   const strongMulti = groups
     .filter(g => g.length >= 2 && (VALUE_RANK[g[0].value] || 0) >= VALUE_RANK.Q)
     .sort((a, b) => b.length - a.length || getCardPower(b[0], trumpSuit, currentLevel) - getCardPower(a[0], trumpSuit, currentLevel));
-  if (strongMulti.length > 0) return strongMulti[0].slice(0, Math.min(3, strongMulti[0].length));
+  if (strongMulti.length > 0) {
+    const multiPlay = strongMulti[0].slice(0, Math.min(3, strongMulti[0].length));
+    if (validateLead(multiPlay).ok) return multiPlay;
+  }
 
   const ace = leadPool.find(c => c.value === 'A');
   if (ace) return [ace];

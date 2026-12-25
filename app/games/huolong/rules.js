@@ -194,6 +194,118 @@ function getPlayPower(cards, trumpSuit, currentLevel) {
   return Math.max(...cards.map(c => getCardPower(c, trumpSuit, currentLevel)));
 }
 
+const ALLOWED_LEAD_TYPES = new Set(['single', 'pair', 'triple']);
+const LEAD_PATTERN_ERROR = '仅允许出单张、单对或单三张，禁止拖拉机和甩牌';
+
+function isConsecutiveValueGroup(cards) {
+  for (let i = 1; i < cards.length; i++) {
+    const prevRank = VALUE_RANK[cards[i - 1].value] || 0;
+    const curRank = VALUE_RANK[cards[i].value] || 0;
+    if (prevRank === 0 || curRank !== prevRank + 1) return false;
+  }
+  return true;
+}
+
+// 牌型识别：单张/单对/单三张为合法领出；4 张及以上仅用于识别旧版拖拉机/甩牌并拒绝
+function classifyPlay(cards) {
+  if (!Array.isArray(cards) || cards.length === 0 || cards.some(c => !c)) return 'invalid';
+  const len = cards.length;
+  if (len === 1) return 'single';
+  const playType = getPlayType(cards);
+  if (len === 2) return playType === 2 ? 'pair' : 'throw';
+  if (len === 3) return playType === 3 ? 'triple' : 'throw';
+  if (len % 2 === 0) {
+    const sorted = [...cards].sort((a, b) => (VALUE_RANK[a.value] || 0) - (VALUE_RANK[b.value] || 0));
+    const pairCards = [];
+    let allPairs = true;
+    for (let i = 0; i < len; i += 2) {
+      if (sorted[i].suit !== sorted[i + 1].suit || sorted[i].value !== sorted[i + 1].value) {
+        allPairs = false;
+        break;
+      }
+      pairCards.push(sorted[i]);
+    }
+    if (allPairs && pairCards.length >= 2 &&
+        pairCards.every(c => c.suit === pairCards[0].suit) &&
+        isConsecutiveValueGroup(pairCards)) {
+      return 'tractor';
+    }
+  }
+  if (len % 3 === 0) {
+    const sorted = [...cards].sort((a, b) => (VALUE_RANK[a.value] || 0) - (VALUE_RANK[b.value] || 0));
+    const tripleCards = [];
+    let allTriples = true;
+    for (let i = 0; i < len; i += 3) {
+      const a = sorted[i];
+      const b = sorted[i + 1];
+      const c = sorted[i + 2];
+      if (a.suit !== b.suit || b.suit !== c.suit || a.value !== b.value || b.value !== c.value) {
+        allTriples = false;
+        break;
+      }
+      tripleCards.push(a);
+    }
+    if (allTriples && tripleCards.length >= 2 &&
+        tripleCards.every(c => c.suit === tripleCards[0].suit) &&
+        isConsecutiveValueGroup(tripleCards)) {
+      return 'tractor3';
+    }
+  }
+  return 'throw';
+}
+
+// 领出校验：严格白名单 single / pair / triple，禁止拖拉机（连对/连三）与甩牌
+function validateLead(cards) {
+  if (!Array.isArray(cards) || cards.length < 1 || cards.length > 3) {
+    return { ok: false, error: LEAD_PATTERN_ERROR };
+  }
+  const type = classifyPlay(cards);
+  if (!ALLOWED_LEAD_TYPES.has(type)) {
+    return { ok: false, error: LEAD_PATTERN_ERROR };
+  }
+  return { ok: true, type };
+}
+
+// 统一出牌校验（服务端与训练环境共用）：领出走白名单，跟牌保持现有同花色/垫牌规则不变
+function validatePlay(hand, cardIds, gs) {
+  if (!Array.isArray(cardIds) || cardIds.length === 0) {
+    return { ok: false, error: '请选择要出的牌' };
+  }
+  if (new Set(cardIds).size !== cardIds.length) {
+    return { ok: false, error: '出牌包含重复牌张，请重新选择' };
+  }
+  const handCards = Array.isArray(hand) ? hand : [];
+  const cards = cardIds.map(id => handCards.find(c => c.id === id)).filter(Boolean);
+  if (cards.length !== cardIds.length) {
+    return { ok: false, error: '牌不在手中' };
+  }
+  const roundPlays = (gs && gs.roundPlays) || [];
+  if (roundPlays.length === 0) {
+    return validateLead(cards);
+  }
+  const firstCount = roundPlays[0].cards.length;
+  if (cards.length !== firstCount) {
+    return { ok: false, error: `需要出${firstCount}张牌` };
+  }
+  const leadCard = roundPlays[0].cards[0];
+  const leadIsMain = isMainCard(leadCard, gs.trumpSuit, gs.currentLevel);
+  const leadSuit = leadIsMain ? '__main__' : leadCard.suit;
+  const handMatchCards = handCards.filter(c => {
+    const isMain = isMainCard(c, gs.trumpSuit, gs.currentLevel);
+    return leadIsMain ? isMain : (!isMain && c.suit === leadSuit);
+  });
+  if (handMatchCards.length > 0) {
+    const playMatchCards = cards.filter(c => {
+      const isMain = isMainCard(c, gs.trumpSuit, gs.currentLevel);
+      return leadIsMain ? isMain : (!isMain && c.suit === leadSuit);
+    });
+    if (playMatchCards.length < Math.min(handMatchCards.length, cards.length)) {
+      return { ok: false, error: `有${leadIsMain ? '主牌' : SUIT_NAMES[leadSuit]}必须先出` };
+    }
+  }
+  return { ok: true };
+}
+
 // 根据玩家第 n 张大王后面的第一张非王牌确定花色（用于多次亮主）
 function getSuitForNthJoker(player, n) {
   if (!player || !player.hand) return null;
@@ -286,6 +398,11 @@ module.exports = {
   getCardPower,
   getPlayType,
   getPlayPower,
+  ALLOWED_LEAD_TYPES,
+  LEAD_PATTERN_ERROR,
+  classifyPlay,
+  validateLead,
+  validatePlay,
   getSuitForNthJoker,
   countBigJokersInHand,
   takeBigJokersFromHand,

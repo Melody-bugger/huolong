@@ -7,7 +7,8 @@ const {
   getCardScore,
   getCardPower,
   getPlayType,
-  getPlayPower
+  getPlayPower,
+  validateLead
 } = require('../rules');
 const aiTactics = require('../ai-tactics');
 const aiSafeLead = require('./safe-lead.js');
@@ -82,7 +83,7 @@ function generateCandidates(player, gs, memory, algoVersion = 'v5') {
         }
       }
     }
-    return candidates;
+    return candidates.filter(c => c && Array.isArray(c.cards) && validateLead(c.cards).ok);
   }
 
   const leadCards = roundPlays[0].cards;

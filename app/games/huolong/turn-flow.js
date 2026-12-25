@@ -3,6 +3,7 @@
  * 工厂函数 createTurnFlow(deps) 接收 index.js 注入依赖，严禁反向 require("./index")，零循环依赖。
  */
 'use strict';
+const { validatePlay: validatePlayByRules } = require('./rules');
 
 function createTurnFlow(deps) {
   const {
@@ -1172,44 +1173,10 @@ function handlePlayCards(ws, msg) {
 
   const gs = room.gameState;
 
-  // 首家出牌验证：多张必须同花色同点数
-  if (gs.roundPlays.length === 0 && cards.length > 1) {
-    const first = cards[0];
-    const allSame = cards.every(c => c.suit === first.suit && c.value === first.value);
-    if (!allSame) {
-      return sendTo(ws, { type: 'error', message: '首家出多张牌必须是相同花色和点数（如：两个红桃7）' });
-    }
-    if (cards.length > 3) {
-      return sendTo(ws, { type: 'error', message: '最多出3张相同的牌' });
-    }
-  }
-
-  // 跟牌张数验证
-  if (gs.roundPlays.length > 0) {
-    const firstCount = gs.roundPlays[0].cards.length;
-    if (cards.length !== firstCount) {
-      return sendTo(ws, { type: 'error', message: `需要出${firstCount}张牌` });
-    }
-
-    // 有相同花色必须出相同花色
-    const leadCard = gs.roundPlays[0].cards[0];
-    const leadIsMain = isMainCard(leadCard, gs.trumpSuit, gs.currentLevel);
-    const leadSuit = leadIsMain ? '__main__' : leadCard.suit;
-
-    const handMatchCards = player.hand.filter(c => {
-      const isMain = isMainCard(c, gs.trumpSuit, gs.currentLevel);
-      return leadIsMain ? isMain : (!isMain && c.suit === leadSuit);
-    });
-
-    if (handMatchCards.length > 0) {
-      const playMatchCards = cards.filter(c => {
-        const isMain = isMainCard(c, gs.trumpSuit, gs.currentLevel);
-        return leadIsMain ? isMain : (!isMain && c.suit === leadSuit);
-      });
-      if (playMatchCards.length < Math.min(handMatchCards.length, cards.length)) {
-        return sendTo(ws, { type: 'error', message: `有${leadIsMain ? '主牌' : SUIT_NAMES[leadSuit]}必须先出` });
-      }
-    }
+  // 领出白名单与跟牌合法性统一由 rules.js 判定：领出仅允许单张/单对/单三张，禁止拖拉机与甩牌
+  const playCheck = validatePlayByRules(player.hand, cardIds, gs);
+  if (!playCheck.ok) {
+    return sendTo(ws, { type: 'error', message: playCheck.error });
   }
 
   // 所有合法性校验通过后再清除出牌倒计时，防止非法出牌误消计时器
@@ -1356,6 +1323,10 @@ function executeAutoPlay(room, roomId, playerIdx) {
     cardIds = getAutoPlayCards(player, gs);
   }
   if (!cardIds || cardIds.length === 0) return;
+  if (!validatePlayByRules(player.hand, cardIds, gs).ok) {
+    cardIds = getAutoPlayCards(player, gs);
+    if (!cardIds || cardIds.length === 0 || !validatePlayByRules(player.hand, cardIds, gs).ok) return;
+  }
 
   // 模拟出牌（复用 handlePlayCards 的内部逻辑）
   const cards = cardIds.map(id => player.hand.find(c => c.id === id)).filter(Boolean);

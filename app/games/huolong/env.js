@@ -8,7 +8,8 @@ const {
   LEVEL_ORDER,
   createDeck,
   isMainCard,
-  getCardScore
+  getCardScore,
+  validatePlay: validatePlayByRules
 } = require('./rules');
 const {
   SEAT_TURN_ORDER,
@@ -77,41 +78,11 @@ function gsView(state) {
 
 /**
  * validatePlay(hand, cardIds, gs) → boolean。
- * 同源 index.js handlePlayCards 的纯校验部分。
- * 跟牌张数严格等于首家张数。
+ * 同源 rules.js validatePlay 的纯校验部分（服务端与训练环境共用同一权威口径）。
+ * 领出仅允许单张/单对/单三张；跟牌张数严格等于首家张数。
  */
 function validatePlay(hand, cardIds, gs) {
-  if (!Array.isArray(cardIds) || cardIds.length === 0) return false;
-  if (new Set(cardIds).size !== cardIds.length) return false;
-  const cards = cardIds.map(id => hand.find(c => c.id === id)).filter(Boolean);
-  if (cards.length !== cardIds.length) return false;
-
-  const roundPlays = gs.roundPlays || [];
-  if (roundPlays.length === 0 && cards.length > 1) {
-    const first = cards[0];
-    const allSame = cards.every(c => c.suit === first.suit && c.value === first.value);
-    if (!allSame) return false;
-    if (cards.length > 3) return false;
-  }
-  if (roundPlays.length > 0) {
-    const firstCount = roundPlays[0].cards.length;
-    if (cards.length !== firstCount) return false;
-    const leadCard = roundPlays[0].cards[0];
-    const leadIsMain = isMainCard(leadCard, gs.trumpSuit, gs.currentLevel);
-    const leadSuit = leadIsMain ? '__main__' : leadCard.suit;
-    const handMatchCards = hand.filter(c => {
-      const isMain = isMainCard(c, gs.trumpSuit, gs.currentLevel);
-      return leadIsMain ? isMain : (!isMain && c.suit === leadSuit);
-    });
-    if (handMatchCards.length > 0) {
-      const playMatchCards = cards.filter(c => {
-        const isMain = isMainCard(c, gs.trumpSuit, gs.currentLevel);
-        return leadIsMain ? isMain : (!isMain && c.suit === leadSuit);
-      });
-      if (playMatchCards.length < Math.min(handMatchCards.length, cards.length)) return false;
-    }
-  }
-  return true;
+  return validatePlayByRules(hand, cardIds, gs).ok;
 }
 
 function combinations(arr, k) {

@@ -11,6 +11,7 @@ const { computeVipHint } = require('./hint-ai');
 const aiTactics = require('./ai-tactics');
 const aiWorkerPool = require('./ai-worker-pool');
 const { DEFAULT_AI_FLAGS } = require('./ai/card-utils');
+const { validateLead } = require('./rules');
 
 function getAutoBuryCards(player, gs) {
   const aiFlags = gs && gs.aiFlags ? gs.aiFlags : null;
@@ -226,6 +227,13 @@ function getHintCards(player, gs, options = {}) {
     if (handIdSet.has(id) && !seen.has(id)) {
       seen.add(id);
       cardIds.push(id);
+    }
+  }
+  // Stage 109 兜底：空墩领出必须通过 validateLead（single/pair/triple），异常时回退首张合法单牌
+  if (roundPlays.length === 0) {
+    const selectedCards = cardIds.map(id => hand.find(c => c.id === id)).filter(Boolean);
+    if (selectedCards.length === 0 || !validateLead(selectedCards).ok) {
+      return { cardIds: [hand[0].id], strategy, analysis };
     }
   }
 

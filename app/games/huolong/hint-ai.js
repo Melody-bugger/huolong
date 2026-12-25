@@ -8,6 +8,7 @@ const aiTactics = require('./ai-tactics');
 const aiPimc = require('./ai-pimc');
 const aiPointDefense = require('./ai/point-defense');
 const aiMultiFollowFix = require('./ai/multi-follow-fix');
+const { validateLead } = require('./rules');
 const { ALGO_REGISTRY, DEFAULT_AI_FLAGS, DEFAULT_V5_WEIGHTS, MAX_ROLLOUT_CANDIDATES, MAX_THINK_MS, SEAT_TURN_ORDER, buildRemainingCardTracker, buildStage90Belief, canBeatWinner, canonicalCurrentTrick, clamp, comparePlay, compareSingleCard, countGuaranteedTricks, createSeededRng, estimateBeatProbability, evaluateTerminalPayoff, findCurrentRoundWinner, getAlgoFlags, getEffectiveSuit, getRemainingActors, getStage90Seats, groupIdenticalCards, hashPublicState, inferVoidSuits, isPartnerPlay, listSameTypeCandidates, mergeBeliefIntoMemory, pickWeightedIndex, resolveStage90Flags, resolveWeights, strictlyBeats } = require('./ai/card-utils');
 const { analyzeScoreSituation, buildPublicMemory, computeBottomVsScoreTradeoff, runPimcRollout, selectRolloutCandidates } = require('./ai/follow-strategy');
 const { solveEndgame } = require('./ai/legacy-endgame');
@@ -129,8 +130,11 @@ function computeVipHint(player, gs, options = {}) {
       quadrantLabel: null,
       novice: true
     };
+    const noviceCards = picked.cand && Array.isArray(picked.cand.cards) ? picked.cand.cards : [hand[0]];
+    const isLeadNovice = !Array.isArray(gs.roundPlays) || gs.roundPlays.length === 0;
+    const finalNoviceIds = (isLeadNovice && !validateLead(noviceCards).ok) ? [hand[0].id] : noviceCards.map(c => c.id);
     return {
-      cardIds: picked.cand.cards.map(c => c.id),
+      cardIds: finalNoviceIds,
       strategy: 'vip',
       analysis: noviceAnalysis
     };
@@ -397,8 +401,12 @@ function computeVipHint(player, gs, options = {}) {
     quadrantLabel: dynamicTradeoff ? dynamicTradeoff.quadrantLabel : null
   };
 
+  const finalCards = best.cand && Array.isArray(best.cand.cards) ? best.cand.cards : [hand[0]];
+  const isLeadPlay = !Array.isArray(gs.roundPlays) || gs.roundPlays.length === 0;
+  const finalCardIds = (isLeadPlay && !validateLead(finalCards).ok) ? [hand[0].id] : finalCards.map(c => c.id);
+
   return {
-    cardIds: best.cand.cards.map(c => c.id),
+    cardIds: finalCardIds,
     strategy: 'vip',
     analysis
   };
