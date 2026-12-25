@@ -10,6 +10,7 @@ const {
   getPlayPower
 } = require('../rules');
 const aiTactics = require('../ai-tactics');
+const aiSafeLead = require('./safe-lead.js');
 const { DEFAULT_V5_WEIGHTS, SEAT_TURN_ORDER, STAGE90_LEAD_TACTICS_WEIGHT, breaksIntactPair, breaksTractorStructure, calcFollowLoseCost, canBeatWinner, clamp, computeEndgamePlan, countGuaranteedTricks, countOppsWithTrump, estimateBeatProbability, findCurrentRoundWinner, getAlgoFlags, getBucket, getEffectiveSuit, getPartnerPos, groupIdenticalCards, hypergeomAtLeastOne, isCardHighProtect, isPartnerPlay, isPartnerPos, isSoleBossTrumpPlay, listSameTypeCandidates, removeCardsFromHand, ruffCardPowerPenalty, strictlyBeats } = require('./card-utils.js');
 const { computeBottomVsScoreTradeoff } = require('./follow-strategy.js');
 const { generateMinimaxMoves } = require('./legacy-endgame.js');
@@ -277,6 +278,7 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
   const s90Threshold = stage90 && stage90.tacticsThreshold !== undefined ? !!stage90.tacticsThreshold : s90Tactics;
   const s90LeadThrow = stage90 && stage90.tacticsLeadThrow !== undefined ? !!stage90.tacticsLeadThrow : s90Tactics;
   const s90SmartLead = stage90 && stage90.tacticsSmartLead !== undefined ? !!stage90.tacticsSmartLead : s90Tactics;
+  const s90SafeLead = !!(stage90 && stage90.tacticsSafeLead);
   const s90EndgameHeur = stage90 && stage90.tacticsEndgameHeur !== undefined ? !!stage90.tacticsEndgameHeur : s90Tactics;
   // 审计修复②：legacyLeadBonus 消融开关——仅 s90 战术开启时允许归零旧领出侧重叠项（V2 递刀 +8 / V3 清主 +12），
   // 保护 v1~v4 纯旧启发式路径不受开关影响；默认（未传或 true）保持现状，不改默认行为
@@ -617,6 +619,21 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
           if (!hasA && cardScore <= 5) utility += 8;
         }
       }
+    }
+
+    if (s90SafeLead && isLead) {
+      utility += aiSafeLead.scoreSafeLead({
+        cards,
+        player,
+        gs,
+        memory,
+        belief: stage90 ? stage90.belief : null,
+        beatInfo,
+        trumpSuit,
+        currentLevel,
+        mySeat: stage90 ? stage90.mySeat : -1,
+        trumpCountInHand
+      });
     }
 
     if (beatInfo.isMasterCard) {

@@ -48,10 +48,11 @@ function computeVipHint(player, gs, options = {}) {
   const enableStage90Tactics = stage90Switches.enableTactics && stage90AlgoActive;
   const tacticsLeadThrow = stage90Switches.tacticsLeadThrow && stage90AlgoActive;
   const tacticsSmartLead = stage90Switches.tacticsSmartLead && stage90AlgoActive;
+  const tacticsSafeLead = stage90Switches.tacticsSafeLead && stage90AlgoActive;
   const tacticsFollowRuff = stage90Switches.tacticsFollowRuff && stage90AlgoActive;
   const tacticsThreshold = stage90Switches.tacticsThreshold && stage90AlgoActive;
   const tacticsEndgameHeur = stage90Switches.tacticsEndgameHeur && stage90AlgoActive;
-  const anySubTactics = tacticsLeadThrow || tacticsSmartLead || tacticsFollowRuff || tacticsThreshold || tacticsEndgameHeur || enableStage90Tactics;
+  const anySubTactics = tacticsLeadThrow || tacticsSmartLead || tacticsSafeLead || tacticsFollowRuff || tacticsThreshold || tacticsEndgameHeur || enableStage90Tactics;
   const enableStage90Pimc = stage90Switches.enablePimc && stage90AlgoActive;
   const stage90Seats = getStage90Seats(player, gs);
   let stage90Belief = null;
@@ -73,6 +74,7 @@ function computeVipHint(player, gs, options = {}) {
     tacticsBid: stage90Switches.tacticsBid && stage90AlgoActive,
     tacticsLeadThrow,
     tacticsSmartLead,
+    tacticsSafeLead,
     tacticsFollowRuff,
     tacticsThreshold,
     tacticsEndgameHeur,

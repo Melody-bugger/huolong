@@ -414,6 +414,7 @@ function buildPureHeuristicFlags(gs, options) {
     tacticsBid: pick('tacticsBid'),
     tacticsLeadThrow: pick('tacticsLeadThrow'),
     tacticsSmartLead: pick('tacticsSmartLead'),
+    tacticsSafeLead: pick('tacticsSafeLead'),
     tacticsFollowRuff: pick('tacticsFollowRuff'),
     tacticsThreshold: pick('tacticsThreshold'),
     tacticsEndgameHeur: pick('tacticsEndgameHeur'),
