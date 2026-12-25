@@ -12,6 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const Module = require('module');
+const { execFileSync } = require('child_process');
 const { Worker, isMainThread, workerData } = require('worker_threads');
 
 // Stage 100.2: the locked evaluation baseline mirrors production defaults.
@@ -43,6 +44,13 @@ const STAGE101_THRESHOLDS = Object.freeze({
   holdoutDeltaMin: 0.15,
   p99MsMax: 5.5
 });
+const STAGE102_SEEDS = Object.freeze([20270101, 20270102]);
+const STAGE102_THRESHOLDS = Object.freeze({
+  overallDeltaMin: 0.15,
+  perSeedDeltaMin: -0.50,
+  p99MsMax: 5.5
+});
+const STAGE102_DEFAULT_OUT = 'F:/huolong-review-evidence/stage102/stage102-point-defense-result.json';
 const STAGE101_LOCKED_PARAMS = Object.freeze({
   FOLLOW_RUFF_PARTNER_VOID_BONUS: 12,
   BID_CALL_POWER_MIN: 48
@@ -98,7 +106,7 @@ function getWave1ConfigGroup(id) {
 }
 
 function assertWave1TrainSeeds(seeds) {
-  const reserved = new Set([...WAVE1_HOLDOUT_SEEDS, ...STAGE101_HOLDOUT_SEEDS]);
+  const reserved = new Set([...WAVE1_HOLDOUT_SEEDS, ...STAGE101_HOLDOUT_SEEDS, ...STAGE102_SEEDS]);
   const blocked = seeds.filter(seed => reserved.has(seed));
   if (blocked.length > 0) {
     throw new Error(`Holdout seeds are reserved for the locked holdout evaluation and cannot be used as train seeds: ${blocked.join(',')}`);
@@ -142,7 +150,9 @@ if (!isMainThread) {
     computeTimingStats,
     quantileSorted,
     createTelemetry,
-    mergeTelemetry
+    mergeTelemetry,
+    validateAndSortPairResults,
+    assertFiniteP99
   } = require('./benchmark-sim');
   const { DEFAULT_AI_FLAGS } = require('../games/huolong/ai/card-utils');
 
@@ -192,7 +202,9 @@ if (!isMainThread) {
       configGroup: null,
       evaluateHoldout: false,
       evaluatePointDefense: false,
+      evaluateStage102: false,
       pointDefenseSet: 'both',
+      outPath: null,
       trainSeedsProvided: false
     };
     const takeVal = (key, i, inlineVal) => {
@@ -211,11 +223,21 @@ if (!isMainThread) {
         opts.evaluatePointDefense = true;
         continue;
       }
+      if (arg === '--evaluate-stage102') {
+        opts.evaluateStage102 = true;
+        continue;
+      }
       const eq = arg.indexOf('=');
       const key = eq >= 0 ? arg.slice(2, eq) : arg.slice(2);
       const inlineVal = eq >= 0 ? arg.slice(eq + 1) : undefined;
       const raw = takeVal(key, i, inlineVal);
       if (inlineVal === undefined) i++;
+      if (key === 'out') {
+        const trimmed = String(raw).trim();
+        if (!trimmed) throw new Error('--out 不能为空');
+        opts.outPath = trimmed;
+        continue;
+      }
       if (key === 'set') {
         const setName = String(raw).trim().toLowerCase();
         if (!['dev', 'holdout', 'both'].includes(setName)) {
@@ -226,7 +248,7 @@ if (!isMainThread) {
       }
       if (key === 'workers') {
         const n = Number(raw);
-        if (!Number.isInteger(n) || n < 1) throw new Error(`--workers 必须为正整数，实际: ${raw}`);
+        if (!Number.isInteger(n) || n < 1 || n > 8) throw new Error(`--workers 必须为 1..8 的整数，实际: ${raw}`);
         opts.workers = n;
         continue;
       }
@@ -272,7 +294,30 @@ if (!isMainThread) {
     return Object.keys(PARAM_GRID).map(k => `${k}=${params[k]}`).join('|');
   }
 
-  function runTunedWorkerChunk(pairIndices, seed, params, evalFlags, opts) {
+  function assertWorkerCount(workers) {
+    const n = Number(workers);
+    if (!Number.isInteger(n) || n < 1 || n > 8) {
+      throw new Error(`workers 必须为 1..8 的整数，实际: ${workers}`);
+    }
+    return n;
+  }
+
+  function readGitHead() {
+    try {
+      return execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', cwd: path.resolve(__dirname, '../..') }).trim();
+    } catch (_e) {
+      return 'unknown';
+    }
+  }
+
+  function writeJsonFileSafe(filePath, payload) {
+    const absPath = path.resolve(filePath);
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    fs.writeFileSync(absPath, JSON.stringify(payload, null, 2), 'utf8');
+    return absPath;
+  }
+
+  function runTunedWorkerChunk(pairIndices, seed, params, evalFlags, opts, baseFlags = undefined) {
     return new Promise((resolve, reject) => {
       const workerEnv = { ...process.env };
       if (params.FOLLOW_RUFF_PARTNER_VOID_BONUS !== undefined) {
@@ -288,26 +333,35 @@ if (!isMainThread) {
           newAlgo: 'v5',
           baseAlgo: 'v5',
           newFlags: evalFlags,
+          baseFlags,
           hintOpts: { worldCount: opts.worlds, maxThinkMs: opts.maxMs },
           tuneParams: { ...params }
         },
         env: workerEnv
       });
-      let settled = false;
-      const finish = (err, value) => {
-        if (settled) return;
-        settled = true;
-        if (err) reject(err);
-        else resolve(value);
-      };
+      let resultMsg = null;
+      let workerErr = null;
       worker.on('message', (msg) => {
-        if (msg && msg.ok) finish(null, { results: msg.results, telemetry: msg.telemetry });
-        else finish(new Error((msg && msg.error) || 'Tune worker failed'));
+        if (msg && msg.ok) resultMsg = msg;
+        else workerErr = new Error((msg && msg.error) || 'Tune worker failed');
       });
-      worker.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
+      worker.on('error', (err) => {
+        workerErr = err instanceof Error ? err : new Error(String(err));
+      });
       worker.on('exit', (code) => {
-        if (!settled) finish(new Error(`Tune worker exited without reporting result (code ${code})`));
-        else if (code !== 0) finish(new Error(`Tune worker exited with code ${code}`));
+        if (code !== 0) {
+          reject(workerErr || new Error(`Tune worker exited with code ${code}`));
+          return;
+        }
+        if (workerErr) {
+          reject(workerErr);
+          return;
+        }
+        if (!resultMsg) {
+          reject(new Error(`Tune worker exited without reporting result (code ${code})`));
+          return;
+        }
+        resolve({ results: resultMsg.results, telemetry: resultMsg.telemetry });
       });
     });
   }
@@ -316,7 +370,7 @@ if (!isMainThread) {
     const stats = computePairedTStat(allDiffs);
     const timing = computeTimingStats(allTimes);
     const sortedTimes = [...allTimes].sort((a, b) => a - b);
-    const p99Ms = quantileSorted(sortedTimes, 0.99);
+    const p99Ms = assertFiniteP99(quantileSorted(sortedTimes, 0.99), 'buildEvalSummary.p99Ms');
     return {
       params: { ...params },
       pairs: allDiffs.length,
@@ -325,7 +379,7 @@ if (!isMainThread) {
       SE: Number(stats.se.toFixed(4)),
       t: Number.isFinite(stats.t) ? Number(stats.t.toFixed(4)) : stats.t,
       meanMs: Number((timing.meanMs || 0).toFixed(3)),
-      p99Ms: Number((p99Ms || 0).toFixed(3)),
+      p99Ms: Number(p99Ms.toFixed(3)),
       decisions: timing.count,
       wallSec: Number(wallSec.toFixed(2)),
       actualBottomCalls: telemetry.actualBottomCalls,
@@ -335,14 +389,15 @@ if (!isMainThread) {
     };
   }
 
-  async function evaluateParamsMultiWorkerOnSeeds(params, opts, evalFlags, seeds) {
+  async function evaluateParamsMultiWorkerOnSeeds(params, opts, evalFlags, seeds, baseFlags = undefined) {
     const wallStart = Date.now();
     const allDiffs = [];
     const allTimes = [];
     const telemetry = createTelemetry();
-    const workerCount = Math.max(1, opts.workers);
+    const workerCount = assertWorkerCount(opts.workers);
     const perSeed = [];
     const diffsBySeed = [];
+    const rawBySeed = [];
 
     for (const seed of seeds) {
       const seedDiffs = [];
@@ -357,17 +412,30 @@ if (!isMainThread) {
         const indices = [];
         for (let j = startIdx; j < endIdx; j++) indices.push(j);
         childPromises.push(
-          runTunedWorkerChunk(indices, seed, params, evalFlags, opts).then(({ results, telemetry: wt }) => {
+          runTunedWorkerChunk(indices, seed, params, evalFlags, opts, baseFlags).then(({ results, telemetry: wt }) => {
             childResults.push(...results);
             mergeTelemetry(telemetry, wt);
           })
         );
       }
       await Promise.all(childPromises);
-      childResults.sort((a, b) => a.pairIdx - b.pairIdx);
-      for (const wr of childResults) {
+      const sortedResults = validateAndSortPairResults(childResults, opts.pairs);
+      const seedRaw = [];
+      for (const wr of sortedResults) {
         seedDiffs.push(wr.diff);
         seedTimes.push(...wr.timing);
+        seedRaw.push({
+          pairIdx: wr.pairIdx,
+          diff: wr.diff,
+          legABankerPayoff: wr.legABankerPayoff,
+          legBIdlePayoff: wr.legBIdlePayoff,
+          kouDiA: wr.kouDiA,
+          kouDiB: wr.kouDiB,
+          finalIdleScoreA: wr.finalIdleScoreA,
+          finalIdleScoreB: wr.finalIdleScoreB,
+          trumpSuitA: wr.trumpSuitA,
+          trumpSuitB: wr.trumpSuitB
+        });
       }
       const seedSummary = buildEvalSummary(params, seedDiffs, seedTimes, 0, createTelemetry());
       perSeed.push({
@@ -382,13 +450,14 @@ if (!isMainThread) {
         decisions: seedSummary.decisions
       });
       diffsBySeed.push({ seed, diffs: seedDiffs });
+      rawBySeed.push({ seed, samples: seedRaw });
       allDiffs.push(...seedDiffs);
       allTimes.push(...seedTimes);
     }
 
     const wallSec = (Date.now() - wallStart) / 1000;
     const summary = buildEvalSummary(params, allDiffs, allTimes, wallSec, telemetry);
-    return { summary, perSeed, diffsBySeed };
+    return { summary, perSeed, diffsBySeed, rawBySeed };
   }
 
   async function evaluateParamsMultiWorker(params, opts, evalFlags = buildEvalFlags(), cache = null) {
@@ -416,19 +485,13 @@ if (!isMainThread) {
       };
     });
     const overallDelta = Number((candidate.summary.d - baseline.summary.d).toFixed(4));
-    const maxCandidateP99Ms = Math.max(...perSeed.map(s => s.candidateP99Ms));
-    const passDelta = overallDelta >= WAVE1_HOLDOUT_THRESHOLDS.overallDeltaMin;
-    const passPerSeed = perSeed.every(s => s.delta >= WAVE1_HOLDOUT_THRESHOLDS.perSeedDeltaMin);
-    const passP99 = maxCandidateP99Ms <= WAVE1_HOLDOUT_THRESHOLDS.p99MsMax;
+    const maxCandidateP99Ms = Math.max(...perSeed.map(s => assertFiniteP99(s.candidateP99Ms, `wave1_holdout.seed_${s.seed}`)));
+    // Stage 102.1：旧 evaluate-holdout 仅作历史统计记录，不生成晋级判定字段
     return {
-      thresholds: WAVE1_HOLDOUT_THRESHOLDS,
+      recordOnly: true,
       overallDelta,
       maxCandidateP99Ms,
-      perSeed,
-      passDelta,
-      passPerSeed,
-      passP99,
-      passed: passDelta && passPerSeed && passP99
+      perSeed
     };
   }
 
@@ -459,7 +522,10 @@ if (!isMainThread) {
     const baseline = results.find(r => r.role === 'baseline');
     const candidate = results.find(r => r.role === 'candidate');
     const verdict = computeWave1HoldoutVerdict(baseline, candidate);
+    console.log('[WAVE1_HOLDOUT][RECORD_ONLY] 旧种子 20261228/20261229 仅供历史基线记录，不参与新门槛裁决。');
     return {
+      recordOnly: true,
+      participatesInNewVerdict: false,
       groups: results,
       holdoutSeeds: [...WAVE1_HOLDOUT_SEEDS],
       pairsPerSeed: opts.pairs,
@@ -486,36 +552,36 @@ if (!isMainThread) {
 
   async function evaluateStage101PointDefenseSet(setName, seeds, opts) {
     const params = STAGE101_LOCKED_PARAMS;
-    const baseFlags = buildEvalFlags({ enablePointDefense: false });
+    const offFlags = buildEvalFlags({ enablePointDefense: false });
     const onFlags = buildEvalFlags({ enablePointDefense: true });
-    const baseline = await evaluateParamsMultiWorkerOnSeeds(params, opts, baseFlags, seeds);
-    const treatment = await evaluateParamsMultiWorkerOnSeeds(params, opts, onFlags, seeds);
+    // Stage 102：point-defense 直接 on vs off 复式镜像对战（消除共同旧对手间接差值）
+    const direct = await evaluateParamsMultiWorkerOnSeeds(params, opts, onFlags, seeds, offFlags);
     const perSeed = seeds.map((seed) => {
-      const b = baseline.perSeed.find(s => s.seed === seed);
-      const t = treatment.perSeed.find(s => s.seed === seed);
-      if (!b || !t) throw new Error(`Stage 101 结果缺少种子 ${seed}`);
+      const s = direct.perSeed.find(entry => entry.seed === seed);
+      if (!s) throw new Error(`Stage 101 结果缺少种子 ${seed}`);
+      const p99 = assertFiniteP99(s.p99Ms, `pointDefense.${setName}.seed_${seed}`);
       return {
         seed,
-        baselineD: b.d,
-        treatmentD: t.d,
-        delta: Number((t.d - b.d).toFixed(4)),
-        baselineP99Ms: b.p99Ms,
-        treatmentP99Ms: t.p99Ms
+        delta: s.d,
+        SE: s.SE,
+        t: s.t,
+        treatmentP99Ms: p99,
+        decisions: s.decisions
       };
     });
-    const overallDelta = Number((treatment.summary.d - baseline.summary.d).toFixed(4));
+    const overallDelta = direct.summary.d;
     const maxTreatmentP99Ms = Math.max(...perSeed.map(s => s.treatmentP99Ms));
     const pairedAll = [];
     const pairedPerSeed = seeds.map((seed, idx) => {
-      const bDiffs = (baseline.diffsBySeed[idx] && baseline.diffsBySeed[idx].diffs) || [];
-      const tDiffs = (treatment.diffsBySeed[idx] && treatment.diffsBySeed[idx].diffs) || [];
-      const deltas = [];
-      for (let i = 0; i < Math.min(bDiffs.length, tDiffs.length); i++) deltas.push(tDiffs[i] - bDiffs[i]);
-      pairedAll.push(...deltas);
-      const st = computePairedTStat(deltas);
+      const entry = direct.diffsBySeed[idx];
+      if (!entry || entry.seed !== seed || entry.diffs.length !== opts.pairs) {
+        throw new Error(`样本完整性校验失败：seed=${seed} 期望 ${opts.pairs} 副，实际 ${entry ? entry.diffs.length : 0} 副`);
+      }
+      pairedAll.push(...entry.diffs);
+      const st = computePairedTStat(entry.diffs);
       return {
         seed,
-        n: deltas.length,
+        n: entry.diffs.length,
         meanDelta: Number(st.mean.toFixed(4)),
         SE: Number(st.se.toFixed(4)),
         t: Number.isFinite(st.t) ? Number(st.t.toFixed(4)) : st.t
@@ -531,35 +597,90 @@ if (!isMainThread) {
     };
     return {
       set: setName,
+      mode: 'direct-on-vs-off',
       seeds: [...seeds],
       params: { ...params },
-      baseline: { flags: { ...baseFlags }, summary: baseline.summary, perSeed: baseline.perSeed },
-      treatment: { flags: { ...onFlags }, summary: treatment.summary, perSeed: treatment.perSeed },
+      newFlags: { ...onFlags },
+      baseFlags: { ...offFlags },
+      summary: direct.summary,
       perSeed,
       overallDelta,
       maxTreatmentP99Ms,
-      pairedDelta
+      pairedDelta,
+      rawBySeed: direct.rawBySeed
     };
   }
 
   function computeStage101Verdict(sets) {
     const dev = sets.find(s => s.set === 'dev') || null;
     const holdout = sets.find(s => s.set === 'holdout') || null;
-    const devPass = !!dev && dev.overallDelta > 0;
-    const holdoutPass = !!holdout && holdout.overallDelta >= STAGE101_THRESHOLDS.holdoutDeltaMin;
-    const p99Values = sets.map(s => s.maxTreatmentP99Ms).filter(v => Number.isFinite(v));
+    const p99Values = sets.map(s => assertFiniteP99(s.maxTreatmentP99Ms, `stage101.${s.set}.maxTreatmentP99Ms`));
     const maxTreatmentP99Ms = p99Values.length ? Math.max(...p99Values) : null;
-    const p99Pass = maxTreatmentP99Ms !== null && maxTreatmentP99Ms <= STAGE101_THRESHOLDS.p99MsMax;
+    // Stage 102.1 补充：旧 Stage 101 种子（20261230/20261231）仅作历史记录，不输出任何晋级判定字段
     return {
-      thresholds: STAGE101_THRESHOLDS,
+      recordOnly: true,
       devDelta: dev ? dev.overallDelta : null,
       holdoutDelta: holdout ? holdout.overallDelta : null,
-      maxTreatmentP99Ms,
-      devPass,
-      holdoutPass,
-      p99Pass,
-      passed: devPass && holdoutPass && p99Pass
+      maxTreatmentP99Ms
     };
+  }
+
+  function computeStage102Verdict(resultSet) {
+    if (!resultSet || !Array.isArray(resultSet.perSeed) || resultSet.perSeed.length === 0) {
+      throw new Error('Stage 102 裁决缺少 perSeed 结果');
+    }
+    const overallDelta = resultSet.overallDelta;
+    const p99Values = resultSet.perSeed.map(s => assertFiniteP99(s.treatmentP99Ms, `stage102.seed_${s.seed}`));
+    const maxTreatmentP99Ms = Math.max(...p99Values);
+    const overallPass = overallDelta >= STAGE102_THRESHOLDS.overallDeltaMin;
+    const perSeedPass = resultSet.perSeed.every(s => s.delta > STAGE102_THRESHOLDS.perSeedDeltaMin);
+    const p99Pass = maxTreatmentP99Ms <= STAGE102_THRESHOLDS.p99MsMax;
+    return {
+      thresholds: STAGE102_THRESHOLDS,
+      overallDelta,
+      maxTreatmentP99Ms,
+      perSeedDeltas: resultSet.perSeed.map(s => ({ seed: s.seed, delta: s.delta, treatmentP99Ms: s.treatmentP99Ms })),
+      overallPass,
+      perSeedPass,
+      p99Pass,
+      passed: overallPass && perSeedPass && p99Pass
+    };
+  }
+
+  async function runStage102PointDefenseEvaluation(opts) {
+    assertWorkerCount(opts.workers);
+    const startedAt = new Date().toISOString();
+    const t0 = Date.now();
+    const resultSet = await evaluateStage101PointDefenseSet('stage102', STAGE102_SEEDS, opts);
+    const verdict = computeStage102Verdict(resultSet);
+    const finishedAt = new Date().toISOString();
+    const totalWallSec = Number(((Date.now() - t0) / 1000).toFixed(2));
+    const output = {
+      stage: 'stage102',
+      mode: 'direct-on-vs-off',
+      nodeVersion: process.version,
+      gitHead: readGitHead(),
+      exitCode: 0,
+      startedAt,
+      finishedAt,
+      wallSec: totalWallSec,
+      seeds: [...STAGE102_SEEDS],
+      pairsPerSeed: opts.pairs,
+      workers: opts.workers,
+      worlds: opts.worlds,
+      maxMs: opts.maxMs,
+      params: { ...STAGE101_LOCKED_PARAMS },
+      result: resultSet,
+      verdict,
+      recommendedDefaultPointDefense: verdict.passed
+    };
+    const outFile = writeJsonFileSafe(opts.outPath || STAGE102_DEFAULT_OUT, output);
+    console.log(`[STAGE102] mode=direct-on-vs-off overallDelta=${resultSet.overallDelta} pairedSE=${resultSet.pairedDelta.SE} pairedT=${resultSet.pairedDelta.t} maxTreatP99=${verdict.maxTreatmentP99Ms} wallSec=${totalWallSec}s node=${output.nodeVersion} gitHead=${output.gitHead}`);
+    for (const s of resultSet.perSeed) {
+      console.log(`[STAGE102] seed=${s.seed} delta=${s.delta} SE=${s.SE} t=${s.t} p99Ms=${s.treatmentP99Ms} decisions=${s.decisions}`);
+    }
+    console.log(`[STAGE102] verdict passed=${verdict.passed} overallPass=${verdict.overallPass} perSeedPass=${verdict.perSeedPass} p99Pass=${verdict.p99Pass} savedTo=${outFile}`);
+    return { ...output, savedTo: outFile };
   }
 
   async function runStage101PointDefenseEvaluation(opts) {
@@ -571,14 +692,17 @@ if (!isMainThread) {
     if (opts.pointDefenseSet === 'holdout' || opts.pointDefenseSet === 'both') {
       sets.push(await evaluateStage101PointDefenseSet('holdout', STAGE101_HOLDOUT_SEEDS, opts));
     }
-    const verdict = computeStage101Verdict(sets);
+    const stats = computeStage101Verdict(sets);
     for (const s of sets) {
-      console.log(`[STAGE101] set=${s.set} baseD=${s.baseline.summary.d} treatD=${s.treatment.summary.d} delta=${s.overallDelta} pairedSE=${s.pairedDelta.SE} pairedT=${s.pairedDelta.t} maxTreatP99=${s.maxTreatmentP99Ms}`);
+      console.log(`[STAGE101][RECORD_ONLY] set=${s.set} mode=${s.mode} delta=${s.overallDelta} pairedSE=${s.pairedDelta.SE} pairedT=${s.pairedDelta.t} maxTreatP99=${s.maxTreatmentP99Ms}`);
     }
-    console.log(`[STAGE101] verdict passed=${verdict.passed} devPass=${verdict.devPass} holdoutPass=${verdict.holdoutPass} p99Pass=${verdict.p99Pass}`);
+    console.log('[STAGE101][RECORD_ONLY] 旧种子 20261230/20261231 仅供历史记录，不输出晋级判定。');
     return {
+      recordOnly: true,
+      nodeVersion: process.version,
+      gitHead: readGitHead(),
       sets,
-      verdict,
+      stats,
       devSeeds: [...STAGE101_DEV_SEEDS],
       holdoutSeeds: [...STAGE101_HOLDOUT_SEEDS],
       pairsPerSeed: opts.pairs,
@@ -672,12 +796,15 @@ if (!isMainThread) {
       .then(() => {
         const opts = parseArgs();
         if (opts.evaluateHoldout) return runWave1HoldoutEvaluation(opts);
+        if (opts.evaluateStage102) return runStage102PointDefenseEvaluation(opts);
         if (opts.evaluatePointDefense) return runStage101PointDefenseEvaluation(opts);
         return runCoordinateSearch(opts);
       })
       .then((output) => {
-        if (output && output.verdict && Array.isArray(output.sets) && output.devSeeds) {
-          console.log(`\nSTAGE101_POINT_DEFENSE_RESULT_JSON=${JSON.stringify(output, null, 2)}`);
+        if (output && output.stage === 'stage102') {
+          console.log(`\nSTAGE102_RESULT_SAVED=${output.savedTo}`);
+        } else if (output && output.recordOnly && Array.isArray(output.sets) && output.devSeeds) {
+          console.log(`\nSTAGE101_POINT_DEFENSE_RECORD_ONLY_JSON=${JSON.stringify(output, null, 2)}`);
         } else if (output && output.holdoutSeeds) {
           console.log(`\nWAVE1_HOLDOUT_RESULT_JSON=${JSON.stringify(output, null, 2)}`);
         }
@@ -698,6 +825,8 @@ if (!isMainThread) {
     STAGE101_DEV_SEEDS,
     STAGE101_HOLDOUT_SEEDS,
     STAGE101_THRESHOLDS,
+    STAGE102_SEEDS,
+    STAGE102_THRESHOLDS,
     STAGE101_LOCKED_PARAMS,
     WAVE1_FLAGS,
     WAVE1_CONFIG_GROUPS,
@@ -712,7 +841,9 @@ if (!isMainThread) {
     runWave1HoldoutEvaluation,
     validateStage101Options,
     computeStage101Verdict,
+    computeStage102Verdict,
     runStage101PointDefenseEvaluation,
+    runStage102PointDefenseEvaluation,
     runCoordinateSearch
   };
 }

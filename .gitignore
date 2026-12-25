@@ -37,6 +37,7 @@ app/engines/katago/KataGoData/
 app/engines/*/_backup_old_*/
 
 # IDE
+/pack_for_ai.bat
 .cursor/
 .vscode/
 *.swp

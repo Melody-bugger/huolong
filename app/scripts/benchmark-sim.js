@@ -37,6 +37,77 @@ const DUPLEX_BANKER_SEAT = SEAT_TURN_ORDER.indexOf(DUPLEX_BANKER_POSITION);
 const VALID_BID_ACTIONS = new Set(['bid', 'counter', 'strengthen']);
 const VALID_TRUMP_SUITS = new Set(['spade', 'heart', 'diamond', 'club']);
 
+const ALL_OFF_AI_FLAGS = Object.freeze({
+  enableTactics: false,
+  tacticsBottom: false,
+  tacticsBid: false,
+  tacticsLeadThrow: false,
+  tacticsSmartLead: false,
+  tacticsFollowRuff: false,
+  tacticsThreshold: false,
+  tacticsEndgameHeur: false,
+  enablePimc: false,
+  enableBayesian: false,
+  enableEquivTt: false,
+  enableMidPimc: false,
+  enableBid: false,
+  enablePointDefense: false,
+  pointDefense: false,
+  // legacyLeadBonus=true 属旧基线固有语义（非遗漏关闭），用于与生产 resolveStage90Flags 基线口径保持一致
+  legacyLeadBonus: true
+});
+
+function buildProductionEvalFlags(overrides = {}) {
+  return {
+    enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
+    tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
+    tacticsBid: DEFAULT_AI_FLAGS.tacticsBid !== false,
+    tacticsLeadThrow: DEFAULT_AI_FLAGS.tacticsLeadThrow !== false,
+    tacticsSmartLead: DEFAULT_AI_FLAGS.tacticsSmartLead !== false,
+    tacticsFollowRuff: DEFAULT_AI_FLAGS.tacticsFollowRuff !== false,
+    tacticsThreshold: DEFAULT_AI_FLAGS.tacticsThreshold !== false,
+    tacticsEndgameHeur: DEFAULT_AI_FLAGS.tacticsEndgameHeur !== false,
+    enableBid: DEFAULT_AI_FLAGS.bid !== false,
+    enableBayesian: DEFAULT_AI_FLAGS.bayesian !== false,
+    enableEquivTt: DEFAULT_AI_FLAGS.equivTt !== false,
+    enablePimc: DEFAULT_AI_FLAGS.endgamePimc !== false,
+    enableMidPimc: DEFAULT_AI_FLAGS.midPimc !== false,
+    enablePointDefense: DEFAULT_AI_FLAGS.pointDefense !== false,
+    legacyLeadBonus: true,
+    ...overrides
+  };
+}
+
+function validateAndSortPairResults(results, expectedPairs) {
+  if (!Array.isArray(results)) {
+    throw new Error('worker 结果不是数组');
+  }
+  if (results.length !== expectedPairs) {
+    throw new Error(`pair 结果数量不完整：期望 ${expectedPairs}，实际 ${results.length}`);
+  }
+  const seen = new Set();
+  for (const r of results) {
+    if (!r || !Number.isInteger(r.pairIdx) || r.pairIdx < 0 || r.pairIdx >= expectedPairs) {
+      throw new Error(`存在非法 pairIdx: ${r ? r.pairIdx : r}（期望 0..${expectedPairs - 1}）`);
+    }
+    if (seen.has(r.pairIdx)) {
+      throw new Error(`存在重复 pairIdx: ${r.pairIdx}`);
+    }
+    seen.add(r.pairIdx);
+  }
+  if (seen.size !== expectedPairs) {
+    throw new Error(`pairIdx 覆盖不完整：唯一数 ${seen.size} !== 期望 ${expectedPairs}`);
+  }
+  return [...results].sort((a, b) => a.pairIdx - b.pairIdx);
+}
+
+function assertFiniteP99(value, label) {
+  if (value === null || value === undefined || typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(`非有限 P99 (${label}): ${String(value)}`);
+  }
+  return value;
+}
+
 function createSeededRng(seed) {
   let a = seed >>> 0;
   return function rng() {
@@ -652,73 +723,68 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
   const timing = [];
   const tRef = hintOpts && hintOpts._telemetry ? hintOpts._telemetry : null;
   const bankerIsNew = newAiSeatPredicate(0);
-  const bankerFlags = bankerIsNew ? cfg.newFlags : {
-    enableTactics: false, tacticsBottom: false, tacticsBid: false, enableBid: false, pointDefense: false
-  };
+  const resolvedBaseFlags = cfg.baseFlags || ALL_OFF_AI_FLAGS;
+  const bankerFlags = bankerIsNew ? cfg.newFlags : resolvedBaseFlags;
   // Stage 97/98：真实将选定底牌与合法亮主/反主花色写回本腿状态，严格隔离不污染原 deal
-  try {
-    const fullBankerPool = state.hands.top.concat(legDeal.bottomCards || []);
-    if (fullBankerPool.length === 45) {
-      if (bankerFlags.tacticsBid && bankerFlags.enableBid !== false && aiTactics && typeof aiTactics.evaluateBidOrCounter === 'function') {
-        const bidRes = aiTactics.evaluateBidOrCounter(fullBankerPool, {
-          trumpSuit: legDeal.trumpSuit,
-          trumpRank: legDeal.currentLevel,
-          enableBid: bankerFlags.enableBid !== false
-        });
-        if (shouldApplyBidResult(bidRes, legDeal.trumpSuit)) {
-          legDeal = { ...legDeal, trumpSuit: bidRes.suit };
-        }
-      }
-      if (bankerFlags.tacticsBottom) {
-        const buryGs = buildAlignedDecisionGs(legDeal, state, 'top', 0, bankerFlags);
-        const buriedIds = getAutoBuryCards({ position: 'top', seat: 0, hand: fullBankerPool }, buryGs);
-        const buriedSet = new Set(buriedIds);
-        const newBottom = fullBankerPool.filter(c => buriedSet.has(c.id));
-        const newHand = fullBankerPool.filter(c => !buriedSet.has(c.id));
-        if (newBottom.length === 6 && newHand.length === 39) {
-          state.bottomCards = newBottom;
-          state.hands.top = newHand;
-          legDeal = {
-            ...legDeal,
-            hands: { ...legDeal.hands, top: [...newHand] },
-            bottomCards: newBottom,
-            bottomBigJokers: newBottom.filter(c => c.jokerType === 'big').length
-          };
-        }
+  // Stage 102.1：不再吞错，叫主/扣底与遥测异常直接上抛
+  const fullBankerPool = state.hands.top.concat(legDeal.bottomCards || []);
+  if (fullBankerPool.length === 45) {
+    if (bankerFlags.tacticsBid && bankerFlags.enableBid !== false && aiTactics && typeof aiTactics.evaluateBidOrCounter === 'function') {
+      const bidRes = aiTactics.evaluateBidOrCounter(fullBankerPool, {
+        trumpSuit: legDeal.trumpSuit,
+        trumpRank: legDeal.currentLevel,
+        enableBid: bankerFlags.enableBid !== false
+      });
+      if (shouldApplyBidResult(bidRes, legDeal.trumpSuit)) {
+        legDeal = { ...legDeal, trumpSuit: bidRes.suit };
       }
     }
-    if (tRef) {
-      const handCopy = state.hands.top.slice();
-      const gsTrue = buildAlignedDecisionGs(legDeal, state, 'top', 0, {
-        ...cfg.newFlags, enableTactics: true, tacticsBottom: true, enableBid: true, tacticsBid: true
-      });
-      const gsFalse = buildAlignedDecisionGs(legDeal, state, 'top', 0, {
-        ...cfg.newFlags, enableTactics: false, tacticsBottom: false, enableBid: false, tacticsBid: false
-      });
-      const buryTrue = getAutoBuryCards({ position: 'top', seat: 0, hand: handCopy }, gsTrue).slice().sort().join(',');
-      const buryFalse = getAutoBuryCards({ position: 'top', seat: 0, hand: handCopy }, gsFalse).slice().sort().join(',');
-      tRef.actualBottomCalls = (tRef.actualBottomCalls || 0) + 1;
-      if (buryTrue !== buryFalse) tRef.actualBottomDiffs = (tRef.actualBottomDiffs || 0) + 1;
-      if (aiTactics && typeof aiTactics.evaluateBidOrCounter === 'function') {
-        const bidRes = aiTactics.evaluateBidOrCounter(handCopy, { trumpSuit: legDeal.trumpSuit, trumpRank: legDeal.currentLevel });
-        const legacyCount = handCopy.filter(c => c && isMainCard(c, legDeal.trumpSuit, legDeal.currentLevel)).length;
-        const legacyBid = legacyCount >= 8;
-        const newBid = Boolean(bidRes && VALID_BID_ACTIONS.has(bidRes.action));
-        tRef.actualBidCalls = (tRef.actualBidCalls || 0) + 1;
-        if (newBid !== legacyBid) tRef.actualBidDiffs = (tRef.actualBidDiffs || 0) + 1;
+    if (bankerFlags.tacticsBottom) {
+      const buryGs = buildAlignedDecisionGs(legDeal, state, 'top', 0, bankerFlags);
+      const buriedIds = getAutoBuryCards({ position: 'top', seat: 0, hand: fullBankerPool }, buryGs);
+      const buriedSet = new Set(buriedIds);
+      const newBottom = fullBankerPool.filter(c => buriedSet.has(c.id));
+      const newHand = fullBankerPool.filter(c => !buriedSet.has(c.id));
+      if (newBottom.length === 6 && newHand.length === 39) {
+        state.bottomCards = newBottom;
+        state.hands.top = newHand;
+        legDeal = {
+          ...legDeal,
+          hands: { ...legDeal.hands, top: [...newHand] },
+          bottomCards: newBottom,
+          bottomBigJokers: newBottom.filter(c => c.jokerType === 'big').length
+        };
       }
     }
-  } catch (_e) {}
+  }
+  if (tRef) {
+    const handCopy = state.hands.top.slice();
+    const gsTrue = buildAlignedDecisionGs(legDeal, state, 'top', 0, {
+      ...cfg.newFlags, enableTactics: true, tacticsBottom: true, enableBid: true, tacticsBid: true
+    });
+    const gsFalse = buildAlignedDecisionGs(legDeal, state, 'top', 0, {
+      ...cfg.newFlags, enableTactics: false, tacticsBottom: false, enableBid: false, tacticsBid: false
+    });
+    const buryTrue = getAutoBuryCards({ position: 'top', seat: 0, hand: handCopy }, gsTrue).slice().sort().join(',');
+    const buryFalse = getAutoBuryCards({ position: 'top', seat: 0, hand: handCopy }, gsFalse).slice().sort().join(',');
+    tRef.actualBottomCalls = (tRef.actualBottomCalls || 0) + 1;
+    if (buryTrue !== buryFalse) tRef.actualBottomDiffs = (tRef.actualBottomDiffs || 0) + 1;
+    if (aiTactics && typeof aiTactics.evaluateBidOrCounter === 'function') {
+      const bidRes = aiTactics.evaluateBidOrCounter(handCopy, { trumpSuit: legDeal.trumpSuit, trumpRank: legDeal.currentLevel });
+      const legacyCount = handCopy.filter(c => c && isMainCard(c, legDeal.trumpSuit, legDeal.currentLevel)).length;
+      const legacyBid = legacyCount >= 8;
+      const newBid = Boolean(bidRes && VALID_BID_ACTIONS.has(bidRes.action));
+      tRef.actualBidCalls = (tRef.actualBidCalls || 0) + 1;
+      if (newBid !== legacyBid) tRef.actualBidDiffs = (tRef.actualBidDiffs || 0) + 1;
+    }
+  }
   while (state.trick < 39) {
     if (state.off === 0 && state.hands[SEAT_TURN_ORDER[state.leaderIdx]].length === 0) break;
     const seatIdx = (state.leaderIdx + state.off) % 4;
     const pos = SEAT_TURN_ORDER[seatIdx];
     const isNew = newAiSeatPredicate(seatIdx);
     const algo = isNew ? cfg.newAlgo : cfg.baseAlgo;
-    const flags = isNew ? cfg.newFlags : {
-      enableTactics: false, enablePimc: false, enableBayesian: false, enableEquivTt: false,
-      enableMidPimc: false, enableBid: false, pointDefense: false, legacyLeadBonus: true
-    };
+    const flags = isNew ? cfg.newFlags : resolvedBaseFlags;
     const gs = buildAlignedDecisionGs(legDeal, state, pos, seatIdx, flags);
     const player = { position: pos, seat: seatIdx, hand: state.hands[pos] };
     const t0 = process.hrtime.bigint();
@@ -845,25 +911,33 @@ async function runWorkerChunk(pairIndices, cfg, hintOpts) {
         newAlgo: cfg.newAlgo,
         baseAlgo: cfg.baseAlgo,
         newFlags: cfg.newFlags,
+        baseFlags: cfg.baseFlags || ALL_OFF_AI_FLAGS,
         hintOpts: { worldCount: hintOpts.worldCount, maxThinkMs: hintOpts.maxThinkMs }
       }
     });
-    let settled = false;
-    const finish = (err, value) => {
-      if (settled) return;
-      settled = true;
-      if (err) reject(err);
-      else resolve(value);
-    };
+    let resultMsg = null;
+    let workerErr = null;
     worker.on('message', (msg) => {
-      if (msg && msg.ok) finish(null, { results: msg.results, telemetry: msg.telemetry });
-      else finish(new Error((msg && msg.error) || 'Worker failed'));
+      if (msg && msg.ok) resultMsg = msg;
+      else workerErr = new Error((msg && msg.error) || 'Worker failed');
     });
-    worker.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
+    worker.on('error', (err) => {
+      workerErr = err instanceof Error ? err : new Error(String(err));
+    });
     worker.on('exit', (code) => {
-      // code 0 但未 postMessage 时也必须 reject，防止 Promise 永不 settle 挂死
-      if (!settled) finish(new Error(`Worker exited without reporting result (code ${code})`));
-      else if (code !== 0) finish(new Error(`Worker exited with code ${code}`));
+      if (code !== 0) {
+        reject(workerErr || new Error(`Worker exited with code ${code}`));
+        return;
+      }
+      if (workerErr) {
+        reject(workerErr);
+        return;
+      }
+      if (!resultMsg) {
+        reject(new Error(`Worker exited without reporting result (code ${code})`));
+        return;
+      }
+      resolve({ results: resultMsg.results, telemetry: resultMsg.telemetry });
     });
   });
 }
@@ -923,14 +997,14 @@ async function runSingleDuplexRun(cfg, hintOpts, matrixLabel) {
       );
     }
     await Promise.all(childPromises);
-    childResults.sort((a, b) => a.pairIdx - b.pairIdx);
-    for (let i = 0; i < childResults.length; i++) {
-      const wr = childResults[i];
+    const sortedResults = validateAndSortPairResults(childResults, cfg.pairs);
+    for (let i = 0; i < sortedResults.length; i++) {
+      const wr = sortedResults[i];
       allDiffs.push(wr.diff);
       allTimes.push(...wr.timing);
       batchDiffs.push(wr.diff);
       batchTimes.push(...wr.timing);
-      if (batchDiffs.length >= cfg.batch || i === childResults.length - 1) {
+      if (batchDiffs.length >= cfg.batch || i === sortedResults.length - 1) {
         printBatch(i + 1);
       }
     }
@@ -998,6 +1072,10 @@ module.exports = {
   DUPLEX_BANKER_SEAT,
   VALID_BID_ACTIONS,
   VALID_TRUMP_SUITS,
+  ALL_OFF_AI_FLAGS,
+  buildProductionEvalFlags,
+  validateAndSortPairResults,
+  assertFiniteP99,
   SEAT_TURN_ORDER,
   createSeededRng,
   derivePairSeed,

@@ -186,7 +186,7 @@ function run(test) {
     assertLegalFollow(hand, leadRes.cardIds, leadGs);
   });
 
-  test('Stage 101 fixes dev/holdout seeds, blocks holdout from train and enforces verdict thresholds', () => {
+  test('Stage 101 fixes dev/holdout seeds, blocks holdout from train and returns recordOnly stats without promotion fields', () => {
     assert.deepStrictEqual(tune.STAGE101_DEV_SEEDS, [20261224, 20261225]);
     assert.deepStrictEqual(tune.STAGE101_HOLDOUT_SEEDS, [20261230, 20261231]);
     assert.throws(() => tune.assertWave1TrainSeeds([20261230]), /reserved for the locked holdout evaluation/);
@@ -199,27 +199,76 @@ function run(test) {
     assert.throws(() => tune.validateStage101Options({ ...parsed, trainSeedsProvided: true }), /不接受 --train-seeds/);
     assert.throws(() => tune.validateStage101Options({ ...parsed, evaluateHoldout: true }), /不接受 --evaluate-holdout/);
 
-    const passSets = [
+    const recordStats = tune.computeStage101Verdict([
       { set: 'dev', overallDelta: 0.1, maxTreatmentP99Ms: 4.0 },
       { set: 'holdout', overallDelta: 0.15, maxTreatmentP99Ms: 5.0 }
-    ];
-    const passVerdict = tune.computeStage101Verdict(passSets);
-    assert.strictEqual(passVerdict.passed, true);
-    const devFail = tune.computeStage101Verdict([
-      { set: 'dev', overallDelta: 0, maxTreatmentP99Ms: 4.0 },
+    ]);
+    assert.strictEqual(recordStats.recordOnly, true);
+    assert.strictEqual(recordStats.devDelta, 0.1);
+    assert.strictEqual(recordStats.holdoutDelta, 0.15);
+    assert.strictEqual(recordStats.maxTreatmentP99Ms, 5.0);
+    for (const forbidden of ['devPass', 'holdoutPass', 'p99Pass', 'passed', 'promoted']) {
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(recordStats, forbidden), false, `Stage 101 recordOnly must not emit ${forbidden}`);
+    }
+    assert.throws(() => tune.computeStage101Verdict([
+      { set: 'dev', overallDelta: 0.1, maxTreatmentP99Ms: NaN },
       { set: 'holdout', overallDelta: 0.2, maxTreatmentP99Ms: 4.0 }
-    ]);
-    assert.strictEqual(devFail.passed, false);
-    const holdoutFail = tune.computeStage101Verdict([
-      { set: 'dev', overallDelta: 0.1, maxTreatmentP99Ms: 4.0 },
-      { set: 'holdout', overallDelta: 0.149, maxTreatmentP99Ms: 4.0 }
-    ]);
-    assert.strictEqual(holdoutFail.passed, false);
-    const p99Fail = tune.computeStage101Verdict([
-      { set: 'dev', overallDelta: 0.1, maxTreatmentP99Ms: 4.0 },
-      { set: 'holdout', overallDelta: 0.2, maxTreatmentP99Ms: 5.6 }
-    ]);
-    assert.strictEqual(p99Fail.passed, false);
+    ]), /非有限 P99/);
+  });
+
+  test('Stage 102 hardens workers 1..8, pairIdx uniqueness, non-finite P99, recordOnly old holdout and strict verdict', () => {
+    assert.deepStrictEqual(tune.STAGE102_SEEDS, [20270101, 20270102]);
+    assert.throws(() => tune.assertWave1TrainSeeds([20270101]), /reserved for the locked holdout evaluation/);
+    assert.throws(() => tune.parseArgs(['--workers', '0']), /1\.\.8/);
+    assert.throws(() => tune.parseArgs(['--workers', '9']), /1\.\.8/);
+    assert.strictEqual(tune.parseArgs(['--workers', '8']).workers, 8);
+    assert.strictEqual(tune.parseArgs(['--evaluate-stage102', '--out', 'F:/tmp/s102.json']).evaluateStage102, true);
+
+    const bench = require('../../benchmark-huolong-ai');
+    assert.strictEqual(bench.resolveBenchWorkerCount('1'), 1);
+    assert.strictEqual(bench.resolveBenchWorkerCount('8'), 8);
+    assert.throws(() => bench.resolveBenchWorkerCount('9'), /1\.\.8/);
+    assert.throws(() => bench.resolveBenchWorkerCount('0'), /1\.\.8/);
+
+    const sorted = benchmarkSim.validateAndSortPairResults([{ pairIdx: 1, diff: 2 }, { pairIdx: 0, diff: 1 }], 2);
+    assert.deepStrictEqual(sorted.map(r => r.pairIdx), [0, 1]);
+    assert.throws(() => benchmarkSim.validateAndSortPairResults([{ pairIdx: 0 }, { pairIdx: 0 }], 2), /重复 pairIdx/);
+    assert.throws(() => benchmarkSim.validateAndSortPairResults([{ pairIdx: 0 }], 2), /数量不完整/);
+    assert.throws(() => benchmarkSim.validateAndSortPairResults([{ pairIdx: 0 }, { pairIdx: 2 }], 2), /非法 pairIdx/);
+
+    assert.throws(() => benchmarkSim.assertFiniteP99(NaN, 't'), /非有限 P99/);
+    assert.throws(() => benchmarkSim.assertFiniteP99(Infinity, 't'), /非有限 P99/);
+    assert.throws(() => benchmarkSim.assertFiniteP99(null, 't'), /非有限 P99/);
+    assert.strictEqual(benchmarkSim.assertFiniteP99(4.5, 't'), 4.5);
+
+    const oldStats = tune.computeWave1HoldoutVerdict(
+      { summary: { d: 0 }, perSeed: [{ seed: 20261228, d: 0, p99Ms: 1 }, { seed: 20261229, d: 0, p99Ms: 1 }] },
+      { summary: { d: 0.3 }, perSeed: [{ seed: 20261228, d: 0.3, p99Ms: 2 }, { seed: 20261229, d: 0.3, p99Ms: 2 }] }
+    );
+    assert.strictEqual(oldStats.recordOnly, true);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(oldStats, 'passed'), false);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(oldStats, 'passDelta'), false);
+
+    assert.strictEqual(tune.computeStage102Verdict({
+      overallDelta: 0.15,
+      perSeed: [{ seed: 20270101, delta: -0.49, treatmentP99Ms: 5.5 }, { seed: 20270102, delta: 0.79, treatmentP99Ms: 4.0 }]
+    }).passed, true);
+    assert.strictEqual(tune.computeStage102Verdict({
+      overallDelta: 0.15,
+      perSeed: [{ seed: 20270101, delta: -0.50, treatmentP99Ms: 4.0 }, { seed: 20270102, delta: 0.80, treatmentP99Ms: 4.0 }]
+    }).passed, false);
+    assert.strictEqual(tune.computeStage102Verdict({
+      overallDelta: 0.149,
+      perSeed: [{ seed: 20270101, delta: 0.1, treatmentP99Ms: 4.0 }, { seed: 20270102, delta: 0.2, treatmentP99Ms: 4.0 }]
+    }).passed, false);
+    assert.strictEqual(tune.computeStage102Verdict({
+      overallDelta: 0.3,
+      perSeed: [{ seed: 20270101, delta: 0.3, treatmentP99Ms: 5.51 }, { seed: 20270102, delta: 0.3, treatmentP99Ms: 4.0 }]
+    }).passed, false);
+    assert.throws(() => tune.computeStage102Verdict({
+      overallDelta: 0.3,
+      perSeed: [{ seed: 20270101, delta: 0.3, treatmentP99Ms: Infinity }, { seed: 20270102, delta: 0.3, treatmentP99Ms: 4.0 }]
+    }), /非有限 P99/);
   });
 }
 

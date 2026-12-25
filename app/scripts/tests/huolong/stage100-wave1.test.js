@@ -109,46 +109,27 @@ function run(test) {
     );
   });
 
-  test('Holdout verdict enforces overall +0.20, per-seed -0.50 and P99 <= 5.5ms', () => {
-    assert.deepStrictEqual(tune.WAVE1_HOLDOUT_THRESHOLDS, {
-      overallDeltaMin: 0.2,
-      perSeedDeltaMin: -0.5,
-      p99MsMax: 5.5
-    });
+  test('Old holdout path returns recordOnly stats without promotion verdict fields', () => {
     const base = { summary: { d: 1.0 }, perSeed: [
       { seed: 20261228, d: 1.0, p99Ms: 3.0 },
       { seed: 20261229, d: 1.0, p99Ms: 3.0 }
     ] };
-    const passCandidate = { summary: { d: 1.25 }, perSeed: [
+    const candidate = { summary: { d: 1.25 }, perSeed: [
       { seed: 20261228, d: 1.30, p99Ms: 4.0 },
       { seed: 20261229, d: 1.20, p99Ms: 4.0 }
     ] };
-    const passVerdict = tune.computeWave1HoldoutVerdict(base, passCandidate);
-    assert.strictEqual(passVerdict.overallDelta, 0.25);
-    assert.deepStrictEqual(passVerdict.perSeed.map(s => s.delta), [0.3, 0.2]);
-    assert.strictEqual(passVerdict.maxCandidateP99Ms, 4.0);
-    assert.strictEqual(passVerdict.passed, true);
-
-    const lowDelta = tune.computeWave1HoldoutVerdict(base, {
-      summary: { d: 1.19 },
-      perSeed: [{ seed: 20261228, d: 1.19, p99Ms: 4.0 }, { seed: 20261229, d: 1.19, p99Ms: 4.0 }]
-    });
-    assert.strictEqual(lowDelta.passDelta, false);
-    assert.strictEqual(lowDelta.passed, false);
-
-    const badSeed = tune.computeWave1HoldoutVerdict(base, {
+    const stats = tune.computeWave1HoldoutVerdict(base, candidate);
+    assert.strictEqual(stats.recordOnly, true);
+    assert.strictEqual(stats.overallDelta, 0.25);
+    assert.deepStrictEqual(stats.perSeed.map(s => s.delta), [0.3, 0.2]);
+    assert.strictEqual(stats.maxCandidateP99Ms, 4.0);
+    for (const forbidden of ['passed', 'promoted', 'holdoutPass', 'passDelta', 'passPerSeed', 'passP99']) {
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(stats, forbidden), false, `recordOnly must not emit ${forbidden}`);
+    }
+    assert.throws(() => tune.computeWave1HoldoutVerdict(base, {
       summary: { d: 1.3 },
-      perSeed: [{ seed: 20261228, d: 1.8, p99Ms: 4.0 }, { seed: 20261229, d: 0.4, p99Ms: 4.0 }]
-    });
-    assert.strictEqual(badSeed.passPerSeed, false);
-    assert.strictEqual(badSeed.passed, false);
-
-    const slow = tune.computeWave1HoldoutVerdict(base, {
-      summary: { d: 1.3 },
-      perSeed: [{ seed: 20261228, d: 1.3, p99Ms: 4.0 }, { seed: 20261229, d: 1.3, p99Ms: 5.6 }]
-    });
-    assert.strictEqual(slow.passP99, false);
-    assert.strictEqual(slow.passed, false);
+      perSeed: [{ seed: 20261228, d: 1.3, p99Ms: 4.0 }, { seed: 20261229, d: 1.3, p99Ms: NaN }]
+    }), /非有限 P99/);
   });
 }
 

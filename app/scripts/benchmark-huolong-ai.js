@@ -5,6 +5,7 @@
  * 决策级归因：BENCH_LOCKSTEP=1 BENCH_STATS=1 BENCH_PAIRS=v5-b:v5（确定性 lockstep 首个分歧点）
  */
 const assert = require('assert');
+const os = require('os');
 const {
   ALGO_REGISTRY,
   DEFAULT_AI_FLAGS
@@ -16,6 +17,10 @@ const {
   EXTREME_LOSS_THRESHOLD,
   VALID_BID_ACTIONS,
   SEAT_TURN_ORDER,
+  ALL_OFF_AI_FLAGS,
+  buildProductionEvalFlags,
+  validateAndSortPairResults,
+  assertFiniteP99,
   derivePairSeed,
   buildDealFromDeck,
   generateDeals,
@@ -41,6 +46,7 @@ const {
   createTelemetry,
   mergeTelemetry,
   summarizeTelemetry,
+  runWorkerChunk,
   runSingleDuplexRun
 } = require('./benchmark-sim');
 
@@ -740,11 +746,134 @@ async function runDuplexMode(cfg) {
   return runSingleDuplexRun(cfg, hintOpts, null);
 }
 
-function main() {
+function resolveBenchWorkerCount(rawWorkers) {
+  const defaultWorkers = Math.min(8, Math.max(1, os.cpus().length - 1));
+  if (rawWorkers === undefined || rawWorkers === null || rawWorkers === '') return defaultWorkers;
+  const n = Number(rawWorkers);
+  if (!Number.isInteger(n) || n < 1 || n > 8) {
+    throw new Error(`BENCH_WORKERS 必须为 1..8 的整数，实际: ${rawWorkers}`);
+  }
+  return n;
+}
+
+async function runAlignedMatchup(dealCount, masterSeed, algoA, algoB, newFlags, baseFlags, workerCount, hintOpts = {}) {
+  const start = Date.now();
+  const clampedWorkers = Math.min(8, Math.max(1, Number(workerCount) || 1));
+  const telemetry = createTelemetry();
+  let sortedResults;
+  if (clampedWorkers > 1) {
+    const chunkSize = Math.ceil(dealCount / clampedWorkers);
+    const childResults = [];
+    const childPromises = [];
+    for (let w = 0; w < clampedWorkers; w++) {
+      const startIdx = w * chunkSize;
+      const endIdx = Math.min(startIdx + chunkSize, dealCount);
+      if (startIdx >= dealCount) break;
+      const indices = [];
+      for (let j = startIdx; j < endIdx; j++) indices.push(j);
+      childPromises.push(
+        runWorkerChunk(indices, {
+          seed: masterSeed,
+          newAlgo: algoA,
+          baseAlgo: algoB,
+          newFlags,
+          baseFlags
+        }, hintOpts).then(({ results, telemetry: wt }) => {
+          childResults.push(...results);
+          mergeTelemetry(telemetry, wt);
+        })
+      );
+    }
+    await Promise.all(childPromises);
+    sortedResults = validateAndSortPairResults(childResults, dealCount);
+  } else {
+    const ho = { ...hintOpts, _telemetry: telemetry };
+    const cfg = { newAlgo: algoA, baseAlgo: algoB, newFlags, baseFlags };
+    const localResults = [];
+    for (let pairIdx = 0; pairIdx < dealCount; pairIdx++) {
+      const deal = generateDuplexDeal(pairIdx, masterSeed);
+      const legA = playDuplexLeg(deal, (seatIdx) => seatIdx % 2 === 0, cfg, ho);
+      const legB = playDuplexLeg(deal, (seatIdx) => seatIdx % 2 === 1, cfg, ho);
+      localResults.push({
+        pairIdx,
+        diff: legA.bankerPayoff + legB.idlePayoff,
+        legABankerPayoff: legA.bankerPayoff,
+        legBIdlePayoff: legB.idlePayoff,
+        kouDiA: legA.kouDi,
+        kouDiB: legB.kouDi,
+        finalIdleScoreA: legA.finalIdleScore,
+        finalIdleScoreB: legB.finalIdleScore,
+        trumpSuitA: legA.trumpSuit,
+        trumpSuitB: legB.trumpSuit,
+        timing: [...legA.timing, ...legB.timing]
+      });
+    }
+    sortedResults = validateAndSortPairResults(localResults, dealCount);
+  }
+
+  let winDeals = 0;
+  let tieDeals = 0;
+  const diffs = [];
+  const allTimes = [];
+  let bankerKeepBottom = 0;
+  let idleKouDi = 0;
+  let break120 = 0;
+  for (const r of sortedResults) {
+    // 复式单副平均净胜分差：aNet - bNet = (legA.bankerPayoff + legB.idlePayoff) / 2 - (legA.idlePayoff + legB.bankerPayoff) / 2 = legA.bankerPayoff + legB.idlePayoff（零和）
+    const diff = r.diff;
+    diffs.push(diff);
+    if (diff > 0.001) winDeals++;
+    else if (Math.abs(diff) <= 0.001) tieDeals++;
+    if (!r.kouDiA) bankerKeepBottom++;
+    if (r.kouDiA) idleKouDi++;
+    if (r.finalIdleScoreA >= 120) break120++;
+    if (Array.isArray(r.timing)) allTimes.push(...r.timing);
+  }
+  const summary = computeDiffsSummary(diffs);
+  const timing = computeTimingStats(allTimes);
+  if (allTimes.length > 0) assertFiniteP99(timing.p99Ms, `${algoA}_vs_${algoB}.p99Ms`);
+  const lossDeals = dealCount - winDeals - tieDeals;
+  return {
+    algoA,
+    algoB,
+    deals: dealCount,
+    avgDiff: summary.avgDiff,
+    winDeals,
+    tieDeals,
+    lossDeals,
+    elapsedMs: Date.now() - start,
+    std: summary.std,
+    se: summary.se,
+    tStat: summary.tStat,
+    signPValue: computeSignTestP(winDeals, winDeals + lossDeals),
+    bankerKeepBottomRate: bankerKeepBottom / Math.max(1, dealCount),
+    idleKouDiRate: idleKouDi / Math.max(1, dealCount),
+    break120Rate: break120 / Math.max(1, dealCount),
+    bigJokerAvgDiff: null,
+    bigJokerCount: 0,
+    median: summary.median,
+    trimmedMean: summary.trimmedMean,
+    maxContribution: summary.maxContribution,
+    p5: summary.p5,
+    p95: summary.p95,
+    bigLossDeals: summary.bigLossCount,
+    bigLossRate: summary.bigLossRate,
+    extremeLossCount: summary.extremeLossCount,
+    diffs,
+    timing,
+    telemetry: summarizeTelemetry(telemetry),
+    workers: clampedWorkers,
+    rawPairs: sortedResults.map(r => ({ pairIdx: r.pairIdx, diff: r.diff, trumpSuitA: r.trumpSuitA, trumpSuitB: r.trumpSuitB }))
+  };
+}
+
+async function main() {
   const argv = process.argv.slice(2);
-  if (argv.length > 0 || process.env.BENCH_DUPLEX === '1') {
+  const legacyMode = argv.includes('--legacy') || process.env.BENCH_LEGACY === '1';
+  const nonLegacyArgv = argv.filter(a => a !== '--legacy');
+  if (nonLegacyArgv.length > 0 || process.env.BENCH_DUPLEX === '1') {
     try {
-      const cfg = parseDuplexArgs(argv);
+      const cfg = parseDuplexArgs(nonLegacyArgv);
       const result = runDuplexMode(cfg);
       if (result && typeof result.then === 'function') {
         result.catch((err) => {
@@ -764,7 +893,9 @@ function main() {
     throw new Error(`未知的 BENCH_SET: "${process.env.BENCH_SET}"（仅支持 dev / holdout / both）`);
   }
   const benchSet = rawBenchSet;
-  const dealCount = Math.max(8, Number(process.env.BENCH_DEALS) || 64);
+  const dealCount = Math.max(8, Number(process.env.BENCH_DEALS) || 160);
+  const workerCount = resolveBenchWorkerCount(process.env.BENCH_WORKERS);
+  const baseMasterSeed = Number(process.env.BENCH_SEED) || 20261218;
   const detOpts = {
     worldCount: Number(process.env.BENCH_WORLDS) || 8,
     maxThinkMs: Number(process.env.BENCH_MAX_MS) || 500
@@ -802,7 +933,12 @@ function main() {
     return;
   }
 
-  const matchups = [
+  // Stage 102.1：默认基准仅保留现役 v5 vs v4 与线上两档；历史代际对照（含 v3 vs v2、v4-p0 vs v3）原样移至 --legacy 模式。
+  // 注：ALL_OFF_AI_FLAGS 中 legacyLeadBonus=true 是旧基线固有语义（非遗漏关闭）。
+  const defaultMatchups = [
+    ['v5', 'v4']
+  ];
+  const legacyMatchups = [
     ['v1', 'stage58'],
     ['v2', 'v1'],
     ['v3', 'v2'],
@@ -814,22 +950,32 @@ function main() {
     ['v5', 'stage58'],
     ['v5', 'basic']
   ];
-  const runner = lockstepMode ? runDuplicateMatchupLockstep : runDuplicateMatchup;
+  const matchups = legacyMode ? legacyMatchups : defaultMatchups;
 
-  const runSet = (label, deals) => {
-    console.log(`\n=== ${label}（${deals.length} 副牌 × 2 局交换庄闲，确定性档位 ${detOpts.worldCount} 世界） ===`);
+  const runSet = async (label, deals, seed) => {
+    const modeNote = legacyMode ? 'legacy全代际' : '默认精简: v5 vs v4 + 线上两档';
+    console.log(`\n=== ${label}（${deals.length} 副牌 × 2 局交换庄闲，workers=${workerCount}，确定性档位 ${detOpts.worldCount} 世界，${modeNote}；ALL_OFF 中 legacyLeadBonus=true 为旧基线语义，非遗漏关闭） ===`);
     const results = [];
+    const prodFlags = buildProductionEvalFlags();
     for (const [a, b] of matchups) {
-      const r = runner(deals, a, b, detOpts);
+      let r;
+      if (!lockstepMode && a === 'v5' && b === 'v4') {
+        // Stage 102：真实 v5（生产 DEFAULT_AI_FLAGS + 完整叫主扣底）vs v4（全关）多核复式对照
+        r = await runAlignedMatchup(deals.length, seed, a, b, prodFlags, ALL_OFF_AI_FLAGS, workerCount, detOpts);
+      } else {
+        r = lockstepMode
+          ? runDuplicateMatchupLockstep(deals, a, b, detOpts)
+          : await runAlignedMatchup(deals.length, seed, a, b, ALL_OFF_AI_FLAGS, ALL_OFF_AI_FLAGS, workerCount, detOpts);
+      }
       results.push(r);
       printMatchupRow(r);
     }
-    const onlineDeals = deals.slice(0, Math.min(32, deals.length));
-    console.log(`\n--- 线上算力对照档位（${onlineDeals.length} 副牌） ---`);
-    const botOnlineRes = runDuplicateMatchup(onlineDeals, 'v5', 'stage58', { worldCount: 10, maxThinkMs: 8 });
+    const onlineDeals = Math.min(32, deals.length);
+    console.log(`\n--- 线上算力对照档位（${onlineDeals} 副牌） ---`);
+    const botOnlineRes = await runAlignedMatchup(onlineDeals, seed, 'v5', 'stage58', prodFlags, ALL_OFF_AI_FLAGS, workerCount, { worldCount: 10, maxThinkMs: 8 });
     console.log('  [机器人 8ms/10世界]');
     printMatchupRow(botOnlineRes);
-    const vipOnlineRes = runDuplicateMatchup(onlineDeals, 'v5', 'stage58', { worldCount: 18, maxThinkMs: 18 });
+    const vipOnlineRes = await runAlignedMatchup(onlineDeals, seed, 'v5', 'stage58', prodFlags, ALL_OFF_AI_FLAGS, workerCount, { worldCount: 18, maxThinkMs: 18 });
     console.log('  [VIP提示 18ms/18世界]');
     printMatchupRow(vipOnlineRes);
     return { results, botOnlineRes, vipOnlineRes };
@@ -840,12 +986,12 @@ function main() {
 
   let devRes, holdoutRes;
   if (benchSet === 'holdout') {
-    holdoutRes = runSet('Holdout 留出集', holdoutDeals);
+    holdoutRes = await runSet('Holdout 留出集', holdoutDeals, baseMasterSeed + 10000);
   } else if (benchSet === 'both') {
-    devRes = runSet('Dev 调参集', devDeals);
-    holdoutRes = runSet('Holdout 留出集', holdoutDeals);
+    devRes = await runSet('Dev 调参集', devDeals, baseMasterSeed);
+    holdoutRes = await runSet('Holdout 留出集', holdoutDeals, baseMasterSeed + 10000);
   } else {
-    devRes = runSet('Dev 调参集', devDeals);
+    devRes = await runSet('Dev 调参集', devDeals, baseMasterSeed);
   }
 
   if (devRes) {
@@ -857,7 +1003,11 @@ function main() {
     }
     assert(devRes.botOnlineRes.avgDiff > 0, `预期线上机器人档位(8ms/10) v5 高于 stage58，实际为 ${devRes.botOnlineRes.avgDiff.toFixed(2)}`);
     assert(devRes.vipOnlineRes.avgDiff > 0, `预期线上VIP档位(18ms/18) v5 高于 stage58，实际为 ${devRes.vipOnlineRes.avgDiff.toFixed(2)}`);
-    console.log('✅ 全部版本及线上算力档位复式发牌对比检验通过：V5 > V4 > V4-p1 > V4-p0 > V3 > V2 > V1 > Stage58 > Basic！\n');
+    if (legacyMode) {
+      console.log('✅ [--legacy] 全部历史版本及线上算力档位复式发牌对比检验通过：V5 > V4 > V4-p1 > V4-p0 > V3 > V2 > V1 > Stage58 > Basic！\n');
+    } else {
+      console.log('✅ 默认基准复式发牌对比检验通过：V5(生产flags+完整叫主扣底) > V4(ALL_OFF，含旧基线 legacyLeadBonus=true)，且线上机器人/VIP两档均 > stage58！\n');
+    }
   }
   if (devRes && holdoutRes) {
     const combinedPairs = devRes.results.map((r, idx) => ({
@@ -873,7 +1023,10 @@ function main() {
 }
 
 if (require.main === module) {
-  main();
+  Promise.resolve(main()).catch((err) => {
+    console.error(err && err.stack ? err.stack : String(err));
+    process.exitCode = 1;
+  });
 }
 
 module.exports = {
@@ -882,6 +1035,8 @@ module.exports = {
   playLockstepComparison,
   runDuplicateMatchup,
   runDuplicateMatchupLockstep,
+  runAlignedMatchup,
+  resolveBenchWorkerCount,
   playDuplexLeg,
   shouldApplyBidResult,
   VALID_BID_ACTIONS,
