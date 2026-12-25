@@ -579,6 +579,54 @@ function run(testRegister) {
       const res = exec();
       assert.strictEqual(res.status, 0, `独立运行失败（status=${res.status}）\n${res.stdout || ''}\n${res.stderr || ''}`);
     });
+    testRegister('test_turn_flow_split_and_stale_guard', () => {
+      const fs = require('fs');
+      const tfPath = require.resolve('../../../games/huolong/turn-flow');
+      const tfSrc = fs.readFileSync(tfPath, 'utf8');
+      const tfCode = tfSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\r\n]*/g, '');
+      assert.ok(!/require\(['"]\.\/index(?:\.js)?['"]\)/.test(tfCode), 'turn-flow.js 严禁反向 require("./index")');
+      const { createTurnFlow } = require('../../../games/huolong/turn-flow');
+      assert.strictEqual(typeof createTurnFlow, 'function', '应导出 createTurnFlow 工厂函数');
+      const tf = createTurnFlow({
+        rooms: {},
+        GAME: 'huolong',
+        userStore: {},
+        antiCheat: null,
+        replayStore: null,
+        sendTo() {},
+        broadcastToRoom() {},
+        broadcastRoomList() {},
+        mapPlayersForClient: () => [],
+        getEffectiveDealWeight: () => 1,
+        bottomCardsClientPayload: () => ({ bottomVisible: false, peekBottomCards: [] }),
+        getTeamOfPlayer: () => 0,
+        getNextPlayerBySeat: (_r, i) => (i + 1) % 4,
+        isMainCard: () => false,
+        getSuitForNthJoker: () => 'spade',
+        countBigJokersInHand: () => 0,
+        takeBigJokersFromHand: () => [],
+        pickCardsFromBottomForJokerClaim: () => ({ taken: [], remaining: [] }),
+        drawWeightedCardFromDeck: () => null,
+        createDeck: () => [],
+        shuffle: (a) => a,
+        getAutoBuryCards: () => [],
+        getAutoPlayCards: () => [],
+        getHintCards: () => ({ cardIds: [], strategy: 'basic', analysis: null }),
+        shouldBotDeclareJoker: () => null,
+        getAutoJokerClaimCount: () => 0,
+        createSettlementHandlers: () => ({ endRound() {}, endGame() {} }),
+        BOT_DEAL_WEIGHT: 1,
+        bindPlayerAccount() {},
+        SUIT_NAMES: {},
+        SUITS: [],
+        monitorEventLoopDelay: () => ({ enable() {}, reset() {}, percentile() { return 0; } }),
+        QUICK_CHAT_PHRASES: []
+      });
+      assert.strictEqual(typeof tf.startGame, 'function');
+      assert.strictEqual(typeof tf.executeAutoPlay, 'function');
+      assert.strictEqual(typeof tf.handlePlayCards, 'function');
+      assert.strictEqual(typeof tf.clearPlayTurnTimer, 'function');
+    });
   }
 }
 

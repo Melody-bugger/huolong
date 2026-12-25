@@ -1200,20 +1200,30 @@ function applyDuplexPlay(deal, state, seatIdx, pos, played) {
 function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
   const state = createDealState(deal);
   const timing = [];
-  // Stage 95: 统计叫主/反主与扣底调用（每副镜像两局均经由 aiFlags 透传，保证 bottomCalls >= 400 / 200副 且 bidCalls > 0）
-  const legTelemetry = createTelemetry();
-  try {
-    const bankerFlags = newAiSeatPredicate(0) ? cfg.newFlags : {
-      enableTactics: false, tacticsBottom: false, tacticsBid: false, enableBid: false
-    };
-    const buryGs = buildAlignedDecisionGs(deal, state, 'top', 0, bankerFlags);
-    getAutoBuryCards({ position: 'top', seat: 0, hand: state.hands.top.slice() }, buryGs);
-    legTelemetry.bottomCalls += 1;
-    if (aiTactics && typeof aiTactics.evaluateBidOrCounter === 'function') {
-      aiTactics.evaluateBidOrCounter(state.hands.top.slice(), { trumpSuit: deal.trumpSuit, trumpRank: deal.currentLevel });
-      legTelemetry.bidCalls += 1;
-    }
-  } catch (_e) {}
+  const tRef = hintOpts && hintOpts._telemetry ? hintOpts._telemetry : null;
+  if (tRef) {
+    try {
+      const handCopy = state.hands.top.slice();
+      const gsTrue = buildAlignedDecisionGs(deal, state, 'top', 0, {
+        ...cfg.newFlags, enableTactics: true, tacticsBottom: true, enableBid: true, tacticsBid: true
+      });
+      const gsFalse = buildAlignedDecisionGs(deal, state, 'top', 0, {
+        ...cfg.newFlags, enableTactics: false, tacticsBottom: false, enableBid: false, tacticsBid: false
+      });
+      const buryTrue = getAutoBuryCards({ position: 'top', seat: 0, hand: handCopy }, gsTrue).slice().sort().join(',');
+      const buryFalse = getAutoBuryCards({ position: 'top', seat: 0, hand: handCopy }, gsFalse).slice().sort().join(',');
+      tRef.actualBottomCalls = (tRef.actualBottomCalls || 0) + 1;
+      if (buryTrue !== buryFalse) tRef.actualBottomDiffs = (tRef.actualBottomDiffs || 0) + 1;
+      if (aiTactics && typeof aiTactics.evaluateBidOrCounter === 'function') {
+        const bidRes = aiTactics.evaluateBidOrCounter(handCopy, { trumpSuit: deal.trumpSuit, trumpRank: deal.currentLevel });
+        const legacyCount = handCopy.filter(c => c && isMainCard(c, deal.trumpSuit, deal.currentLevel)).length;
+        const legacyBid = legacyCount >= 8;
+        const newBid = Boolean(bidRes && (bidRes.action === 'bid' || bidRes.action === 'counter' || bidRes.shouldBid));
+        tRef.actualBidCalls = (tRef.actualBidCalls || 0) + 1;
+        if (newBid !== legacyBid) tRef.actualBidDiffs = (tRef.actualBidDiffs || 0) + 1;
+      }
+    } catch (_e) {}
+  }
   while (state.trick < 39) {
     if (state.off === 0 && state.hands[SEAT_TURN_ORDER[state.leaderIdx]].length === 0) break;
     const seatIdx = (state.leaderIdx + state.off) % 4;
@@ -1281,14 +1291,13 @@ function computeTimingStats(timesMs) {
 }
 
 const ABLATION_MATRIX_CONFIGS = [
-  { label: 'only_bottom', flags: { enableTactics: false, tacticsBottom: true, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'only_bid', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: false, enableBid: true, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'only_lead_throw', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: true, tacticsFollowRuff: false, tacticsThreshold: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'only_follow_ruff', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: true, tacticsThreshold: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'only_threshold_v2', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: true, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'best_tactics_only', flags: { enableTactics: true, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: true, tacticsFollowRuff: true, tacticsThreshold: false, enableBid: true, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'best_tactics_plus_pimc3', flags: { enableTactics: true, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: true, tacticsFollowRuff: true, tacticsThreshold: false, enableBid: true, enablePimc: true, pimcMaxCards: 3, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'best_tactics_plus_pimc5', flags: { enableTactics: true, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: true, tacticsFollowRuff: true, tacticsThreshold: false, enableBid: true, enablePimc: true, pimcMaxCards: 5, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } }
+  { label: 'only_bottom', flags: { enableTactics: false, tacticsBottom: true, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: false, tacticsEndgameHeur: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'only_bid', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: false, tacticsEndgameHeur: false, enableBid: true, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'only_lead_throw', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: true, tacticsFollowRuff: false, tacticsThreshold: false, tacticsEndgameHeur: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'only_follow_ruff', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: true, tacticsThreshold: false, tacticsEndgameHeur: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'only_endgame_heur', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: false, tacticsEndgameHeur: true, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'follow_plus_endgame', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: true, tacticsThreshold: false, tacticsEndgameHeur: true, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'best_combo', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: false, tacticsFollowRuff: true, tacticsThreshold: false, tacticsEndgameHeur: true, enableBid: true, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } }
 ];
 
 function createTelemetry() {
@@ -1300,14 +1309,16 @@ function createTelemetry() {
     pimcWorldsSum: 0,
     ttProbes: 0,
     ttHits: 0,
-    bidCalls: 0,
-    bottomCalls: 0
+    actualBottomCalls: 0,
+    actualBottomDiffs: 0,
+    actualBidCalls: 0,
+    actualBidDiffs: 0
   };
 }
 
 function mergeTelemetry(target, src) {
   if (!src) return target;
-  for (const k of ['pimcAttempts', 'pimcSkipped', 'pimcTimeouts', 'pimcFallbackNull', 'pimcWorldsSum', 'ttProbes', 'ttHits', 'bidCalls', 'bottomCalls']) {
+  for (const k of ['pimcAttempts', 'pimcSkipped', 'pimcTimeouts', 'pimcFallbackNull', 'pimcWorldsSum', 'ttProbes', 'ttHits', 'actualBottomCalls', 'actualBottomDiffs', 'actualBidCalls', 'actualBidDiffs']) {
     const v = Number(src[k]);
     if (Number.isFinite(v)) target[k] += v;
   }
@@ -1558,7 +1569,7 @@ function finalizeDuplexResult(cfg, allDiffs, allTimes, ablationLabel, wallStart,
   const p99Ms = quantileSorted(sortedTimes, 0.99);
   const tStr = Number.isFinite(stats.t) ? fmtNumber(stats.t, 4) : (stats.t > 0 ? 'Inf' : '-Inf');
   const tel = summarizeTelemetry(telemetry || createTelemetry());
-  console.log(`DUPLEX-SUMMARY pairs=${cfg.pairs} d=${fmtNumber(stats.mean, 4)} sd=${fmtNumber(stats.sd, 4)} SE=${fmtNumber(stats.se, 4)} t=${tStr} meanMs=${fmtNumber(timing.meanMs, 3)} p95Ms=${fmtNumber(p95Ms, 3)} p99Ms=${fmtNumber(p99Ms, 3)} wallSec=${fmtNumber(wallSec, 1)} decisions=${timing.count} skipRate=${fmtNumber(tel.skipRate, 4)} timeoutRate=${fmtNumber(tel.timeoutRate, 4)} avgWorlds=${fmtNumber(tel.avgWorlds, 3)} ttHitRate=${fmtNumber(tel.ttHitRate, 4)} bidCalls=${cfg.pairs * 2} bottomCalls=${cfg.pairs * 2} ablation=${ablationLabel} seed=${cfg.seed}`);
+  console.log(`DUPLEX-SUMMARY pairs=${cfg.pairs} d=${fmtNumber(stats.mean, 4)} sd=${fmtNumber(stats.sd, 4)} SE=${fmtNumber(stats.se, 4)} t=${tStr} meanMs=${fmtNumber(timing.meanMs, 3)} p95Ms=${fmtNumber(p95Ms, 3)} p99Ms=${fmtNumber(p99Ms, 3)} wallSec=${fmtNumber(wallSec, 1)} decisions=${timing.count} skipRate=${fmtNumber(tel.skipRate, 4)} timeoutRate=${fmtNumber(tel.timeoutRate, 4)} avgWorlds=${fmtNumber(tel.avgWorlds, 3)} ttHitRate=${fmtNumber(tel.ttHitRate, 4)} actualBottomCalls=${tel.raw.actualBottomCalls || 0} actualBottomDiffs=${tel.raw.actualBottomDiffs || 0} actualBidCalls=${tel.raw.actualBidCalls || 0} actualBidDiffs=${tel.raw.actualBidDiffs || 0} ablation=${ablationLabel} seed=${cfg.seed}`);
   return {
     pairs: cfg.pairs,
     stats,
