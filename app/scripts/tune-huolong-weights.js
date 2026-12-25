@@ -22,7 +22,8 @@ const { Worker, isMainThread, workerData } = require('worker_threads');
 //   tacticsFollowRuff->tacticsFollowRuff, tacticsThreshold->tacticsThreshold,
 //   tacticsEndgameHeur->tacticsEndgameHeur, bid->enableBid,
 //   bayesian->enableBayesian, equivTt->enableEquivTt,
-//   endgamePimc->enablePimc, midPimc->enableMidPimc.
+//   endgamePimc->enablePimc, midPimc->enableMidPimc,
+//   pointDefense->enablePointDefense.
 // legacyLeadBonus=true mirrors resolveStage90Flags' production default.
 // Stage 98 source defaults: ai-tactics.js `sc.callPower >= 48 && sc.T >= 6`;
 // lead-strategy.js FOLLOW_RUFF_PARTNER_VOID_BONUS=12.
@@ -35,6 +36,16 @@ const WAVE1_HOLDOUT_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.20,
   perSeedDeltaMin: -0.50,
   p99MsMax: 5.5
+});
+const STAGE101_DEV_SEEDS = Object.freeze([20261224, 20261225]);
+const STAGE101_HOLDOUT_SEEDS = Object.freeze([20261230, 20261231]);
+const STAGE101_THRESHOLDS = Object.freeze({
+  holdoutDeltaMin: 0.15,
+  p99MsMax: 5.5
+});
+const STAGE101_LOCKED_PARAMS = Object.freeze({
+  FOLLOW_RUFF_PARTNER_VOID_BONUS: 12,
+  BID_CALL_POWER_MIN: 48
 });
 const WAVE1_FLAGS = Object.freeze({
   enableTactics: true,
@@ -50,6 +61,7 @@ const WAVE1_FLAGS = Object.freeze({
   enableBayesian: true,
   enableEquivTt: true,
   enableMidPimc: false,
+  enablePointDefense: false,
   legacyLeadBonus: true
 });
 
@@ -86,7 +98,7 @@ function getWave1ConfigGroup(id) {
 }
 
 function assertWave1TrainSeeds(seeds) {
-  const reserved = new Set(WAVE1_HOLDOUT_SEEDS);
+  const reserved = new Set([...WAVE1_HOLDOUT_SEEDS, ...STAGE101_HOLDOUT_SEEDS]);
   const blocked = seeds.filter(seed => reserved.has(seed));
   if (blocked.length > 0) {
     throw new Error(`Holdout seeds are reserved for the locked holdout evaluation and cannot be used as train seeds: ${blocked.join(',')}`);
@@ -148,7 +160,7 @@ if (!isMainThread) {
     SMART_LEAD_ENEMY_VOID_PENALTY: 16
   });
 
-  function buildEvalFlags() {
+  function buildEvalFlags(overrides = {}) {
     return {
       enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
       tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
@@ -160,10 +172,12 @@ if (!isMainThread) {
       enableEquivTt: DEFAULT_AI_FLAGS.equivTt !== false,
       enablePimc: DEFAULT_AI_FLAGS.endgamePimc !== false,
       enableMidPimc: DEFAULT_AI_FLAGS.midPimc !== false,
+      enablePointDefense: DEFAULT_AI_FLAGS.pointDefense !== false,
       tacticsLeadThrow: DEFAULT_AI_FLAGS.tacticsLeadThrow !== false,
       tacticsThreshold: DEFAULT_AI_FLAGS.tacticsThreshold !== false,
       tacticsEndgameHeur: DEFAULT_AI_FLAGS.tacticsEndgameHeur !== false,
-      legacyLeadBonus: true
+      legacyLeadBonus: true,
+      ...overrides
     };
   }
 
@@ -177,6 +191,8 @@ if (!isMainThread) {
       maxMs: 500,
       configGroup: null,
       evaluateHoldout: false,
+      evaluatePointDefense: false,
+      pointDefenseSet: 'both',
       trainSeedsProvided: false
     };
     const takeVal = (key, i, inlineVal) => {
@@ -191,11 +207,23 @@ if (!isMainThread) {
         opts.evaluateHoldout = true;
         continue;
       }
+      if (arg === '--evaluate-point-defense') {
+        opts.evaluatePointDefense = true;
+        continue;
+      }
       const eq = arg.indexOf('=');
       const key = eq >= 0 ? arg.slice(2, eq) : arg.slice(2);
       const inlineVal = eq >= 0 ? arg.slice(eq + 1) : undefined;
       const raw = takeVal(key, i, inlineVal);
       if (inlineVal === undefined) i++;
+      if (key === 'set') {
+        const setName = String(raw).trim().toLowerCase();
+        if (!['dev', 'holdout', 'both'].includes(setName)) {
+          throw new Error(`--set 仅支持 dev/holdout/both，实际: ${raw}`);
+        }
+        opts.pointDefenseSet = setName;
+        continue;
+      }
       if (key === 'workers') {
         const n = Number(raw);
         if (!Number.isInteger(n) || n < 1) throw new Error(`--workers 必须为正整数，实际: ${raw}`);
@@ -314,6 +342,7 @@ if (!isMainThread) {
     const telemetry = createTelemetry();
     const workerCount = Math.max(1, opts.workers);
     const perSeed = [];
+    const diffsBySeed = [];
 
     for (const seed of seeds) {
       const seedDiffs = [];
@@ -352,13 +381,14 @@ if (!isMainThread) {
         p99Ms: seedSummary.p99Ms,
         decisions: seedSummary.decisions
       });
+      diffsBySeed.push({ seed, diffs: seedDiffs });
       allDiffs.push(...seedDiffs);
       allTimes.push(...seedTimes);
     }
 
     const wallSec = (Date.now() - wallStart) / 1000;
     const summary = buildEvalSummary(params, allDiffs, allTimes, wallSec, telemetry);
-    return { summary, perSeed };
+    return { summary, perSeed, diffsBySeed };
   }
 
   async function evaluateParamsMultiWorker(params, opts, evalFlags = buildEvalFlags(), cache = null) {
@@ -436,6 +466,125 @@ if (!isMainThread) {
       worlds: opts.worlds,
       maxMs: opts.maxMs,
       verdict
+    };
+  }
+
+  function validateStage101Options(opts) {
+    if (opts.evaluateHoldout) {
+      throw new Error('point-defense 评估不接受 --evaluate-holdout');
+    }
+    if (opts.configGroup) {
+      throw new Error('point-defense 评估只使用锁定参数，不接受 --config-group');
+    }
+    if (opts.trainSeedsProvided) {
+      throw new Error('point-defense 评估只使用固定 dev/holdout 种子，不接受 --train-seeds');
+    }
+    if (!['dev', 'holdout', 'both'].includes(opts.pointDefenseSet)) {
+      throw new Error(`point-defense --set 仅支持 dev/holdout/both，实际: ${opts.pointDefenseSet}`);
+    }
+  }
+
+  async function evaluateStage101PointDefenseSet(setName, seeds, opts) {
+    const params = STAGE101_LOCKED_PARAMS;
+    const baseFlags = buildEvalFlags({ enablePointDefense: false });
+    const onFlags = buildEvalFlags({ enablePointDefense: true });
+    const baseline = await evaluateParamsMultiWorkerOnSeeds(params, opts, baseFlags, seeds);
+    const treatment = await evaluateParamsMultiWorkerOnSeeds(params, opts, onFlags, seeds);
+    const perSeed = seeds.map((seed) => {
+      const b = baseline.perSeed.find(s => s.seed === seed);
+      const t = treatment.perSeed.find(s => s.seed === seed);
+      if (!b || !t) throw new Error(`Stage 101 结果缺少种子 ${seed}`);
+      return {
+        seed,
+        baselineD: b.d,
+        treatmentD: t.d,
+        delta: Number((t.d - b.d).toFixed(4)),
+        baselineP99Ms: b.p99Ms,
+        treatmentP99Ms: t.p99Ms
+      };
+    });
+    const overallDelta = Number((treatment.summary.d - baseline.summary.d).toFixed(4));
+    const maxTreatmentP99Ms = Math.max(...perSeed.map(s => s.treatmentP99Ms));
+    const pairedAll = [];
+    const pairedPerSeed = seeds.map((seed, idx) => {
+      const bDiffs = (baseline.diffsBySeed[idx] && baseline.diffsBySeed[idx].diffs) || [];
+      const tDiffs = (treatment.diffsBySeed[idx] && treatment.diffsBySeed[idx].diffs) || [];
+      const deltas = [];
+      for (let i = 0; i < Math.min(bDiffs.length, tDiffs.length); i++) deltas.push(tDiffs[i] - bDiffs[i]);
+      pairedAll.push(...deltas);
+      const st = computePairedTStat(deltas);
+      return {
+        seed,
+        n: deltas.length,
+        meanDelta: Number(st.mean.toFixed(4)),
+        SE: Number(st.se.toFixed(4)),
+        t: Number.isFinite(st.t) ? Number(st.t.toFixed(4)) : st.t
+      };
+    });
+    const pairedStats = computePairedTStat(pairedAll);
+    const pairedDelta = {
+      n: pairedAll.length,
+      meanDelta: Number(pairedStats.mean.toFixed(4)),
+      SE: Number(pairedStats.se.toFixed(4)),
+      t: Number.isFinite(pairedStats.t) ? Number(pairedStats.t.toFixed(4)) : pairedStats.t,
+      perSeed: pairedPerSeed
+    };
+    return {
+      set: setName,
+      seeds: [...seeds],
+      params: { ...params },
+      baseline: { flags: { ...baseFlags }, summary: baseline.summary, perSeed: baseline.perSeed },
+      treatment: { flags: { ...onFlags }, summary: treatment.summary, perSeed: treatment.perSeed },
+      perSeed,
+      overallDelta,
+      maxTreatmentP99Ms,
+      pairedDelta
+    };
+  }
+
+  function computeStage101Verdict(sets) {
+    const dev = sets.find(s => s.set === 'dev') || null;
+    const holdout = sets.find(s => s.set === 'holdout') || null;
+    const devPass = !!dev && dev.overallDelta > 0;
+    const holdoutPass = !!holdout && holdout.overallDelta >= STAGE101_THRESHOLDS.holdoutDeltaMin;
+    const p99Values = sets.map(s => s.maxTreatmentP99Ms).filter(v => Number.isFinite(v));
+    const maxTreatmentP99Ms = p99Values.length ? Math.max(...p99Values) : null;
+    const p99Pass = maxTreatmentP99Ms !== null && maxTreatmentP99Ms <= STAGE101_THRESHOLDS.p99MsMax;
+    return {
+      thresholds: STAGE101_THRESHOLDS,
+      devDelta: dev ? dev.overallDelta : null,
+      holdoutDelta: holdout ? holdout.overallDelta : null,
+      maxTreatmentP99Ms,
+      devPass,
+      holdoutPass,
+      p99Pass,
+      passed: devPass && holdoutPass && p99Pass
+    };
+  }
+
+  async function runStage101PointDefenseEvaluation(opts) {
+    validateStage101Options(opts);
+    const sets = [];
+    if (opts.pointDefenseSet === 'dev' || opts.pointDefenseSet === 'both') {
+      sets.push(await evaluateStage101PointDefenseSet('dev', STAGE101_DEV_SEEDS, opts));
+    }
+    if (opts.pointDefenseSet === 'holdout' || opts.pointDefenseSet === 'both') {
+      sets.push(await evaluateStage101PointDefenseSet('holdout', STAGE101_HOLDOUT_SEEDS, opts));
+    }
+    const verdict = computeStage101Verdict(sets);
+    for (const s of sets) {
+      console.log(`[STAGE101] set=${s.set} baseD=${s.baseline.summary.d} treatD=${s.treatment.summary.d} delta=${s.overallDelta} pairedSE=${s.pairedDelta.SE} pairedT=${s.pairedDelta.t} maxTreatP99=${s.maxTreatmentP99Ms}`);
+    }
+    console.log(`[STAGE101] verdict passed=${verdict.passed} devPass=${verdict.devPass} holdoutPass=${verdict.holdoutPass} p99Pass=${verdict.p99Pass}`);
+    return {
+      sets,
+      verdict,
+      devSeeds: [...STAGE101_DEV_SEEDS],
+      holdoutSeeds: [...STAGE101_HOLDOUT_SEEDS],
+      pairsPerSeed: opts.pairs,
+      workers: opts.workers,
+      worlds: opts.worlds,
+      maxMs: opts.maxMs
     };
   }
 
@@ -523,10 +672,13 @@ if (!isMainThread) {
       .then(() => {
         const opts = parseArgs();
         if (opts.evaluateHoldout) return runWave1HoldoutEvaluation(opts);
+        if (opts.evaluatePointDefense) return runStage101PointDefenseEvaluation(opts);
         return runCoordinateSearch(opts);
       })
       .then((output) => {
-        if (output && output.holdoutSeeds) {
+        if (output && output.verdict && Array.isArray(output.sets) && output.devSeeds) {
+          console.log(`\nSTAGE101_POINT_DEFENSE_RESULT_JSON=${JSON.stringify(output, null, 2)}`);
+        } else if (output && output.holdoutSeeds) {
           console.log(`\nWAVE1_HOLDOUT_RESULT_JSON=${JSON.stringify(output, null, 2)}`);
         }
       })
@@ -543,6 +695,10 @@ if (!isMainThread) {
     WAVE1_TRAIN_SEEDS,
     WAVE1_HOLDOUT_SEEDS,
     WAVE1_HOLDOUT_THRESHOLDS,
+    STAGE101_DEV_SEEDS,
+    STAGE101_HOLDOUT_SEEDS,
+    STAGE101_THRESHOLDS,
+    STAGE101_LOCKED_PARAMS,
     WAVE1_FLAGS,
     WAVE1_CONFIG_GROUPS,
     buildEvalFlags,
@@ -554,6 +710,9 @@ if (!isMainThread) {
     computeWave1HoldoutVerdict,
     runWave1ConfigGroups,
     runWave1HoldoutEvaluation,
+    validateStage101Options,
+    computeStage101Verdict,
+    runStage101PointDefenseEvaluation,
     runCoordinateSearch
   };
 }

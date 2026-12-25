@@ -6,6 +6,7 @@
 'use strict';
 const aiTactics = require('./ai-tactics');
 const aiPimc = require('./ai-pimc');
+const aiPointDefense = require('./ai/point-defense');
 const { ALGO_REGISTRY, DEFAULT_AI_FLAGS, DEFAULT_V5_WEIGHTS, MAX_ROLLOUT_CANDIDATES, MAX_THINK_MS, SEAT_TURN_ORDER, buildRemainingCardTracker, buildStage90Belief, canBeatWinner, canonicalCurrentTrick, clamp, comparePlay, compareSingleCard, countGuaranteedTricks, createSeededRng, estimateBeatProbability, evaluateTerminalPayoff, findCurrentRoundWinner, getAlgoFlags, getEffectiveSuit, getRemainingActors, getStage90Seats, groupIdenticalCards, hashPublicState, inferVoidSuits, isPartnerPlay, listSameTypeCandidates, mergeBeliefIntoMemory, pickWeightedIndex, resolveStage90Flags, resolveWeights, strictlyBeats } = require('./ai/card-utils');
 const { analyzeScoreSituation, buildPublicMemory, computeBottomVsScoreTradeoff, runPimcRollout, selectRolloutCandidates } = require('./ai/follow-strategy');
 const { solveEndgame } = require('./ai/legacy-endgame');
@@ -80,6 +81,7 @@ function computeVipHint(player, gs, options = {}) {
     enableBayesian: stage90Switches.enableBayesian,
     enableEquivTt: stage90Switches.enableEquivTt,
     enableMidPimc: stage90Switches.enableMidPimc,
+    pointDefense: stage90Switches.pointDefense && stage90AlgoActive,
     enableBid: stage90Switches.enableBid,
     belief: stage90Belief,
     urgency: stage90Urgency,
@@ -132,6 +134,11 @@ function computeVipHint(player, gs, options = {}) {
     evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion, W, null, stage90Eval)
   );
   evaluated.sort((a, b) => b.utility - a.utility);
+  if (stage90AlgoActive && stage90Switches.pointDefense) {
+    const pointDefenseCtx = aiPointDefense.buildPointDefenseContext(player, gs, memory, situation, remainingActors);
+    aiPointDefense.applyPointDefense(evaluated, pointDefenseCtx);
+    evaluated.sort((a, b) => b.utility - a.utility);
+  }
 
   // 线上/调用方思考预算（VIP 18ms、机器人 8ms、基准可传更大值），供 PIMC 与旧残局逻辑共用
   const maxThinkBudget = Number.isFinite(Number(options && options.maxThinkMs)) ? Number(options.maxThinkMs) : MAX_THINK_MS;

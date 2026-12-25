@@ -19,7 +19,8 @@ const PROD_TO_EVAL = Object.freeze({
   bayesian: 'enableBayesian',
   equivTt: 'enableEquivTt',
   endgamePimc: 'enablePimc',
-  midPimc: 'enableMidPimc'
+  midPimc: 'enableMidPimc',
+  pointDefense: 'enablePointDefense'
 });
 
 function run(test) {
@@ -53,6 +54,7 @@ function run(test) {
         enableBayesian: true,
         enableEquivTt: true,
         enableMidPimc: false,
+        enablePointDefense: DEFAULT_AI_FLAGS.pointDefense,
         legacyLeadBonus: true
       });
     }

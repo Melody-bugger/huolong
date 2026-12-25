@@ -40,7 +40,8 @@ const DEFAULT_AI_FLAGS = Object.freeze({
   bayesian: true,
   equivTt: true,
   endgamePimc: false,
-  midPimc: false
+  midPimc: false,
+  pointDefense: false
 });
 
 /**
@@ -474,6 +475,18 @@ function resolveStage90Flags(gs, options) {
     return !!DEFAULT_AI_FLAGS[subKey];
   };
   const enableBid = pick('bid', 'enableBid');
+  const pointDefense = (() => {
+    if (aiFlags && aiFlags.pointDefense !== undefined) return !!aiFlags.pointDefense;
+    const o = options && options.pointDefense !== undefined
+      ? options.pointDefense
+      : (options && options.enablePointDefense !== undefined ? options.enablePointDefense : undefined);
+    const g = gs && gs.pointDefense !== undefined
+      ? gs.pointDefense
+      : (gs && gs.enablePointDefense !== undefined ? gs.enablePointDefense : undefined);
+    if (o !== undefined) return !!o;
+    if (g !== undefined) return !!g;
+    return !!DEFAULT_AI_FLAGS.pointDefense;
+  })();
   return {
     enableTactics,
     tacticsBottom: pickTacticsSub('tacticsBottom'),
@@ -488,6 +501,7 @@ function resolveStage90Flags(gs, options) {
     enableBayesian: pick('bayesian', 'enableBayesian'),
     enableEquivTt: pick('equivTt', 'enableEquivTt'),
     enableMidPimc: pick('midPimc', 'enableMidPimc'),
+    pointDefense,
     enableBid
   };
 }

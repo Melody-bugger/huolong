@@ -239,6 +239,8 @@ function callAlgoHint(algo, player, gs, hintOpts) {
   if (hintOpts.enableEquivTt !== undefined) opts.enableEquivTt = hintOpts.enableEquivTt;
   if (hintOpts.enableMidPimc !== undefined) opts.enableMidPimc = hintOpts.enableMidPimc;
   if (hintOpts.enableBid !== undefined) opts.enableBid = hintOpts.enableBid;
+  if (hintOpts.enablePointDefense !== undefined) opts.enablePointDefense = hintOpts.enablePointDefense;
+  if (hintOpts.pointDefense !== undefined) opts.pointDefense = hintOpts.pointDefense;
   if (hintOpts.legacyLeadBonus !== undefined) opts.legacyLeadBonus = hintOpts.legacyLeadBonus;
   if (hintOpts._telemetry) opts._telemetry = hintOpts._telemetry;
   return getHintCards(player, gs, opts);
@@ -585,6 +587,7 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
     enableEquivTt: flags.enableEquivTt !== false,
     enableMidPimc: flags.enableMidPimc !== false,
     enableBid: flags.enableBid !== false,
+    pointDefense: flags.enablePointDefense !== undefined ? !!flags.enablePointDefense : (flags.pointDefense !== undefined ? !!flags.pointDefense : false),
     legacyLeadBonus: flags.legacyLeadBonus !== false,
     aiFlags: {
       tactics: flags.enableTactics !== false,
@@ -599,7 +602,8 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
       bayesian: flags.enableBayesian !== false,
       equivTt: flags.enableEquivTt !== false,
       endgamePimc: flags.enablePimc !== false,
-      midPimc: flags.enableMidPimc !== false
+      midPimc: flags.enableMidPimc !== false,
+      pointDefense: flags.enablePointDefense !== undefined ? !!flags.enablePointDefense : (flags.pointDefense !== undefined ? !!flags.pointDefense : false)
     },
     // 兼容现役 hint-ai.js / bot.js 旧字段名
     currentLevel: deal.currentLevel,
@@ -649,7 +653,7 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
   const tRef = hintOpts && hintOpts._telemetry ? hintOpts._telemetry : null;
   const bankerIsNew = newAiSeatPredicate(0);
   const bankerFlags = bankerIsNew ? cfg.newFlags : {
-    enableTactics: false, tacticsBottom: false, tacticsBid: false, enableBid: false
+    enableTactics: false, tacticsBottom: false, tacticsBid: false, enableBid: false, pointDefense: false
   };
   // Stage 97/98：真实将选定底牌与合法亮主/反主花色写回本腿状态，严格隔离不污染原 deal
   try {
@@ -713,7 +717,7 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
     const algo = isNew ? cfg.newAlgo : cfg.baseAlgo;
     const flags = isNew ? cfg.newFlags : {
       enableTactics: false, enablePimc: false, enableBayesian: false, enableEquivTt: false,
-      enableMidPimc: false, enableBid: false, legacyLeadBonus: true
+      enableMidPimc: false, enableBid: false, pointDefense: false, legacyLeadBonus: true
     };
     const gs = buildAlignedDecisionGs(legDeal, state, pos, seatIdx, flags);
     const player = { position: pos, seat: seatIdx, hand: state.hands[pos] };
@@ -726,6 +730,7 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
       enableEquivTt: flags.enableEquivTt,
       enableMidPimc: flags.enableMidPimc,
       enableBid: flags.enableBid,
+      enablePointDefense: flags.enablePointDefense !== undefined ? flags.enablePointDefense : flags.pointDefense,
       legacyLeadBonus: flags.legacyLeadBonus,
       _telemetry: isNew ? hintOpts._telemetry : undefined
     });
