@@ -1489,6 +1489,8 @@ function recordPlayedHistory(gs, playerIdx, player, cards) {
   });
 }
 
+const { DEFAULT_AI_FLAGS } = require('./ai/card-utils');
+
 function buildPublicHintGs(room, gs, playerIdx) {
   // 严格仅传入公开牌桌与玩家本人合法可见的信息，杜绝透视他人手牌或隐藏底牌
   const bottomPayload = bottomCardsClientPayload(gs, playerIdx);
@@ -1506,6 +1508,7 @@ function buildPublicHintGs(room, gs, playerIdx) {
     bankerPosition: bankerPlayer ? bankerPlayer.position : null,
     handCounts,
     eventLoopLagMs: Number.isFinite(lastEventLoopLagMsRef.value) ? lastEventLoopLagMsRef.value : 0,
+    aiFlags: { ...DEFAULT_AI_FLAGS },
     visibleBottomCards: bottomPayload.bottomVisible ? bottomPayload.peekBottomCards : null,
     bottomBigJokers: bottomPayload.bottomVisible && Array.isArray(bottomPayload.peekBottomCards)
       ? bottomPayload.peekBottomCards.filter(c => c && c.jokerType === 'big').length

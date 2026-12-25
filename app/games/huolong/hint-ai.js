@@ -46,9 +46,11 @@ function computeVipHint(player, gs, options = {}) {
   const stage90AlgoActive = !!flags.useC; // v5 及后续版本启用；v1~v4 历史版本保持不变
   const enableStage90Tactics = stage90Switches.enableTactics && stage90AlgoActive;
   const tacticsLeadThrow = stage90Switches.tacticsLeadThrow && stage90AlgoActive;
+  const tacticsSmartLead = stage90Switches.tacticsSmartLead && stage90AlgoActive;
   const tacticsFollowRuff = stage90Switches.tacticsFollowRuff && stage90AlgoActive;
   const tacticsThreshold = stage90Switches.tacticsThreshold && stage90AlgoActive;
-  const anySubTactics = tacticsLeadThrow || tacticsFollowRuff || tacticsThreshold || enableStage90Tactics;
+  const tacticsEndgameHeur = stage90Switches.tacticsEndgameHeur && stage90AlgoActive;
+  const anySubTactics = tacticsLeadThrow || tacticsSmartLead || tacticsFollowRuff || tacticsThreshold || tacticsEndgameHeur || enableStage90Tactics;
   const enableStage90Pimc = stage90Switches.enablePimc && stage90AlgoActive;
   const stage90Seats = getStage90Seats(player, gs);
   let stage90Belief = null;
@@ -69,8 +71,10 @@ function computeVipHint(player, gs, options = {}) {
     tacticsBottom: stage90Switches.tacticsBottom && stage90AlgoActive,
     tacticsBid: stage90Switches.tacticsBid && stage90AlgoActive,
     tacticsLeadThrow,
+    tacticsSmartLead,
     tacticsFollowRuff,
     tacticsThreshold,
+    tacticsEndgameHeur,
     enablePimc: enableStage90Pimc,
     legacyLeadBonus: stage90Switches.legacyLeadBonus,
     enableBayesian: stage90Switches.enableBayesian,

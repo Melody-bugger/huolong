@@ -10,6 +10,7 @@ const {
 const { computeVipHint } = require('./hint-ai');
 const aiTactics = require('./ai-tactics');
 const aiWorkerPool = require('./ai-worker-pool');
+const { DEFAULT_AI_FLAGS } = require('./ai/card-utils');
 
 function getAutoBuryCards(player, gs) {
   const aiFlags = gs && gs.aiFlags ? gs.aiFlags : null;
@@ -406,17 +407,19 @@ function stripNonSerializableOptions(options) {
 
 function buildPureHeuristicFlags(gs, options) {
   const base = (options && options.aiFlags) || (gs && gs.aiFlags) || {};
-  const tDefault = base.tactics !== undefined ? !!base.tactics : true;
+  const pick = (key) => base[key] !== undefined ? !!base[key] : DEFAULT_AI_FLAGS[key];
   return {
-    tactics: tDefault,
-    tacticsBottom: base.tacticsBottom !== undefined ? !!base.tacticsBottom : tDefault,
-    tacticsBid: base.tacticsBid !== undefined ? !!base.tacticsBid : tDefault,
-    tacticsLeadThrow: base.tacticsLeadThrow !== undefined ? !!base.tacticsLeadThrow : tDefault,
-    tacticsFollowRuff: base.tacticsFollowRuff !== undefined ? !!base.tacticsFollowRuff : tDefault,
-    tacticsThreshold: base.tacticsThreshold !== undefined ? !!base.tacticsThreshold : tDefault,
-    bid: base.bid !== undefined ? !!base.bid : true,
-    bayesian: base.bayesian !== undefined ? !!base.bayesian : true,
-    equivTt: base.equivTt !== undefined ? !!base.equivTt : true,
+    tactics: pick('tactics'),
+    tacticsBottom: pick('tacticsBottom'),
+    tacticsBid: pick('tacticsBid'),
+    tacticsLeadThrow: pick('tacticsLeadThrow'),
+    tacticsSmartLead: pick('tacticsSmartLead'),
+    tacticsFollowRuff: pick('tacticsFollowRuff'),
+    tacticsThreshold: pick('tacticsThreshold'),
+    tacticsEndgameHeur: pick('tacticsEndgameHeur'),
+    bid: pick('bid'),
+    bayesian: pick('bayesian'),
+    equivTt: pick('equivTt'),
     endgamePimc: false,
     midPimc: false
   };

@@ -8,6 +8,7 @@ const assert = require('assert');
 const env = require('../../../games/huolong/env');
 const bot = require('../../../games/huolong/bot');
 const hintAi = require('../../../games/huolong/hint-ai');
+const { DEFAULT_AI_FLAGS, resolveStage90Flags } = require('../../../games/huolong/ai/card-utils');
 
 const SEAT = ['top', 'left', 'bottom', 'right'];
 
@@ -53,6 +54,26 @@ function findMidPimcPosition() {
 }
 
 function runFlagsTests(test) {
+  test('test_ai_flags_defaults_and_explicit_subflag_overrides', () => {
+    const aliases = {
+      tactics: 'enableTactics', bid: 'enableBid', bayesian: 'enableBayesian',
+      equivTt: 'enableEquivTt', endgamePimc: 'enablePimc', midPimc: 'enableMidPimc'
+    };
+    const defaults = resolveStage90Flags({}, {});
+    for (const [key, value] of Object.entries(DEFAULT_AI_FLAGS)) {
+      assert.strictEqual(defaults[aliases[key] || key], value, `${key} 应读取锁定默认值`);
+    }
+    const subKeys = Object.keys(DEFAULT_AI_FLAGS).filter(key => key.startsWith('tactics') && key !== 'tactics');
+    for (const tactics of [false, true]) {
+      const inherited = resolveStage90Flags({}, { aiFlags: { tactics } });
+      for (const key of subKeys) {
+        assert.strictEqual(inherited[key], DEFAULT_AI_FLAGS[key], `${key} 不应继承 tactics=${tactics}`);
+        const value = !DEFAULT_AI_FLAGS[key];
+        assert.strictEqual(resolveStage90Flags({}, { aiFlags: { tactics, [key]: value } })[key], value);
+        assert.strictEqual(resolveStage90Flags({ aiFlags: { [key]: value } }, {})[key], value);
+      }
+    }
+  });
   test('test_ai_flags_mid_pimc_decoupled_from_endgame', () => {
     assert.strictEqual(hintAi.DEFAULT_AI_FLAGS.endgamePimc, false, '默认 endgamePimc 保持 false');
     assert.strictEqual(hintAi.DEFAULT_AI_FLAGS.midPimc, false, '默认 midPimc 保持 false');

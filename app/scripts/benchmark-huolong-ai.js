@@ -1148,8 +1148,10 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
       tacticsBottom: flags.tacticsBottom !== undefined ? !!flags.tacticsBottom : (flags.enableTactics !== false),
       tacticsBid: flags.tacticsBid !== undefined ? !!flags.tacticsBid : (flags.enableTactics !== false),
       tacticsLeadThrow: flags.tacticsLeadThrow !== undefined ? !!flags.tacticsLeadThrow : (flags.enableTactics !== false),
+      tacticsSmartLead: flags.tacticsSmartLead !== undefined ? !!flags.tacticsSmartLead : (flags.enableTactics !== false),
       tacticsFollowRuff: flags.tacticsFollowRuff !== undefined ? !!flags.tacticsFollowRuff : (flags.enableTactics !== false),
       tacticsThreshold: flags.tacticsThreshold !== undefined ? !!flags.tacticsThreshold : (flags.enableTactics !== false),
+      tacticsEndgameHeur: flags.tacticsEndgameHeur !== undefined ? !!flags.tacticsEndgameHeur : (flags.enableTactics !== false),
       bid: flags.enableBid !== false,
       bayesian: flags.enableBayesian !== false,
       equivTt: flags.enableEquivTt !== false,
@@ -1198,16 +1200,43 @@ function applyDuplexPlay(deal, state, seatIdx, pos, played) {
 }
 
 function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
-  const state = createDealState(deal);
+  let legDeal = deal;
+  const state = createDealState(legDeal);
   const timing = [];
   const tRef = hintOpts && hintOpts._telemetry ? hintOpts._telemetry : null;
-  if (tRef) {
-    try {
+  const bankerIsNew = newAiSeatPredicate(0);
+  const bankerFlags = bankerIsNew ? cfg.newFlags : {
+    enableTactics: false, tacticsBottom: false, tacticsBid: false, enableBid: false
+  };
+  // Stage 97 根治 only_bottom / only_bid 零效接线：真实将选定底牌与亮主花色写回本局状态
+  try {
+    const fullBankerPool = state.hands.top.concat(legDeal.bottomCards || []);
+    if (fullBankerPool.length === 45) {
+      if (bankerFlags.tacticsBid && aiTactics && typeof aiTactics.evaluateBidOrCounter === 'function') {
+        const bidRes = aiTactics.evaluateBidOrCounter(fullBankerPool, { trumpSuit: legDeal.trumpSuit, trumpRank: legDeal.currentLevel });
+        if (bidRes && bidRes.suit && ['spade', 'heart', 'diamond', 'club'].includes(bidRes.suit) && bidRes.suit !== legDeal.trumpSuit) {
+          legDeal = { ...legDeal, trumpSuit: bidRes.suit };
+        }
+      }
+      if (bankerFlags.tacticsBottom) {
+        const buryGs = buildAlignedDecisionGs(legDeal, state, 'top', 0, bankerFlags);
+        const buriedIds = getAutoBuryCards({ position: 'top', seat: 0, hand: fullBankerPool }, buryGs);
+        const buriedSet = new Set(buriedIds);
+        const newBottom = fullBankerPool.filter(c => buriedSet.has(c.id));
+        const newHand = fullBankerPool.filter(c => !buriedSet.has(c.id));
+        if (newBottom.length === 6 && newHand.length === 39) {
+          state.bottomCards = newBottom;
+          state.hands.top = newHand;
+          legDeal = { ...legDeal, bottomCards: newBottom };
+        }
+      }
+    }
+    if (tRef) {
       const handCopy = state.hands.top.slice();
-      const gsTrue = buildAlignedDecisionGs(deal, state, 'top', 0, {
+      const gsTrue = buildAlignedDecisionGs(legDeal, state, 'top', 0, {
         ...cfg.newFlags, enableTactics: true, tacticsBottom: true, enableBid: true, tacticsBid: true
       });
-      const gsFalse = buildAlignedDecisionGs(deal, state, 'top', 0, {
+      const gsFalse = buildAlignedDecisionGs(legDeal, state, 'top', 0, {
         ...cfg.newFlags, enableTactics: false, tacticsBottom: false, enableBid: false, tacticsBid: false
       });
       const buryTrue = getAutoBuryCards({ position: 'top', seat: 0, hand: handCopy }, gsTrue).slice().sort().join(',');
@@ -1215,15 +1244,16 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
       tRef.actualBottomCalls = (tRef.actualBottomCalls || 0) + 1;
       if (buryTrue !== buryFalse) tRef.actualBottomDiffs = (tRef.actualBottomDiffs || 0) + 1;
       if (aiTactics && typeof aiTactics.evaluateBidOrCounter === 'function') {
-        const bidRes = aiTactics.evaluateBidOrCounter(handCopy, { trumpSuit: deal.trumpSuit, trumpRank: deal.currentLevel });
-        const legacyCount = handCopy.filter(c => c && isMainCard(c, deal.trumpSuit, deal.currentLevel)).length;
+        const bidRes = aiTactics.evaluateBidOrCounter(handCopy, { trumpSuit: legDeal.trumpSuit, trumpRank: legDeal.currentLevel });
+        const legacyCount = handCopy.filter(c => c && isMainCard(c, legDeal.trumpSuit, legDeal.currentLevel)).length;
         const legacyBid = legacyCount >= 8;
         const newBid = Boolean(bidRes && (bidRes.action === 'bid' || bidRes.action === 'counter' || bidRes.shouldBid));
         tRef.actualBidCalls = (tRef.actualBidCalls || 0) + 1;
         if (newBid !== legacyBid) tRef.actualBidDiffs = (tRef.actualBidDiffs || 0) + 1;
       }
-    } catch (_e) {}
-  }
+    }
+  } catch (_e) {}
+  deal = legDeal;
   while (state.trick < 39) {
     if (state.off === 0 && state.hands[SEAT_TURN_ORDER[state.leaderIdx]].length === 0) break;
     const seatIdx = (state.leaderIdx + state.off) % 4;
@@ -1291,13 +1321,12 @@ function computeTimingStats(timesMs) {
 }
 
 const ABLATION_MATRIX_CONFIGS = [
-  { label: 'only_bottom', flags: { enableTactics: false, tacticsBottom: true, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: false, tacticsEndgameHeur: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'only_bid', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: false, tacticsEndgameHeur: false, enableBid: true, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'only_lead_throw', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: true, tacticsFollowRuff: false, tacticsThreshold: false, tacticsEndgameHeur: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'only_follow_ruff', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: true, tacticsThreshold: false, tacticsEndgameHeur: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'only_endgame_heur', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: false, tacticsEndgameHeur: true, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'follow_plus_endgame', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: true, tacticsThreshold: false, tacticsEndgameHeur: true, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'best_combo', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: false, tacticsFollowRuff: true, tacticsThreshold: false, tacticsEndgameHeur: true, enableBid: true, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } }
+  { label: 'only_bottom', flags: { enableTactics: false, tacticsBottom: true, tacticsBid: false, tacticsLeadThrow: false, tacticsSmartLead: false, tacticsFollowRuff: false, tacticsThreshold: false, tacticsEndgameHeur: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'only_bid', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: false, tacticsSmartLead: false, tacticsFollowRuff: false, tacticsThreshold: false, tacticsEndgameHeur: false, enableBid: true, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'only_endgame_heur', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsSmartLead: false, tacticsFollowRuff: false, tacticsThreshold: false, tacticsEndgameHeur: true, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'only_smart_lead', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsSmartLead: true, tacticsFollowRuff: false, tacticsThreshold: false, tacticsEndgameHeur: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'only_follow_ruff', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsSmartLead: false, tacticsFollowRuff: true, tacticsThreshold: false, tacticsEndgameHeur: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'best_combo', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: false, tacticsSmartLead: true, tacticsFollowRuff: true, tacticsThreshold: false, tacticsEndgameHeur: true, enableBid: true, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } }
 ];
 
 function createTelemetry() {
@@ -1427,8 +1456,10 @@ async function runDuplexMode(cfg) {
       tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
       tacticsBid: DEFAULT_AI_FLAGS.tacticsBid !== false,
       tacticsLeadThrow: DEFAULT_AI_FLAGS.tacticsLeadThrow !== false,
+      tacticsSmartLead: DEFAULT_AI_FLAGS.tacticsSmartLead !== false,
       tacticsFollowRuff: DEFAULT_AI_FLAGS.tacticsFollowRuff !== false,
       tacticsThreshold: DEFAULT_AI_FLAGS.tacticsThreshold !== false,
+      tacticsEndgameHeur: DEFAULT_AI_FLAGS.tacticsEndgameHeur !== false,
       enablePimc: DEFAULT_AI_FLAGS.endgamePimc !== false,
       enableBayesian: DEFAULT_AI_FLAGS.bayesian !== false,
       enableEquivTt: DEFAULT_AI_FLAGS.equivTt !== false,

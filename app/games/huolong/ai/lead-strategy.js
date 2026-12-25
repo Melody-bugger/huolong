@@ -266,6 +266,8 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
   const s90FollowRuff = stage90 && stage90.tacticsFollowRuff !== undefined ? !!stage90.tacticsFollowRuff : s90Tactics;
   const s90Threshold = stage90 && stage90.tacticsThreshold !== undefined ? !!stage90.tacticsThreshold : s90Tactics;
   const s90LeadThrow = stage90 && stage90.tacticsLeadThrow !== undefined ? !!stage90.tacticsLeadThrow : s90Tactics;
+  const s90SmartLead = stage90 && stage90.tacticsSmartLead !== undefined ? !!stage90.tacticsSmartLead : s90Tactics;
+  const s90EndgameHeur = stage90 && stage90.tacticsEndgameHeur !== undefined ? !!stage90.tacticsEndgameHeur : s90Tactics;
   // 审计修复②：legacyLeadBonus 消融开关——仅 s90 战术开启时允许归零旧领出侧重叠项（V2 递刀 +8 / V3 清主 +12），
   // 保护 v1~v4 纯旧启发式路径不受开关影响；默认（未传或 true）保持现状，不改默认行为
   const legacyLeadActive = !(s90Tactics || s90LeadThrow)
@@ -536,6 +538,19 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
       if (eLen >= 6) utility += W.establishBonus6;
       else if (eLen >= 5) utility += W.establishBonus5;
     }
+    if (s90EndgameHeur && hand.length >= 2 && hand.length <= 5) {
+      const isBankerSide = Boolean((situation && situation.isBankerTeam) || (stage90 && stage90.mySeat >= 0 && stage90.bankerSeat >= 0 && (stage90.mySeat % 2 === stage90.bankerSeat % 2)));
+      const mastersInHand = hand.filter(c => isMainCard(c, trumpSuit, currentLevel) && (beatInfo.isMasterCard || getCardPower(c, trumpSuit, currentLevel) >= 9000));
+      if (isLead && isBankerSide && mastersInHand.length === 1 && cards.some(c => c && c.id === mastersInHand[0].id)) {
+        utility -= 45;
+      } else if (isLead && isBankerSide && effIsMain && mastersInHand.length >= 1 && !cards.some(c => c && c.id === mastersInHand[0].id)) {
+        utility += 18;
+      } else if (!isBankerSide && effIsMain && cards.length >= 2 && hand.length <= 4) {
+        utility -= 35;
+      } else if (!isLead && effIsMain && !leadIsMainCurrent && cards.every(c => isMainCard(c, trumpSuit, currentLevel)) && hand.length <= 4 && cardScore < 15 && mastersInHand.length === 1) {
+        utility -= 50;
+      }
+    }
     utility -= cardSpendCost * 0.25;
     if (s90LeadThrow && stage90 && stage90.belief) {
       const s90TrumpRank = gs.trumpRank !== undefined && gs.trumpRank !== null ? gs.trumpRank : currentLevel;
@@ -552,6 +567,24 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
           trumpSuit,
           trumpRank: s90TrumpRank
         });
+      }
+    }
+    // Stage 97 tacticsSmartLead: 零搜索开销领出战术（<0.3ms，不调多组件甩牌枚举）
+    if (s90SmartLead) {
+      const isBankerSideLead = Boolean((situation && situation.isBankerTeam) || (stage90 && stage90.mySeat >= 0 && stage90.bankerSeat >= 0 && (stage90.mySeat % 2 === stage90.bankerSeat % 2)));
+      const remTrumps = (memory.unknownByBucket && memory.unknownByBucket.__main__ ? memory.unknownByBucket.__main__.length : 0);
+      if (isBankerSideLead && effIsMain && cards.length >= 2 && trumpCountInHand >= 5 && remTrumps >= 2) {
+        utility += 16;
+      } else if (!effIsMain && beatInfo.knownVoidHits && beatInfo.knownVoidHits.length > 0 && remTrumps > 0) {
+        if (cardScore > 0) utility -= 24;
+        else if (cards.some(c => c && c.value === 'A')) utility -= 14;
+      } else if (!effIsMain && trumpCountInHand <= 4) {
+        const partnerPosLead = getPartnerPos(player.position);
+        const partnerVoidLead = !!(partnerPosLead && memory.knownVoids && memory.knownVoids[partnerPosLead] && memory.knownVoids[partnerPosLead].has(effBucket));
+        if (partnerVoidLead && (!beatInfo.knownVoidHits || beatInfo.knownVoidHits.length === 0)) {
+          const hasA = cards.some(c => c && c.value === 'A');
+          if (!hasA && cardScore <= 5) utility += 12;
+        }
       }
     }
 

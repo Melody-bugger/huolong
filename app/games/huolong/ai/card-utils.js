@@ -32,9 +32,10 @@ const DEFAULT_AI_FLAGS = Object.freeze({
   tacticsBottom: false,
   tacticsBid: true,
   tacticsLeadThrow: false,
+  tacticsSmartLead: false,
   tacticsFollowRuff: true,
   tacticsThreshold: false,
-  tacticsEndgameHeur: true,
+  tacticsEndgameHeur: false,
   bid: true,
   bayesian: true,
   equivTt: true,
@@ -468,20 +469,20 @@ function resolveStage90Flags(gs, options) {
     return !!DEFAULT_AI_FLAGS[aiKey];
   };
   const enableTactics = pick('tactics', 'enableTactics');
-  const pickTacticsSub = (subKey, legacyFallback) => {
+  const pickTacticsSub = (subKey) => {
     if (aiFlags && aiFlags[subKey] !== undefined) return !!aiFlags[subKey];
-    if (aiFlags && aiFlags.tactics !== undefined) return !!aiFlags.tactics;
-    if (legacyFallback !== undefined) return !!legacyFallback;
-    return enableTactics;
+    return !!DEFAULT_AI_FLAGS[subKey];
   };
   const enableBid = pick('bid', 'enableBid');
   return {
     enableTactics,
     tacticsBottom: pickTacticsSub('tacticsBottom'),
-    tacticsBid: pickTacticsSub('tacticsBid', enableBid),
+    tacticsBid: pickTacticsSub('tacticsBid'),
     tacticsLeadThrow: pickTacticsSub('tacticsLeadThrow'),
+    tacticsSmartLead: pickTacticsSub('tacticsSmartLead'),
     tacticsFollowRuff: pickTacticsSub('tacticsFollowRuff'),
     tacticsThreshold: pickTacticsSub('tacticsThreshold'),
+    tacticsEndgameHeur: pickTacticsSub('tacticsEndgameHeur'),
     enablePimc: pick('endgamePimc', 'enablePimc'),
     legacyLeadBonus: optL !== undefined ? !!optL : (gsL !== undefined ? !!gsL : true),
     enableBayesian: pick('bayesian', 'enableBayesian'),
