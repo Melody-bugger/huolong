@@ -5,6 +5,9 @@
  * 决策级归因：BENCH_LOCKSTEP=1 BENCH_STATS=1 BENCH_PAIRS=v5-b:v5（确定性 lockstep 首个分歧点）
  */
 const assert = require('assert');
+const os = require('os');
+const path = require('path');
+const { Worker } = require('worker_threads');
 const {
   SUITS,
   LEVEL_ORDER,
@@ -21,7 +24,8 @@ const {
   analyzeScoreSituation,
   computeBottomVsScoreTradeoff,
   resolveWeights,
-  ALGO_REGISTRY
+  ALGO_REGISTRY,
+  DEFAULT_AI_FLAGS
 } = require('../games/huolong/hint-ai');
 
 const VALID_QUADRANT_LABELS = ['blowout', 'specialGiveUp', 'q1', 'q2', 'q3'];
@@ -41,6 +45,13 @@ function createSeededRng(seed) {
   };
 }
 
+function derivePairSeed(masterSeed, pairIdx) {
+  let h = ((masterSeed >>> 0) ^ Math.imul((pairIdx + 1) >>> 0, 0x9e3779b1)) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
 function seededShuffle(arr, rng) {
   const copy = [...arr];
   for (let i = copy.length - 1; i > 0; i--) {
@@ -50,6 +61,37 @@ function seededShuffle(arr, rng) {
   return copy;
 }
 
+function buildDealFromDeck(deck, pairIdx, trumpSuit, currentLevel) {
+  // 按 SEAT_TURN_ORDER ['top', 'left', 'bottom', 'right'] 依次切分 39 张手牌
+  const baseHands = {
+    top: deck.slice(0, 39),
+    left: deck.slice(39, 78),
+    bottom: deck.slice(78, 117),
+    right: deck.slice(117, 156)
+  };
+  const rawBottom = deck.slice(156, 162);
+  // 庄家（top）使用统一智能扣底，确保双方在同一手牌起点对抗
+  const buryPool = [...baseHands.top, ...rawBottom];
+  // 基准发牌夹具固定走旧埋底逻辑（enableTactics:false），不随 bot 埋底策略演进漂移
+  const buriedIds = new Set(getAutoBuryCards({ hand: buryPool }, { trumpSuit, currentLevel, enableTactics: false }));
+  const buriedCards = buryPool.filter(c => buriedIds.has(c.id));
+  const bankerHand = buryPool.filter(c => !buriedIds.has(c.id));
+  const bottomBigJokers = buriedCards.filter(c => c.jokerType === 'big').length;
+  return {
+    id: pairIdx + 1,
+    trumpSuit,
+    currentLevel,
+    hands: {
+      top: bankerHand,
+      left: baseHands.left,
+      bottom: baseHands.bottom,
+      right: baseHands.right
+    },
+    bottomCards: buriedCards,
+    bottomBigJokers
+  };
+}
+
 function generateDeals(count, seedOffset = 0, baseSeed = 20261218) {
   const deals = [];
   for (let i = 0; i < count; i++) {
@@ -57,37 +99,18 @@ function generateDeals(count, seedOffset = 0, baseSeed = 20261218) {
     const deck = seededShuffle(createDeck(), rng);
     const trumpSuit = SUITS[i % SUITS.length];
     const currentLevel = LEVEL_ORDER[(i * 3) % LEVEL_ORDER.length];
-    // 按 SEAT_TURN_ORDER ['top', 'left', 'bottom', 'right'] 依次切分 39 张手牌
-    const baseHands = {
-      top: deck.slice(0, 39),
-      left: deck.slice(39, 78),
-      bottom: deck.slice(78, 117),
-      right: deck.slice(117, 156)
-    };
-    const rawBottom = deck.slice(156, 162);
-    // 庄家（top）使用统一智能扣底，确保双方在同一手牌起点对抗
-    const buryPool = [...baseHands.top, ...rawBottom];
-    // 基准发牌夹具固定走旧埋底逻辑（enableTactics:false），不随 bot 埋底策略演进漂移
-    const buriedIds = new Set(getAutoBuryCards({ hand: buryPool }, { trumpSuit, currentLevel, enableTactics: false }));
-    const buriedCards = buryPool.filter(c => buriedIds.has(c.id));
-    const bankerHand = buryPool.filter(c => !buriedIds.has(c.id));
-    const bottomBigJokers = buriedCards.filter(c => c.jokerType === 'big').length;
-
-    deals.push({
-      id: i + 1,
-      trumpSuit,
-      currentLevel,
-      hands: {
-        top: bankerHand,
-        left: baseHands.left,
-        bottom: baseHands.bottom,
-        right: baseHands.right
-      },
-      bottomCards: buriedCards,
-      bottomBigJokers
-    });
+    deals.push(buildDealFromDeck(deck, i + seedOffset, trumpSuit, currentLevel));
   }
   return deals;
+}
+
+// Stage 92：复式基准每副牌由 pairIdx 独立派生局部种子，单核与多核逐字节一致
+function generateDuplexDeal(pairIdx, masterSeed) {
+  const rng = createSeededRng(derivePairSeed(masterSeed, pairIdx));
+  const deck = seededShuffle(createDeck(), rng);
+  const trumpSuit = SUITS[pairIdx % SUITS.length];
+  const currentLevel = LEVEL_ORDER[(pairIdx * 3) % LEVEL_ORDER.length];
+  return buildDealFromDeck(deck, pairIdx, trumpSuit, currentLevel);
 }
 
 function getDealBottomBigJokers(deal) {
@@ -201,6 +224,7 @@ function callAlgoHint(algo, player, gs, hintOpts) {
   if (hintOpts.enableMidPimc !== undefined) opts.enableMidPimc = hintOpts.enableMidPimc;
   if (hintOpts.enableBid !== undefined) opts.enableBid = hintOpts.enableBid;
   if (hintOpts.legacyLeadBonus !== undefined) opts.legacyLeadBonus = hintOpts.legacyLeadBonus;
+  if (hintOpts._telemetry) opts._telemetry = hintOpts._telemetry;
   return getHintCards(player, gs, opts);
 }
 
@@ -961,7 +985,9 @@ function parseDuplexArgs(argv) {
     baseAlgo: 'v5',
     batch: 25,
     worlds: null,
-    maxMs: null
+    maxMs: null,
+    workers: null,
+    matrix: false
   };
   const takeVal = (key, i, inlineVal) => {
     if (inlineVal !== undefined) return inlineVal;
@@ -998,10 +1024,23 @@ function parseDuplexArgs(argv) {
       const raw = takeVal(key, i, inlineVal);
       if (inlineVal === undefined) i++;
       const list = String(raw).split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-      if (list.length === 0) throw new Error('--ablation 不能为空（支持 tactics / pimc / bayesian / equiv_tt / bid / mid_pimc / legacy_lead / all）');
+      if (list.length === 0) throw new Error('--ablation 不能为空（支持 tactics / pimc / bayesian / equiv_tt / bid / mid_pimc / legacy_lead / all / matrix）');
+      if (list.includes('matrix')) {
+        cfg.matrix = true;
+        const rest = list.filter(f => f !== 'matrix');
+        if (rest.length > 0) {
+          for (const flag of rest) {
+            if (!DUPLEX_VALID_ABLATIONS.includes(flag)) {
+              throw new Error(`未知 --ablation 开关: ${flag}（仅支持 ${DUPLEX_VALID_ABLATIONS.join(' / ')} / matrix）`);
+            }
+          }
+          cfg.ablation = rest;
+        }
+        continue;
+      }
       for (const flag of list) {
         if (!DUPLEX_VALID_ABLATIONS.includes(flag)) {
-          throw new Error(`未知 --ablation 开关: ${flag}（仅支持 ${DUPLEX_VALID_ABLATIONS.join(' / ')}）`);
+          throw new Error(`未知 --ablation 开关: ${flag}（仅支持 ${DUPLEX_VALID_ABLATIONS.join(' / ')} / matrix）`);
         }
       }
       cfg.ablation = list;
@@ -1033,6 +1072,14 @@ function parseDuplexArgs(argv) {
       if (!Number.isFinite(n) || n <= 0) throw new Error(`--${key} 必须为正数，实际: ${raw}`);
       if (key === 'worlds') cfg.worlds = n;
       else cfg.maxMs = n;
+      continue;
+    }
+    if (key === 'workers') {
+      const raw = takeVal(key, i, inlineVal);
+      if (inlineVal === undefined) i++;
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1) throw new Error(`--workers 必须为正整数，实际: ${raw}`);
+      cfg.workers = n;
       continue;
     }
     throw new Error(`未知参数: --${key}`);
@@ -1160,7 +1207,8 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
       enableEquivTt: flags.enableEquivTt,
       enableMidPimc: flags.enableMidPimc,
       enableBid: flags.enableBid,
-      legacyLeadBonus: flags.legacyLeadBonus
+      legacyLeadBonus: flags.legacyLeadBonus,
+      _telemetry: isNew ? hintOpts._telemetry : undefined
     });
     const elapsedMs = Number(process.hrtime.bigint() - t0) / 1e6;
     if (isNew) timing.push(elapsedMs);
@@ -1204,28 +1252,168 @@ function computeTimingStats(timesMs) {
   };
 }
 
-function runDuplexMode(cfg) {
+const ABLATION_MATRIX_CONFIGS = [
+  { label: 'tactics_only', flags: { enableTactics: true, enableBid: true, enablePimc: false, enableBayesian: false, enableEquivTt: false, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'endgame_only', flags: { enablePimc: true, enableBayesian: true, enableEquivTt: true, enableTactics: false, enableBid: false, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'no_mid_pimc', flags: { enableTactics: true, enablePimc: true, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, enableBid: true, legacyLeadBonus: true } },
+  { label: 'all_on', flags: { enableTactics: true, enablePimc: true, enableBayesian: true, enableEquivTt: true, enableMidPimc: true, enableBid: true, legacyLeadBonus: true } },
+  { label: 'no_bayesian', flags: { enableTactics: true, enablePimc: true, enableBayesian: false, enableEquivTt: true, enableMidPimc: true, enableBid: true, legacyLeadBonus: true } }
+];
+
+function createTelemetry() {
+  return {
+    pimcAttempts: 0,
+    pimcSkipped: 0,
+    pimcTimeouts: 0,
+    pimcFallbackNull: 0,
+    pimcWorldsSum: 0,
+    ttProbes: 0,
+    ttHits: 0
+  };
+}
+
+function mergeTelemetry(target, src) {
+  if (!src) return target;
+  for (const k of ['pimcAttempts', 'pimcSkipped', 'pimcTimeouts', 'pimcFallbackNull', 'pimcWorldsSum', 'ttProbes', 'ttHits']) {
+    const v = Number(src[k]);
+    if (Number.isFinite(v)) target[k] += v;
+  }
+  return target;
+}
+
+function summarizeTelemetry(t) {
+  const attempts = t.pimcAttempts || 0;
+  const skipped = t.pimcSkipped || 0;
+  const timeouts = t.pimcTimeouts || 0;
+  const fallback = t.pimcFallbackNull || 0;
+  const worldsSum = t.pimcWorldsSum || 0;
+  const ttProbes = t.ttProbes || 0;
+  const ttHits = t.ttHits || 0;
+  return {
+    skipRate: skipped / Math.max(1, attempts),
+    timeoutRate: timeouts / Math.max(1, attempts - skipped),
+    avgWorlds: worldsSum / Math.max(1, attempts - skipped - fallback),
+    ttHitRate: ttHits / Math.max(1, ttProbes),
+    raw: { ...t }
+  };
+}
+
+async function runWorkerChunk(pairIndices, cfg, hintOpts) {
+  const workerPath = path.join(__dirname, 'benchmark-worker.js');
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(workerPath, {
+      workerData: {
+        pairIndices,
+        masterSeed: cfg.seed,
+        newAlgo: cfg.newAlgo,
+        baseAlgo: cfg.baseAlgo,
+        newFlags: cfg.newFlags,
+        hintOpts: { worldCount: hintOpts.worldCount, maxThinkMs: hintOpts.maxThinkMs }
+      }
+    });
+    worker.on('message', (msg) => {
+      if (msg.ok) resolve({ results: msg.results, telemetry: msg.telemetry });
+      else reject(new Error(msg.error || 'Worker failed'));
+    });
+    worker.on('error', reject);
+    worker.on('exit', (code) => {
+      if (code !== 0) reject(new Error(`Worker exited with code ${code}`));
+    });
+  });
+}
+
+async function runDuplexMode(cfg) {
   if (cfg.pairs < 2) {
     throw new Error(`样本不足：复式配对 t 检验至少需要 2 副牌，实际 --pairs ${cfg.pairs}`);
   }
   const worlds = cfg.worlds ?? (Number(process.env.BENCH_WORLDS) || 8);
   const maxMs = cfg.maxMs ?? (Number(process.env.BENCH_MAX_MS) || 500);
   const hintOpts = { worldCount: worlds, maxThinkMs: maxMs };
+
+  // 消融矩阵模式（顺序 await，避免多组并行互相污染计时）
+  if (cfg.matrix) {
+    const matrixResults = [];
+    for (const entry of ABLATION_MATRIX_CONFIGS) {
+      const matrixCfg = { ...cfg, ablation: [], matrix: false };
+      matrixCfg.newFlags = { ...entry.flags };
+      const label = entry.label;
+      console.log(`\n--- 消融矩阵: ${label} ---`);
+      const result = await runSingleDuplexRun(matrixCfg, hintOpts, label);
+      matrixResults.push({ label, ...result });
+    }
+    console.log('\n=== 消融矩阵对照表 ===');
+    console.log('配置'.padEnd(16) + 'pairs'.padStart(6) + 'd'.padStart(10) + 'sd'.padStart(10) + 'SE'.padStart(10) + 't'.padStart(10) + 'meanMs'.padStart(10) + 'p95Ms'.padStart(10) + 'p99Ms'.padStart(10) + 'wallSec'.padStart(10) + 'skipRate'.padStart(10) + 'timeoutRate'.padStart(12) + 'avgWorlds'.padStart(10) + 'ttHitRate'.padStart(10));
+    for (const r of matrixResults) {
+      const tStr = Number.isFinite(r.stats.t) ? fmtNumber(r.stats.t, 2) : (r.stats.t > 0 ? 'Inf' : '-Inf');
+      const tel = r.telemetry;
+      console.log(
+        r.label.padEnd(16) +
+        String(r.pairs).padStart(6) +
+        fmtNumber(r.stats.mean, 4).padStart(10) +
+        fmtNumber(r.stats.sd, 4).padStart(10) +
+        fmtNumber(r.stats.se, 4).padStart(10) +
+        tStr.padStart(10) +
+        fmtNumber(r.timing.meanMs, 3).padStart(10) +
+        fmtNumber(r.timing.p95Ms, 3).padStart(10) +
+        fmtNumber(r.timing.p99Ms, 3).padStart(10) +
+        fmtNumber(r.wallSec, 2).padStart(10) +
+        fmtNumber(tel.skipRate, 4).padStart(10) +
+        fmtNumber(tel.timeoutRate, 4).padStart(12) +
+        fmtNumber(tel.avgWorlds, 3).padStart(10) +
+        fmtNumber(tel.ttHitRate, 4).padStart(10)
+      );
+    }
+    return matrixResults;
+  }
+
   const ablationSet = new Set(cfg.ablation);
-  const allOff = ablationSet.has('all');
-  const legacyLeadOff = allOff || ablationSet.has('legacy_lead');
-  cfg.newFlags = {
-    enableTactics: !(allOff || ablationSet.has('tactics')),
-    enablePimc: !(allOff || ablationSet.has('pimc')),
-    enableBayesian: !(allOff || ablationSet.has('bayesian')),
-    enableEquivTt: !(allOff || ablationSet.has('equiv_tt')),
-    enableMidPimc: !(allOff || ablationSet.has('mid_pimc')),
-    enableBid: !(allOff || ablationSet.has('bid')),
-    legacyLeadBonus: !legacyLeadOff
-  };
-  const ablationLabel = cfg.ablation.length > 0 ? cfg.ablation.join('+') : 'none';
-  const deals = generateDeals(cfg.pairs, 0, cfg.seed);
-  console.log(`=== 攉龙 AI 复式镜像基准（pairs=${cfg.pairs} 局数=${cfg.pairs * 2} seed=${cfg.seed} new=${cfg.newAlgo}[tactics=${cfg.newFlags.enableTactics},pimc=${cfg.newFlags.enablePimc}] base=${cfg.baseAlgo}[tactics=false,pimc=false] ablation=${ablationLabel} ${worlds}世界/${maxMs}ms batch=${cfg.batch}） ===`);
+  if (ablationSet.size === 0) {
+    // 未指定 --ablation：NewAI 使用 hint-ai 锁定的 DEFAULT_AI_FLAGS（与线上默认一致）
+    cfg.newFlags = {
+      enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
+      enablePimc: DEFAULT_AI_FLAGS.endgamePimc !== false,
+      enableBayesian: DEFAULT_AI_FLAGS.bayesian !== false,
+      enableEquivTt: DEFAULT_AI_FLAGS.equivTt !== false,
+      enableMidPimc: DEFAULT_AI_FLAGS.midPimc !== false,
+      enableBid: DEFAULT_AI_FLAGS.bid !== false,
+      legacyLeadBonus: true
+    };
+  } else {
+    // 旧 --ablation 语义向后兼容：以 6 开关全开为基准关闭指定项
+    const allOff = ablationSet.has('all');
+    const legacyLeadOff = allOff || ablationSet.has('legacy_lead');
+    cfg.newFlags = {
+      enableTactics: !(allOff || ablationSet.has('tactics')),
+      enablePimc: !(allOff || ablationSet.has('pimc')),
+      enableBayesian: !(allOff || ablationSet.has('bayesian')),
+      enableEquivTt: !(allOff || ablationSet.has('equiv_tt')),
+      enableMidPimc: !(allOff || ablationSet.has('mid_pimc')),
+      enableBid: !(allOff || ablationSet.has('bid')),
+      legacyLeadBonus: !legacyLeadOff
+    };
+  }
+
+  return runSingleDuplexRun(cfg, hintOpts, null);
+}
+
+async function runSingleDuplexRun(cfg, hintOpts, matrixLabel) {
+  if (!cfg.newFlags) {
+    cfg.newFlags = {
+      enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
+      enablePimc: DEFAULT_AI_FLAGS.endgamePimc !== false,
+      enableBayesian: DEFAULT_AI_FLAGS.bayesian !== false,
+      enableEquivTt: DEFAULT_AI_FLAGS.equivTt !== false,
+      enableMidPimc: DEFAULT_AI_FLAGS.midPimc !== false,
+      enableBid: DEFAULT_AI_FLAGS.bid !== false,
+      legacyLeadBonus: true
+    };
+  }
+  const ablationLabel = matrixLabel || (cfg.ablation.length > 0 ? cfg.ablation.join('+') : 'none');
+  const workerCount = cfg.workers ?? Math.max(1, Math.min(os.cpus().length - 1, 8));
+  const wallStart = Date.now();
+  const telemetry = createTelemetry();
+
+  console.log(`=== 攉龙 AI 复式镜像基准（pairs=${cfg.pairs} 局数=${cfg.pairs * 2} seed=${cfg.seed} workers=${workerCount} new=${cfg.newAlgo}[${Object.entries(cfg.newFlags).filter(([, v]) => v).map(([k]) => k.replace('enable', '').replace('Bonus', '')).join(',') || 'none'}] base=${cfg.baseAlgo}[off] ablation=${ablationLabel} ${hintOpts.worldCount}世界/${hintOpts.maxThinkMs}ms batch=${cfg.batch}） ===`);
 
   const allDiffs = [];
   const allTimes = [];
@@ -1244,23 +1432,59 @@ function runDuplexMode(cfg) {
     batchStart = endPair + 1;
   };
 
-  for (let i = 0; i < deals.length; i++) {
-    const deal = deals[i];
-    // A 局：[0,2]=NewAI（庄家阵营），[1,3]=BaseAI；B 局同牌同庄位互换 [0,2]=BaseAI，[1,3]=NewAI
-    const legA = playDuplexLeg(deal, (seatIdx) => seatIdx % 2 === 0, cfg, hintOpts);
-    const legB = playDuplexLeg(deal, (seatIdx) => seatIdx % 2 === 1, cfg, hintOpts);
-    const sA = legA.bankerPayoff;
-    const sB = legB.idlePayoff;
-    const d = sA + sB;
+  if (workerCount > 1) {
+    // 多核模式：将 pair 分配到 worker_threads 子线程，按 pairIdx 排序后汇总
+    const chunkSize = Math.ceil(cfg.pairs / workerCount);
+    const childResults = [];
+    const childPromises = [];
+    for (let w = 0; w < workerCount; w++) {
+      const startIdx = w * chunkSize;
+      const endIdx = Math.min(startIdx + chunkSize, cfg.pairs);
+      if (startIdx >= cfg.pairs) break;
+      const indices = [];
+      for (let j = startIdx; j < endIdx; j++) indices.push(j);
+      childPromises.push(
+        runWorkerChunk(indices, cfg, hintOpts).then(({ results, telemetry: wt }) => {
+          childResults.push(...results);
+          mergeTelemetry(telemetry, wt);
+        })
+      );
+    }
+    await Promise.all(childPromises);
+    childResults.sort((a, b) => a.pairIdx - b.pairIdx);
+    for (let i = 0; i < childResults.length; i++) {
+      const wr = childResults[i];
+      allDiffs.push(wr.diff);
+      allTimes.push(...wr.timing);
+      batchDiffs.push(wr.diff);
+      batchTimes.push(...wr.timing);
+      if (batchDiffs.length >= cfg.batch || i === childResults.length - 1) {
+        printBatch(i + 1);
+      }
+    }
+    return finalizeDuplexResult(cfg, allDiffs, allTimes, ablationLabel, wallStart, telemetry);
+  }
+
+  // 单线程内联模式 (--workers 1)：与 worker 相同的 pairIdx 独立种子派生
+  const localHintOpts = { ...hintOpts, _telemetry: telemetry };
+  for (let i = 0; i < cfg.pairs; i++) {
+    const deal = generateDuplexDeal(i, cfg.seed);
+    const legA = playDuplexLeg(deal, (seatIdx) => seatIdx % 2 === 0, cfg, localHintOpts);
+    const legB = playDuplexLeg(deal, (seatIdx) => seatIdx % 2 === 1, cfg, localHintOpts);
+    const d = legA.bankerPayoff + legB.idlePayoff;
     allDiffs.push(d);
     allTimes.push(...legA.timing, ...legB.timing);
     batchDiffs.push(d);
     batchTimes.push(...legA.timing, ...legB.timing);
-    if (batchDiffs.length >= cfg.batch || i === deals.length - 1) {
+    if (batchDiffs.length >= cfg.batch || i === cfg.pairs - 1) {
       printBatch(i + 1);
     }
   }
 
+  return finalizeDuplexResult(cfg, allDiffs, allTimes, ablationLabel, wallStart, telemetry);
+}
+
+function finalizeDuplexResult(cfg, allDiffs, allTimes, ablationLabel, wallStart, telemetry) {
   if (allDiffs.length !== cfg.pairs) {
     throw new Error(`复式对局未全部完成：期望 ${cfg.pairs} 副，实际 ${allDiffs.length} 副`);
   }
@@ -1275,9 +1499,21 @@ function runDuplexMode(cfg) {
     throw new Error(`样本不足：有效配对 ${allDiffs.length} 副，无法计算配对 t 检验`);
   }
   const timing = computeTimingStats(allTimes);
+  const wallSec = (Date.now() - wallStart) / 1000;
+  const sortedTimes = [...allTimes].sort((a, b) => a - b);
+  const p95Ms = quantileSorted(sortedTimes, 0.95);
+  const p99Ms = quantileSorted(sortedTimes, 0.99);
   const tStr = Number.isFinite(stats.t) ? fmtNumber(stats.t, 4) : (stats.t > 0 ? 'Inf' : '-Inf');
-  console.log(`DUPLEX-SUMMARY pairs=${cfg.pairs} d=${fmtNumber(stats.mean, 4)} sd=${fmtNumber(stats.sd, 4)} SE=${fmtNumber(stats.se, 4)} t=${tStr} meanMs=${fmtNumber(timing.meanMs, 3)} p99Ms=${fmtNumber(timing.p99Ms, 3)} decisions=${timing.count} ablation=${ablationLabel} seed=${cfg.seed}`);
-  return { pairs: cfg.pairs, stats, timing, diffs: allDiffs };
+  const tel = summarizeTelemetry(telemetry || createTelemetry());
+  console.log(`DUPLEX-SUMMARY pairs=${cfg.pairs} d=${fmtNumber(stats.mean, 4)} sd=${fmtNumber(stats.sd, 4)} SE=${fmtNumber(stats.se, 4)} t=${tStr} meanMs=${fmtNumber(timing.meanMs, 3)} p95Ms=${fmtNumber(p95Ms, 3)} p99Ms=${fmtNumber(p99Ms, 3)} wallSec=${fmtNumber(wallSec, 1)} decisions=${timing.count} skipRate=${fmtNumber(tel.skipRate, 4)} timeoutRate=${fmtNumber(tel.timeoutRate, 4)} avgWorlds=${fmtNumber(tel.avgWorlds, 3)} ttHitRate=${fmtNumber(tel.ttHitRate, 4)} ablation=${ablationLabel} seed=${cfg.seed}`);
+  return {
+    pairs: cfg.pairs,
+    stats,
+    timing: { ...timing, p95Ms, p99Ms },
+    wallSec,
+    telemetry: tel,
+    diffs: allDiffs
+  };
 }
 
 function main() {
@@ -1285,7 +1521,13 @@ function main() {
   if (argv.length > 0 || process.env.BENCH_DUPLEX === '1') {
     try {
       const cfg = parseDuplexArgs(argv);
-      runDuplexMode(cfg);
+      const result = runDuplexMode(cfg);
+      if (result && typeof result.then === 'function') {
+        result.catch((err) => {
+          console.error(`DUPLEX-ERROR: ${err && err.message ? err.message : String(err)}`);
+          process.exitCode = 1;
+        });
+      }
       return;
     } catch (err) {
       console.error(`DUPLEX-ERROR: ${err && err.message ? err.message : String(err)}`);
@@ -1415,5 +1657,22 @@ module.exports = {
   playSingleDeal,
   playLockstepComparison,
   runDuplicateMatchup,
-  runDuplicateMatchupLockstep
+  runDuplicateMatchupLockstep,
+  playDuplexLeg,
+  computePairedTStat,
+  computeTimingStats,
+  createDealState,
+  finalizeDeal,
+  callAlgoHint,
+  selectPlayedCards,
+  applyDuplexPlay,
+  buildAlignedDecisionGs,
+  SEAT_TURN_ORDER,
+  derivePairSeed,
+  generateDuplexDeal,
+  buildDealFromDeck,
+  createTelemetry,
+  mergeTelemetry,
+  summarizeTelemetry,
+  ABLATION_MATRIX_CONFIGS
 };

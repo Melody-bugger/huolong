@@ -27,6 +27,16 @@ const LOOKAHEAD_TRICKS = 3;
 // Stage90 领出战术权重：既有 v5 领出启发式已有清主/送分/断门加分，新 evaluateLeadTactics 以 0.25 保守叠加，避免重复计分与复式基准退化
 const STAGE90_LEAD_TACTICS_WEIGHT = 0.25;
 
+// Stage 92 最终锁定默认开关（由 5 组消融矩阵 + 双种子 400 副裁决，benchmark new/base 与本表一致）
+const DEFAULT_AI_FLAGS = Object.freeze({
+  tactics: true,
+  bid: true,
+  bayesian: true,
+  equivTt: true,
+  endgamePimc: false,
+  midPimc: false
+});
+
 /**
  * V5 核心可调权重（默认值与 V5 硬编码完全一致，零行为漂移）。
  * 通过 options.weights 传入部分覆盖即可，未传字段回退默认。
@@ -418,28 +428,29 @@ function extractHistoryTricks(playedHistory) {
 }
 
 function resolveStage90Flags(gs, options) {
-  const optT = options && options.enableTactics !== undefined ? options.enableTactics : undefined;
-  const gsT = gs && gs.enableTactics !== undefined ? gs.enableTactics : undefined;
-  const optP = options && options.enablePimc !== undefined ? options.enablePimc : undefined;
-  const gsP = gs && gs.enablePimc !== undefined ? gs.enablePimc : undefined;
+  // Stage 92 aiFlags 共享契约：{ tactics, bid, bayesian, equivTt, endgamePimc, midPimc }
+  // 优先级：aiFlags > 旧 options/gs enable* 开关 > DEFAULT_AI_FLAGS
+  const aiFlags = (options && options.aiFlags) || (gs && gs.aiFlags) || null;
   // 审计修复②：领出侧旧 V2 递刀(+8)/V3 清主(+12) 与新 evaluateLeadTactics 概念重叠的消融开关；
-  // 默认 true 保持现状（不改默认行为）；s90 战术开启时可显式传 false 归零旧重叠项，由 benchmark 消融验证后 Task 7 定默认
+  // 默认 true 保持现状（不改默认行为）；s90 战术开启时可显式传 false 归零旧重叠项
   const optL = options && options.legacyLeadBonus !== undefined ? options.legacyLeadBonus : undefined;
   const gsL = gs && gs.legacyLeadBonus !== undefined ? gs.legacyLeadBonus : undefined;
-  // Stage 91 消融开关：贝叶斯加权 / 等价剪枝+TT / 中局 2-Trick PIMC / 叫反主评估，默认 true，显式 false 可关
-  const pickOpt = (key) => {
-    const o = options && options[key] !== undefined ? options[key] : undefined;
-    const g = gs && gs[key] !== undefined ? gs[key] : undefined;
-    return o !== undefined ? !!o : (g !== undefined ? !!g : true);
+  const pick = (aiKey, legacyKey) => {
+    if (aiFlags && aiFlags[aiKey] !== undefined) return !!aiFlags[aiKey];
+    const o = options && options[legacyKey] !== undefined ? options[legacyKey] : undefined;
+    const g = gs && gs[legacyKey] !== undefined ? gs[legacyKey] : undefined;
+    if (o !== undefined) return !!o;
+    if (g !== undefined) return !!g;
+    return !!DEFAULT_AI_FLAGS[aiKey];
   };
   return {
-    enableTactics: optT !== undefined ? !!optT : (gsT !== undefined ? !!gsT : true),
-    enablePimc: optP !== undefined ? !!optP : (gsP !== undefined ? !!gsP : true),
+    enableTactics: pick('tactics', 'enableTactics'),
+    enablePimc: pick('endgamePimc', 'enablePimc'),
     legacyLeadBonus: optL !== undefined ? !!optL : (gsL !== undefined ? !!gsL : true),
-    enableBayesian: pickOpt('enableBayesian'),
-    enableEquivTt: pickOpt('enableEquivTt'),
-    enableMidPimc: pickOpt('enableMidPimc'),
-    enableBid: pickOpt('enableBid')
+    enableBayesian: pick('bayesian', 'enableBayesian'),
+    enableEquivTt: pick('equivTt', 'enableEquivTt'),
+    enableMidPimc: pick('midPimc', 'enableMidPimc'),
+    enableBid: pick('bid', 'enableBid')
   };
 }
 
@@ -3449,6 +3460,7 @@ function computeVipHint(player, gs, options = {}) {
 
   // 线上/调用方思考预算（VIP 18ms、机器人 8ms、基准可传更大值），供 PIMC 与旧残局逻辑共用
   const maxThinkBudget = Number.isFinite(Number(options && options.maxThinkMs)) ? Number(options.maxThinkMs) : MAX_THINK_MS;
+  const telemetry = (options && options._telemetry) || (gs && gs._telemetry) || null;
 
   // Stage 90/91 残局 PIMC：hand<=8（7~8 手扩深）且 enablePimc 时先尝试新求解器；null 时回退既有残局逻辑
   let stage90PimcResult = null;
@@ -3484,6 +3496,7 @@ function computeVipHint(player, gs, options = {}) {
         enablePimc: enableStage90Pimc,
         enableBayesian: stage90Switches.enableBayesian,
         enableEquivTt: stage90Switches.enableEquivTt,
+        _telemetry: telemetry,
         lastTrickMult: aiPimc.LAST_TRICK_BOTTOM_MULT
       });
       if (pimcRes && pimcRes.chosen && pimcRes.chosen.evalItem && pimcRes.worldsUsed >= 2) {
@@ -3519,8 +3532,10 @@ function computeVipHint(player, gs, options = {}) {
         trumpRank: gs.trumpRank !== undefined && gs.trumpRank !== null ? gs.trumpRank : gs.currentLevel,
         baseIdleScore: Number(gs.idleScore) || 0,
         eventLoopLagMs: lagRaw,
+        maxThinkMs: maxThinkBudget,
         enableMidPimc: stage90Switches.enableMidPimc,
         enableBayesian: stage90Switches.enableBayesian,
+        _telemetry: telemetry,
         lastTrickMult: aiPimc.LAST_TRICK_BOTTOM_MULT
       });
       if (midRes && midRes.chosen && Array.isArray(midRes.candidates) && midRes.worldsUsed >= 2) {
@@ -3686,6 +3701,8 @@ module.exports = {
   countGuaranteedTricks,
   solveEndgame,
   computeVipHint,
+  resolveStage90Flags,
+  DEFAULT_AI_FLAGS,
   DEFAULT_V5_WEIGHTS,
   resolveWeights
 };

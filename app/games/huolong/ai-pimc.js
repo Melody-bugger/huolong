@@ -30,19 +30,22 @@ const LAST_TRICK_BOTTOM_MULT = 1;
 // settlement.js 未导出 thresholds 常量；沿用 Task3 阶梯 [0,40,80,120,160,200] 并补 300（闲家打通线）
 const TIER_THRESHOLDS = Object.freeze([0, 40, 80, 120, 160, 200, 300]);
 
-// 中局 2-Trick 截断 PIMC 预算（docs/plan.md Stage91 Task3 第 5 条 / Task 5.4）
+// 中局 2-Trick 截断 PIMC 预算（Stage 92：9<=hand<=14，K<=3/W=4/T=25ms/N=500）
 const MID_PIMC = Object.freeze({
-  TOP_K: 4,
-  W: 6,
-  T_MAX: 45,
+  TOP_K: 3,
+  W: 4,
+  T_MAX: 25,
+  N_MAX: 500,
   HAND_MIN: 9,
-  HAND_MAX: 16,
+  HAND_MAX: 14,
   GREEDY_TOP: 2,
   SIM_TRICKS: 2
 });
 
 // 置换表边界标记
 const TT_FLAG = Object.freeze({ EXACT: 0, LOWER: 1, UPPER: 2 });
+// 单世界置换表条目上限，防 GC 抖动
+const TT_MAX_ENTRIES = 16384;
 
 // 审计修复①：临时运行统计（节点截断率/降级率），供 BENCH 复式量化 hand===6 截断频率与 TT+扩深参数依据；
 // 仅内存计数器，可 getPimcRuntimeStats() 读取、resetPimcRuntimeStats() 清零，不进入任何出牌决策。
@@ -113,24 +116,31 @@ function resetPimcRuntimeStats() {
 }
 
 /**
- * 两级降级阀 + 调用方 maxThinkMs 预算收紧（Stage 91 扩深版）：
- * lag<30：hand<=6 → W=14/T_max=60ms/N_max=4000；7<=hand<=8 → W=10/T_max=60ms/N_max=3500；
- * 30<=lag<80 → W=4/T_max=20ms/N_max=1000；lag>=80 返回 null。
- * 若传入 maxThinkMs（线上 VIP 18ms / 机器人 8ms 等），T_max=min(base.T_max, maxThinkMs)，
- * 并按预算限制世界数：<=8ms → W<=2，<=18ms → W<=4，<=30ms → W<=6；预算<=0 直接返回 null。
- * 世界数不足 2 时 solvePimc 返回 null，由调用方回退旧残局逻辑，确保不超预算。
+ * Stage 92 分层预算（目标 p99Ms<=38ms、timeoutRate<=8%）：
+ * hand<=5: K<=5/W=10/T=35ms/N=2000 搜终局 TOP_BRANCH=3
+ * hand===6: K<=4/W=8/T=35ms/N=1400 搜终局 浅3/深2
+ * 7<=hand<=8: K<=4/W=6/T=35ms/N=1000 最多3整墩(12ply)调残局静态估值 TOP_BRANCH=2
+ * 9<=hand<=14: K<=3/W=4/T=25ms/N=500 2整墩+value-net叶子 TOP_BRANCH=2
+ * 降级阀: 30<=lag<80 → W=max(3,floor(W/2)),T_max=15ms; lag>=80 → null
  */
 function computePimcValve(lagMs, maxThinkMs, handLen) {
   const lag = Number.isFinite(Number(lagMs)) ? Math.max(0, Number(lagMs)) : 0;
   const h = Number.isFinite(Number(handLen)) ? Math.max(0, Math.floor(Number(handLen))) : PIMC_MAX_HAND;
   let base;
-  if (lag < 30) {
-    if (h <= 6) base = { W: 14, T_max: 60, N_max: 4000, level: 0 };
-    else if (h <= 8) base = { W: 10, T_max: 60, N_max: 3500, level: 0 };
-    else base = { W: 12, T_max: 60, N_max: 2500, level: 0 };
-  } else if (lag < 80) {
-    base = { W: 4, T_max: 20, N_max: 1000, level: 1 };
+  if (h <= 5) {
+    base = { W: 10, T_max: 35, N_max: 2000, K: 5, TOP_BRANCH: 3, level: 0 };
+  } else if (h === 6) {
+    base = { W: 8, T_max: 35, N_max: 1400, K: 4, TOP_BRANCH: 3, DEEP_BRANCH: 2, level: 0 };
+  } else if (h <= 8) {
+    base = { W: 6, T_max: 35, N_max: 1000, K: 4, TOP_BRANCH: 2, level: 0 };
+  } else if (h <= 14) {
+    base = { W: 4, T_max: 25, N_max: 500, K: 3, TOP_BRANCH: 2, level: 0 };
   } else {
+    return null;
+  }
+  if (lag >= 30 && lag < 80) {
+    base = { ...base, W: Math.max(3, Math.floor(base.W / 2)), T_max: 15, level: 1 };
+  } else if (lag >= 80) {
     return null;
   }
   if (maxThinkMs !== undefined && maxThinkMs !== null && Number.isFinite(Number(maxThinkMs))) {
@@ -190,6 +200,24 @@ function sumPower(cards, trumpSuit, trumpRank) {
 
 function playSignature(cards) {
   return cards.map(c => `${c.suit}|${c.value}`).sort().join(',');
+}
+
+const SUIT_INDEX = Object.freeze({ spade: 0, heart: 1, diamond: 2, club: 3 });
+const VALUE_INDEX = Object.freeze({
+  '3': 0, '4': 1, '5': 2, '6': 3, '7': 4, '8': 5, '9': 6,
+  '10': 7, 'J': 8, 'Q': 9, 'K': 10, 'A': 11, '2': 12
+});
+
+// 紧凑卡牌 ID：普通牌 0..51（花色×13+点数），小王 52，大王 53
+function cardCompactId(card) {
+  const nc = normalizeCard(card);
+  if (!nc) return -1;
+  if (nc.jokerType === 'big' || nc.value === 'BJ') return 53;
+  if (nc.jokerType === 'small' || nc.value === 'SJ') return 52;
+  const si = SUIT_INDEX[nc.suit];
+  const vi = VALUE_INDEX[nc.value];
+  if (si === undefined || vi === undefined) return -1;
+  return si * 13 + vi;
 }
 
 function findTrickWinner(plays, trumpSuit, trumpRank) {
@@ -276,7 +304,7 @@ function dedupPlays(plays) {
   return out;
 }
 
-function generateLegalPlays(hand, trick, trumpSuit, trumpRank, maxActions = TOP_BRANCH) {
+function generateLegalPlays(hand, trick, trumpSuit, trumpRank, maxActions = TOP_BRANCH, pruneCtx = null) {
   const cards = Array.isArray(hand) ? hand.filter(Boolean) : [];
   if (cards.length === 0) return [];
   const isLead = !Array.isArray(trick) || trick.length === 0;
@@ -313,6 +341,11 @@ function generateLegalPlays(hand, trick, trumpSuit, trumpRank, maxActions = TOP_
   }
   allPlays = dedupPlays(allPlays);
   if (allPlays.length <= 1) return allPlays;
+  // Stage 92 热路径：等价牌剪枝在截断前执行，保证 Alpha-Beta 每个内部节点生效且不丢非等价分支
+  if (pruneCtx && pruneCtx.worldState) {
+    allPlays = pruneEquivalentMoves(allPlays, pruneCtx.worldState, pruneCtx.trumpInfo || { trumpSuit, trumpRank });
+    if (allPlays.length <= 1) return allPlays;
+  }
   if (allPlays.length <= maxActions) return allPlays;
 
   const info = allPlays.map((p, idx) => ({
@@ -523,10 +556,8 @@ function createTranspositionTable() {
 function ttStateKey(curHands, trick, state, turnSeat, trumpSuit, trumpRank) {
   const parts = [];
   for (let s = 0; s < 4; s++) {
-    const h = (curHands[s] || [])
-      .map(c => `${c && c.suit}|${c && c.value}`)
-      .sort();
-    parts.push(h.join('+'));
+    const h = (curHands[s] || []).map(c => cardCompactId(c)).sort((a, b) => a - b);
+    parts.push(h.join('.'));
   }
   const plays = Array.isArray(trick) ? trick : [];
   const leader = plays.length > 0 && plays[0] && plays[0].seat !== undefined ? plays[0].seat : turnSeat;
@@ -534,7 +565,7 @@ function ttStateKey(curHands, trick, state, turnSeat, trumpSuit, trumpRank) {
   const tc = [];
   for (const p of plays) {
     if (p && Array.isArray(p.cards)) {
-      tc.push(`${p.seat}:${p.cards.map(c => `${c && c.suit}|${c && c.value}`).sort().join('+')}`);
+      tc.push(`${p.seat}:${p.cards.map(c => cardCompactId(c)).sort((a, b) => a - b).join('.')}`);
     }
   }
   parts.push(tc.join('>'));
@@ -776,10 +807,136 @@ function sampleWorldsForSolver(belief, ctx, worldCount, rng, bayesianEnabled) {
   return worlds;
 }
 
+function currentTableScore(trick) {
+  let total = 0;
+  if (!Array.isArray(trick)) return 0;
+  for (const p of trick) {
+    if (p && Array.isArray(p.cards)) {
+      for (const c of p.cards) total += getCardScore(c && c.value);
+    }
+  }
+  return total;
+}
+
+function nextThresholdGap(baseIdleScore) {
+  const score = Number.isFinite(Number(baseIdleScore)) ? Number(baseIdleScore) : 0;
+  for (const t of TIER_THRESHOLDS) {
+    if (t > score) return t - score;
+  }
+  return 0;
+}
+
+function isRuffDecision(ctx, hand, candidates) {
+  if (!ctx || !Array.isArray(ctx.currentTrick) || ctx.currentTrick.length === 0) return false;
+  const leadCards = ctx.currentTrick[0] && ctx.currentTrick[0].cards;
+  if (!Array.isArray(leadCards) || leadCards.length === 0) return false;
+  const leadEff = getEffSuit(leadCards[0], ctx.trumpSuit, ctx.trumpRank);
+  if (!leadEff || leadEff === 'TRUMP') return false;
+  const handVoidLead = !hand.some(c => getEffSuit(c, ctx.trumpSuit, ctx.trumpRank) === leadEff);
+  if (!handVoidLead) return false;
+  return candidates.some(cand => Array.isArray(cand && cand.cards) &&
+    cand.cards.some(c => getEffSuit(c, ctx.trumpSuit, ctx.trumpRank) === 'TRUMP'));
+}
+
+/**
+ * Stage 92 4 条无悬念短路（采样前执行，<0.2ms）；返回 true 表示跳过 PIMC。
+ * 调用方需已累加 pimcAttempts，命中后累加 pimcSkipped。
+ */
+function hitPimcShortCircuit(ctx, hand, candidates) {
+  if (!Array.isArray(candidates) || candidates.length <= 1) return true;
+  const trick = Array.isArray(ctx.currentTrick) ? ctx.currentTrick : [];
+  // 条件2：非领出 + 当前最大为敌方 + 无候选严格赢墩 + 所有候选均不含 5/10/K 分牌
+  if (trick.length > 0) {
+    const trickPlays = trick.map(p => ({ seat: p.seat, cards: p.cards }));
+    const curWinner = findTrickWinner(trickPlays, ctx.trumpSuit, ctx.trumpRank);
+    if (curWinner) {
+      const rootIsBankerTeam = ctx.bankerTeam.has(ctx.mySeat);
+      const winnerIsMyTeam = rootIsBankerTeam
+        ? ctx.bankerTeam.has(curWinner.seat)
+        : !ctx.bankerTeam.has(curWinner.seat);
+      if (!winnerIsMyTeam) {
+        const anyBeats = candidates.some(cand => beatsWinner(cand.cards, trickPlays, ctx.trumpSuit, ctx.trumpRank));
+        const anyPointCard = candidates.some(cand =>
+          Array.isArray(cand.cards) && cand.cards.some(c => getCardScore(c && c.value) > 0));
+        if (!anyBeats && !anyPointCard) return true;
+      }
+    }
+  }
+  const tableScore = currentTableScore(trick);
+  const topGap = () => {
+    const u0 = Number.isFinite(Number(candidates[0].utility)) ? Number(candidates[0].utility) : 0;
+    const u1 = Number.isFinite(Number(candidates[1].utility)) ? Number(candidates[1].utility) : 0;
+    return u0 - u1;
+  };
+  // 条件3：hand>4 + 启发式 Top1 领先 Top2 >= 28 分 + 当前桌面分 < 15
+  if (hand.length > 4 && candidates.length >= 2) {
+    if (topGap() >= 28 && tableScore < 15) return true;
+  }
+  // 条件4：hand>=9 时按分层规则
+  if (hand.length > 14) return true;
+  if (hand.length >= 9 && hand.length <= 14 && candidates.length >= 2) {
+    if (topGap() >= 12) return true;
+    const allowed = tableScore >= 10 ||
+      nextThresholdGap(ctx.baseIdleScore) <= 35 ||
+      isRuffDecision(ctx, hand, candidates);
+    if (!allowed) return true;
+  }
+  return false;
+}
+
+function staticEndgameLeafDelta(curHands, state, ctx, bankerTeam) {
+  const entries = [];
+  for (let s = 0; s < 4; s++) {
+    const hand = Array.isArray(curHands[s]) ? curHands[s] : [];
+    for (const c of hand) {
+      if (!c) continue;
+      const nc = normalizeCard(c) || c;
+      entries.push({
+        seat: s,
+        eff: getEffSuit(nc, ctx.trumpSuit, ctx.trumpRank),
+        power: getCardPower(nc, ctx.trumpSuit, ctx.trumpRank),
+        score: getCardScore(nc.value)
+      });
+    }
+  }
+  let remainingPoints = 0;
+  let idleMasters = 0;
+  let bankerMasters = 0;
+  let idleTrumps = 0;
+  let bankerTrumps = 0;
+  for (const e of entries) {
+    remainingPoints += e.score;
+    const isIdle = !bankerTeam.has(e.seat);
+    if (e.eff === 'TRUMP') {
+      if (isIdle) idleTrumps++;
+      else bankerTrumps++;
+    }
+    let hasHigher = false;
+    for (const o of entries) {
+      if (o === e) continue;
+      if (o.eff === e.eff && o.power > e.power) { hasHigher = true; break; }
+    }
+    if (!hasHigher) {
+      if (isIdle) idleMasters++;
+      else bankerMasters++;
+    }
+  }
+  const totalMasters = idleMasters + bankerMasters;
+  const masterShare = totalMasters > 0 ? idleMasters / totalMasters : 0.5;
+  const totalTrumps = idleTrumps + bankerTrumps;
+  const trumpShare = totalTrumps > 0 ? idleTrumps / totalTrumps : 0.5;
+  const share = 0.6 * masterShare + 0.4 * trumpShare;
+  let estimate = state.idleDelta + remainingPoints * share;
+  const edge = Math.max(-0.5, Math.min(0.5, share - 0.5));
+  estimate += state.bottomPoints * edge * 0.5;
+  return estimate;
+}
+
 function solvePimc(rawParams = {}) {
   // 审计修复①：每次调用经 finally 记录统计；显式 enablePimc=false 不计入降级率
   const statInfo = { worldsAttempted: 0, worldsUsed: 0, nodeCapStops: 0, deadlineStops: 0 };
   const statState = { handLen: 0, record: false, solved: false };
+  const telemetry = pickParam(rawParams || {}, '_telemetry');
   try {
     const params = rawParams || {};
     const hand = pickParam(params, 'hand') || pickParam(params, 'myHand') || (params.belief && params.belief.myHand) || [];
@@ -794,7 +951,14 @@ function solvePimc(rawParams = {}) {
     }
     if (!Array.isArray(hand) || hand.length === 0 || hand.length > PIMC_MAX_HAND) return null;
     const legalPlaysRaw = pickParam(params, 'legalPlays');
-    if (!Array.isArray(legalPlaysRaw) || legalPlaysRaw.length < 2) return null;
+    // 短路1：仅 1 个合法出牌（无候选）直接跳过
+    if (!Array.isArray(legalPlaysRaw) || legalPlaysRaw.length < 2) {
+      if (telemetry) {
+        telemetry.pimcAttempts = (telemetry.pimcAttempts || 0) + 1;
+        telemetry.pimcSkipped = (telemetry.pimcSkipped || 0) + 1;
+      }
+      return null;
+    }
 
     const enableBayesian = pickParam(params, 'enableBayesian');
     const enableEquivTt = pickParam(params, 'enableEquivTt');
@@ -822,8 +986,15 @@ function solvePimc(rawParams = {}) {
       trumpRank: ctx.trumpRank, baseIdleScore: ctx.baseIdleScore, currentTrick: ctx.currentTrick
     });
 
-    const topCandidates = legalPlaysRaw.slice(0, PIMC_MAX_CANDIDATES).filter(x => x && Array.isArray(x.cards) && x.cards.length > 0);
-    if (topCandidates.length < 2) return null;
+    const kLimit = Number.isFinite(Number(valve.K)) ? Math.max(2, Math.floor(Number(valve.K))) : PIMC_MAX_CANDIDATES;
+    const topCandidates = legalPlaysRaw.slice(0, kLimit).filter(x => x && Array.isArray(x.cards) && x.cards.length > 0);
+    if (topCandidates.length < 2) {
+      if (telemetry) {
+        telemetry.pimcAttempts = (telemetry.pimcAttempts || 0) + 1;
+        telemetry.pimcSkipped = (telemetry.pimcSkipped || 0) + 1;
+      }
+      return null;
+    }
 
     const bankerTeam = new Set();
     if (ctx.bankerSeat >= 0 && ctx.bankerSeat <= 3) {
@@ -832,8 +1003,25 @@ function solvePimc(rawParams = {}) {
     }
     const rootIsBankerTeam = bankerTeam.has(ctx.mySeat);
 
+    if (telemetry) telemetry.pimcAttempts = (telemetry.pimcAttempts || 0) + 1;
+    const shortCtx = {
+      currentTrick: ctx.currentTrick,
+      trumpSuit: ctx.trumpSuit,
+      trumpRank: ctx.trumpRank,
+      bankerTeam,
+      mySeat: ctx.mySeat,
+      baseIdleScore: ctx.baseIdleScore
+    };
+    if (hitPimcShortCircuit(shortCtx, hand, topCandidates)) {
+      if (telemetry) telemetry.pimcSkipped = (telemetry.pimcSkipped || 0) + 1;
+      return null;
+    }
+
     const worlds = sampleWorldsForSolver(belief, ctx, valve.W, rng, enableBayesian !== false);
-    if (worlds.length < 2) return null;
+    if (worlds.length < 3) {
+      if (telemetry) telemetry.pimcFallbackNull = (telemetry.pimcFallbackNull || 0) + 1;
+      return null;
+    }
 
     const startMs = Date.now();
     const deadline = startMs + valve.T_max;
@@ -841,6 +1029,10 @@ function solvePimc(rawParams = {}) {
     const worldWeights = [];
     let worldsUsed = 0;
     const ttStats = { probes: 0, hits: 0 };
+    const rootHandLen = hand.length;
+    const depthLimit = rootHandLen >= 7 && rootHandLen <= 8 ? 12 : 0;
+    // N_max 为单次 PIMC 调用（跨世界/跨候选）总节点预算，保证 p99 与多核确定性
+    const searchNodes = { count: 0, capped: false };
 
     const resolveTrick = (state, trickPlays) => {
       const winnerInfo = findTrickWinner(trickPlays, ctx.trumpSuit, ctx.trumpRank);
@@ -863,7 +1055,10 @@ function solvePimc(rawParams = {}) {
     };
 
     for (const worldEntry of worlds) {
-      if (Date.now() - startMs >= valve.T_max) break;
+      if (Date.now() - startMs >= valve.T_max) {
+        if (telemetry) telemetry.pimcTimeouts = (telemetry.pimcTimeouts || 0) + 1;
+        break;
+      }
       statInfo.worldsAttempted++;
       const worldHands = worldEntry.hands;
       if (!worldHands) continue;
@@ -883,26 +1078,29 @@ function solvePimc(rawParams = {}) {
 
       const aborted = { flag: false };
       const tt = enableEquivTt !== false ? createTranspositionTable() : null;
-      const nodeCtx = { nodes: 0, maxNodes: valve.N_max, deadline, aborted, capCounted: false };
       const worldResults = [];
       let worldOk = true;
 
-      const alphaBeta = (state, curHands, trick, turnSeat, alpha, beta) => {
+      const rootBranch = Number.isFinite(Number(valve.TOP_BRANCH)) ? Math.max(1, Math.floor(Number(valve.TOP_BRANCH))) : TOP_BRANCH;
+      const deepBranch = Number.isFinite(Number(valve.DEEP_BRANCH)) ? Math.max(1, Math.floor(Number(valve.DEEP_BRANCH))) : rootBranch;
+      const alphaBeta = (state, curHands, trick, turnSeat, alpha, beta, depth = 0) => {
         if (aborted.flag) return null;
-        nodeCtx.nodes++;
-        if ((nodeCtx.nodes & 31) === 0 && Date.now() >= nodeCtx.deadline) {
+        searchNodes.count++;
+        if ((searchNodes.count & 31) === 0 && Date.now() >= deadline) {
           aborted.flag = true;
           return null;
         }
-        if (nodeCtx.nodes >= nodeCtx.maxNodes) {
-          // 审计修复①：节点预算截断计数（每候选子树至多计 1 次）
-          if (!nodeCtx.capCounted) {
-            nodeCtx.capCounted = true;
+        if (searchNodes.count >= valve.N_max) {
+          if (!searchNodes.capped) {
+            searchNodes.capped = true;
             statInfo.nodeCapStops++;
           }
-          return state.idleDelta;
+          return staticEndgameLeafDelta(curHands, state, ctx, bankerTeam);
         }
         if (remainingCardCount(curHands) === 0) return terminalDelta(state);
+        if (depthLimit > 0 && depth >= depthLimit) {
+          return staticEndgameLeafDelta(curHands, state, ctx, bankerTeam);
+        }
         const handArr = curHands[turnSeat];
         if (!handArr || handArr.length === 0) {
           if (remainingCardCount(curHands) === 0) return terminalDelta(state);
@@ -916,29 +1114,28 @@ function solvePimc(rawParams = {}) {
           const hit = tt.get(ttKeyStr);
           if (hit) {
             ttStats.hits++;
-            if (hit.flag === TT_FLAG.EXACT) return hit.value;
-            if (hit.flag === TT_FLAG.LOWER && hit.value >= beta) return hit.value;
-            if (hit.flag === TT_FLAG.UPPER && hit.value <= alpha) return hit.value;
+            const hitVal = hit.exactDeltaIdlePoints;
+            if (hit.flag === TT_FLAG.EXACT) return hitVal;
+            if (hit.flag === TT_FLAG.LOWER && hitVal >= beta) return hitVal;
+            if (hit.flag === TT_FLAG.UPPER && hitVal <= alpha) return hitVal;
           }
         }
 
-        let actions = generateLegalPlays(handArr, trick, ctx.trumpSuit, ctx.trumpRank, TOP_BRANCH);
-        if (actions.length === 0) return state.idleDelta;
-        if (enableEquivTt !== false) {
-          actions = pruneEquivalentMoves(actions, {
+        const branchLimit = depth > 0 ? deepBranch : rootBranch;
+        const pruneCtx = enableEquivTt !== false ? {
+          worldState: {
             hands: curHands,
             mySeat: turnSeat,
             currentTrick: trick,
             hand: handArr
-          }, { trumpSuit: ctx.trumpSuit, trumpRank: ctx.trumpRank });
-          if (actions.length === 0) return state.idleDelta;
-        }
+          },
+          trumpInfo: { trumpSuit: ctx.trumpSuit, trumpRank: ctx.trumpRank }
+        } : null;
+        const actions = generateLegalPlays(handArr, trick, ctx.trumpSuit, ctx.trumpRank, branchLimit, pruneCtx);
+        if (actions.length === 0) return state.idleDelta;
 
-        const isRootTeam = (seat) => {
-          const onBanker = state.bankerTeam.has(seat);
-          return state.rootIsBankerTeam ? onBanker : !onBanker;
-        };
-        const isMax = isRootTeam(turnSeat);
+        // 搜索值恒为闲家视角 delta：闲家席取极大、庄家席取极小（与根阵营无关）
+        const isMax = !state.bankerTeam.has(turnSeat);
         const alphaOrig = alpha;
         const betaOrig = beta;
         let best = isMax ? -Infinity : Infinity;
@@ -961,12 +1158,12 @@ function solvePimc(rawParams = {}) {
               val = terminalDelta(nextState);
             } else {
               trick.length = 0;
-              val = alphaBeta(nextState, curHands, trick, nextState.lastWinnerSeat, alpha, beta);
+              val = alphaBeta(nextState, curHands, trick, nextState.lastWinnerSeat, alpha, beta, depth + 1);
             }
             trick.length = 0;
             for (let i = 0; i < baseTrickLength; i++) trick.push(fullTrick[i]);
           } else {
-            val = alphaBeta(state, curHands, trick, (turnSeat + 1) % 4, alpha, beta);
+            val = alphaBeta(state, curHands, trick, (turnSeat + 1) % 4, alpha, beta, depth + 1);
             trick.length = baseTrickLength;
           }
           handArr.length = 0;
@@ -991,6 +1188,10 @@ function solvePimc(rawParams = {}) {
         if (best === -Infinity || best === Infinity) return state.idleDelta;
         if (tt && ttKeyStr && !aborted.flag) {
           const flag = best <= alphaOrig ? TT_FLAG.UPPER : (best >= betaOrig ? TT_FLAG.LOWER : TT_FLAG.EXACT);
+          if (!tt.has(ttKeyStr) && tt.size >= TT_MAX_ENTRIES) {
+            const oldestKey = tt.keys().next().value;
+            tt.delete(oldestKey);
+          }
           tt.set(ttKeyStr, { exactDeltaIdlePoints: best, flag, bestMoveIdx });
         }
         return best;
@@ -1002,7 +1203,6 @@ function solvePimc(rawParams = {}) {
           aborted.flag = true;
           break;
         }
-        nodeCtx.capCounted = false;
         const chosenCards = topCandidates[ci].cards;
         const hands = {
           0: [...(worldHands[0] || [])],
@@ -1034,6 +1234,7 @@ function solvePimc(rawParams = {}) {
 
       if (!worldOk) {
         statInfo.deadlineStops++;
+        if (telemetry) telemetry.pimcTimeouts = (telemetry.pimcTimeouts || 0) + 1;
         break;
       }
       worldsUsed++;
@@ -1041,10 +1242,18 @@ function solvePimc(rawParams = {}) {
       for (let ci = 0; ci < topCandidates.length; ci++) perCandidate[ci].push(worldResults[ci]);
     }
 
-    if (worldsUsed < 2) return null;
+    if (worldsUsed < 3) {
+      if (telemetry) telemetry.pimcFallbackNull = (telemetry.pimcFallbackNull || 0) + 1;
+      return null;
+    }
 
     statState.solved = true;
     statInfo.worldsUsed = worldsUsed;
+    if (telemetry) {
+      telemetry.pimcWorldsSum = (telemetry.pimcWorldsSum || 0) + worldsUsed;
+      telemetry.ttProbes = (telemetry.ttProbes || 0) + ttStats.probes;
+      telemetry.ttHits = (telemetry.ttHits || 0) + ttStats.hits;
+    }
     const stats = aggregateRobustScores(perCandidate, topCandidates, worldWeights, worldsUsed);
     const ranked = stats.slice().sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
@@ -1180,28 +1389,45 @@ function linearStaticSituation(myRemaining, ctx) {
   return trumpTerm + masterTerm + leadTerm;
 }
 
+/**
+ * Stage 92 中局 2 墩叶子估值（统一闲家视角）：
+ * - value-net 输出为“当前根阵营视角”单位值 vRoot ∈ [-1,1]，先换算 vIdle = sign * vRoot（根为庄家时取反一次）；
+ * - twoTrickDeltaIdle = 已落袋 2 墩闲家得分增量（>=0）；
+ * - leafDeltaIdle = twoTrickDeltaIdle + vIdle * 30（严禁 ×110/150~200 淹没真实桌面分）；
+ * - 闲家视角严禁读取真实 bottomCards（features 仅用 leafBase 的公开底牌信息）。
+ */
 function evaluateMidLeaf(sim, mySeat, ctx) {
   const sign = ctx.rootIsBankerTeam ? -1 : 1;
-  const campNet = sign * sim.myCampNet;
-  const myRemaining = sim.handsRemaining && Array.isArray(sim.handsRemaining[mySeat]) ? sim.handsRemaining[mySeat] : [];
-  const leadsNext = sim.nextLeader >= 0 && (ctx.bankerTeam.has(sim.nextLeader) === ctx.rootIsBankerTeam);
+  const twoTrickDeltaIdle = Number.isFinite(Number(sim && sim.idleCampNet)) ? Number(sim.idleCampNet) : 0;
+  const myRemaining = sim && sim.handsRemaining && Array.isArray(sim.handsRemaining[mySeat])
+    ? sim.handsRemaining[mySeat] : [];
+  const leadsNext = sim && sim.nextLeader >= 0 && (ctx.bankerTeam.has(sim.nextLeader) === ctx.rootIsBankerTeam);
   const linearCtx = {
     trumpSuit: ctx.trumpSuit,
     trumpRank: ctx.trumpRank,
     leadsNext
   };
-  let situationScore = linearStaticSituation(myRemaining, linearCtx);
+  const base = ctx.leafBase || {};
+  const isBankerSeat = mySeat === ctx.bankerSeat;
+  let vRootUnit = null;
   if (ctx.valueModel) {
     try {
-      const base = ctx.leafBase || {};
-      const idleScoreAfter = ctx.baseIdleScore + (sim.idleCampNet || 0);
+      const idleScoreAfter = ctx.baseIdleScore + twoTrickDeltaIdle;
       let ownMaster = 0;
       for (const c of myRemaining) {
         if (c && (c.jokerType || c.value === ctx.trumpRank || c.value === '2')) ownMaster++;
       }
+      const safeBottomBigJokers = isBankerSeat ? (base.bottomBigJokers || 0) : 0;
+      const safeKnownBottomPoints = isBankerSeat
+        ? (base.knownBottomPoints || 0)
+        : (base.publicBottomKnown ? (base.knownBottomPoints || 0) : 0);
       const bottomSafety = Math.max(0, Math.min(1,
-        0.25 + 0.2 * Math.min(2, ownMaster) + 0.25 * Math.min(2, base.bottomBigJokers || 0)
+        0.25 + 0.2 * Math.min(2, ownMaster) + 0.25 * Math.min(2, safeBottomBigJokers)
         + (idleScoreAfter < 120 ? 0.2 : -0.1) + ((base.remainingUnknownTrumps || 0) === 0 ? 0.15 : 0)));
+      let safeBelief = ctx.belief || null;
+      if (!isBankerSeat && safeBelief && safeBelief.bottomCards) {
+        safeBelief = { ...safeBelief, bottomCards: null };
+      }
       const feats = valueNet.extractStateFeatures({
         hand: myRemaining,
         trumpSuit: ctx.trumpSuit,
@@ -1209,7 +1435,7 @@ function evaluateMidLeaf(sim, mySeat, ctx) {
         isBankerTeam: ctx.rootIsBankerTeam ? 1 : 0,
         idleScore: idleScoreAfter,
         remainingOutsideScore: base.outsidePoints || 0,
-        bottomBigJokers: base.bottomBigJokers || 0,
+        bottomBigJokers: safeBottomBigJokers,
         knownVoidOppCount: base.enemyVoidCount || 0,
         isNextLeaderMyTeam: leadsNext ? 1 : 0,
         playedTricks: Math.min(39, (base.playedTricksBase || 0) + 2),
@@ -1217,20 +1443,24 @@ function evaluateMidLeaf(sim, mySeat, ctx) {
         enemyDeclinedRuffSum: base.enemyDeclinedRuffSum || 0,
         remainingUnknownTrumps: base.remainingUnknownTrumps || 0,
         enemyAvgTrumpEst: base.enemyAvgTrumpEst || 0,
-        knownBottomPoints: base.knownBottomPoints || 0,
+        knownBottomPoints: safeKnownBottomPoints,
         bottomSafety,
-        isBankerSeat: mySeat === ctx.bankerSeat ? 1 : 0,
+        isBankerSeat: isBankerSeat ? 1 : 0,
         isPairLeadThreat: 0,
-        belief: ctx.belief || null
+        belief: safeBelief
       });
-      const v = valueNet.predictValue(feats, ctx.valueModel);
-      if (Number.isFinite(v)) situationScore = v;
+      const unit = valueNet.predictUnitValue(feats, ctx.valueModel);
+      if (Number.isFinite(unit)) vRootUnit = Math.max(-1, Math.min(1, unit));
     } catch (_e) {
-      // value-net 异常时保持线性静态估值
+      vRootUnit = null;
     }
   }
-  // 已落袋 2 墩净分（1 分 ≈ 1.1 价值网单位，与 settlement 10 分=1 级=11 单位对齐）
-  return situationScore + campNet * 1.1;
+  if (vRootUnit === null) {
+    const linear = linearStaticSituation(myRemaining, linearCtx);
+    vRootUnit = Math.max(-1, Math.min(1, (Number.isFinite(linear) ? linear : 0) / 110));
+  }
+  const vIdle = sign * vRootUnit;
+  return twoTrickDeltaIdle + vIdle * 30;
 }
 
 // 中局叶子公共特征基（只由合法可见 belief 推导，无上帝视角）
@@ -1308,15 +1538,24 @@ function buildMidLeafBase(belief, ctx) {
  * value-net 未就绪/维度不符时回退内置线性静态估值；RobustScore 跨世界聚合输出最优动作。
  */
 function solveMidPimc(rawParams = {}) {
+  const telemetry = pickParam(rawParams || {}, '_telemetry');
   try {
     const params = rawParams || {};
     if (pickParam(params, 'enableMidPimc') === false) return null;
     const hand = pickParam(params, 'hand') || pickParam(params, 'myHand') || (params.belief && params.belief.myHand) || [];
     if (!Array.isArray(hand) || hand.length < MID_PIMC.HAND_MIN || hand.length > MID_PIMC.HAND_MAX) return null;
     const legalPlaysRaw = pickParam(params, 'legalPlays');
-    if (!Array.isArray(legalPlaysRaw) || legalPlaysRaw.length < 2) return null;
+    if (!Array.isArray(legalPlaysRaw) || legalPlaysRaw.length < 2) {
+      if (telemetry) {
+        telemetry.pimcAttempts = (telemetry.pimcAttempts || 0) + 1;
+        telemetry.pimcSkipped = (telemetry.pimcSkipped || 0) + 1;
+      }
+      return null;
+    }
     const lagRaw = Number(pickParam(params, 'eventLoopLagMs'));
-    if (Number.isFinite(lagRaw) && lagRaw >= 30) return null;
+    const maxThinkMs = pickParam(params, 'maxThinkMs');
+    const valve = computePimcValve(lagRaw, maxThinkMs, hand.length);
+    if (!valve) return null;
 
     const belief = params.belief;
     if (!belief) return null;
@@ -1336,10 +1575,17 @@ function solveMidPimc(rawParams = {}) {
         trumpRank: ctx.trumpRank, baseIdleScore: ctx.baseIdleScore, currentTrick: ctx.currentTrick, rngTag: 'mid'
       });
 
+    const kLimit = Number.isFinite(Number(valve.K)) ? Math.max(2, Math.floor(Number(valve.K))) : MID_PIMC.TOP_K;
     const topCandidates = legalPlaysRaw
       .filter(x => x && Array.isArray(x.cards) && x.cards.length > 0)
-      .slice(0, MID_PIMC.TOP_K);
-    if (topCandidates.length < 2) return null;
+      .slice(0, kLimit);
+    if (topCandidates.length < 2) {
+      if (telemetry) {
+        telemetry.pimcAttempts = (telemetry.pimcAttempts || 0) + 1;
+        telemetry.pimcSkipped = (telemetry.pimcSkipped || 0) + 1;
+      }
+      return null;
+    }
 
     const bankerTeam = new Set();
     if (ctx.bankerSeat >= 0 && ctx.bankerSeat <= 3) {
@@ -1347,6 +1593,20 @@ function solveMidPimc(rawParams = {}) {
       bankerTeam.add((ctx.bankerSeat + 2) % 4);
     }
     const rootIsBankerTeam = bankerTeam.has(ctx.mySeat);
+
+    if (telemetry) telemetry.pimcAttempts = (telemetry.pimcAttempts || 0) + 1;
+    const shortCtx = {
+      currentTrick: ctx.currentTrick,
+      trumpSuit: ctx.trumpSuit,
+      trumpRank: ctx.trumpRank,
+      bankerTeam,
+      mySeat: ctx.mySeat,
+      baseIdleScore: ctx.baseIdleScore
+    };
+    if (hitPimcShortCircuit(shortCtx, hand, topCandidates)) {
+      if (telemetry) telemetry.pimcSkipped = (telemetry.pimcSkipped || 0) + 1;
+      return null;
+    }
 
     let valueModel = null;
     if (pickParam(params, 'valueNet') !== false) {
@@ -1358,11 +1618,14 @@ function solveMidPimc(rawParams = {}) {
     }
 
     const enableBayesian = pickParam(params, 'enableBayesian');
-    const worlds = sampleWorldsForSolver(belief, ctx, MID_PIMC.W, rng, enableBayesian !== false);
-    if (worlds.length < 2) return null;
+    const worlds = sampleWorldsForSolver(belief, ctx, valve.W, rng, enableBayesian !== false);
+    if (worlds.length < 3) {
+      if (telemetry) telemetry.pimcFallbackNull = (telemetry.pimcFallbackNull || 0) + 1;
+      return null;
+    }
 
     const startMs = Date.now();
-    const deadline = startMs + MID_PIMC.T_MAX;
+    const deadline = startMs + valve.T_max;
     const perCandidate = topCandidates.map(() => []);
     const worldWeights = [];
     let worldsUsed = 0;
@@ -1379,7 +1642,10 @@ function solveMidPimc(rawParams = {}) {
     };
 
     for (const worldEntry of worlds) {
-      if (Date.now() - startMs >= MID_PIMC.T_MAX) break;
+      if (Date.now() - startMs >= valve.T_max) {
+        if (telemetry) telemetry.pimcTimeouts = (telemetry.pimcTimeouts || 0) + 1;
+        break;
+      }
       const worldHands = worldEntry.hands;
       if (!worldHands) continue;
       const results = [];
@@ -1398,15 +1664,23 @@ function solveMidPimc(rawParams = {}) {
           worldOk = false;
           break;
         }
-        results.push({ u: evaluateMidLeaf(sim, ctx.mySeat, leafCtx), delta: sim.myCampNet });
+        const leafDeltaIdle = evaluateMidLeaf(sim, ctx.mySeat, leafCtx);
+        results.push({ u: rootIsBankerTeam ? -leafDeltaIdle : leafDeltaIdle, delta: sim.idleCampNet });
       }
-      if (!worldOk) break;
+      if (!worldOk) {
+        if (telemetry) telemetry.pimcTimeouts = (telemetry.pimcTimeouts || 0) + 1;
+        break;
+      }
       worldsUsed++;
       worldWeights.push(worldEntry.weight);
       for (let ci = 0; ci < topCandidates.length; ci++) perCandidate[ci].push(results[ci]);
     }
 
-    if (worldsUsed < 2) return null;
+    if (worldsUsed < 3) {
+      if (telemetry) telemetry.pimcFallbackNull = (telemetry.pimcFallbackNull || 0) + 1;
+      return null;
+    }
+    if (telemetry) telemetry.pimcWorldsSum = (telemetry.pimcWorldsSum || 0) + worldsUsed;
 
     const stats = aggregateRobustScores(perCandidate, topCandidates, worldWeights, worldsUsed);
     const ranked = stats.slice().sort((a, b) => {
@@ -1424,7 +1698,7 @@ function solveMidPimc(rawParams = {}) {
       candidates: ranked,
       worldsUsed,
       elapsedMs: Date.now() - startMs,
-      valve: { W: MID_PIMC.W, T_max: MID_PIMC.T_MAX, TOP_K: MID_PIMC.TOP_K, level: 'mid' },
+      valve: { ...valve, W: valve.W, T_max: valve.T_max, TOP_K: kLimit, level: 'mid' },
       valueNetUsed: !!valueModel,
       bayesianWorlds: enableBayesian !== false
     };
@@ -1451,6 +1725,11 @@ module.exports = {
   PIMC_MAX_HAND,
   MID_PIMC,
   TT_FLAG,
+  TT_MAX_ENTRIES,
+  hitPimcShortCircuit,
+  evaluateMidLeaf,
+  staticEndgameLeafDelta,
+  cardCompactId,
   findTrickWinner,
   generateLegalPlays
 };

@@ -3123,14 +3123,295 @@ test('test_value_net_v2_and_mid_pimc_budget', () => {
   const base = {
     mySeat: 0, bankerSeat: 2, hand: myHand, legalPlays, belief, handCounts: [12, 11, 12, 12], bottomCount: 6,
     currentTrick: [{ seat: 1, cards: [curCard] }], trumpSuit: 'spade', trumpRank: '5',
-    baseIdleScore: 80, eventLoopLagMs: 0, lastTrickMult: 1, rng: makeStage90Rng(91)
+    baseIdleScore: 90, eventLoopLagMs: 0, lastTrickMult: 1, rng: makeStage90Rng(91)
   };
   const t0 = Date.now();
   const midRes = aiPimc.solveMidPimc(base);
   const elapsed = Date.now() - t0;
-  assert.ok(midRes && midRes.worldsUsed >= 2, '12 手中局 PIMC 出解');
+  assert.ok(midRes && midRes.worldsUsed >= 3, '12 手中局 PIMC 出解（有效世界 >=3）');
   assert.ok(elapsed <= 60, `12 手中局 PIMC 耗时 <=60ms，实际 ${elapsed}ms`);
-  assert.strictEqual(aiPimc.solveMidPimc({ ...base, eventLoopLagMs: 40 }), null, 'eventLoopLagMs=40 跳过返回 null');
+  const degradedValve = aiPimc.computePimcValve(40, undefined, 12);
+  assert.ok(degradedValve && degradedValve.level === 1 && degradedValve.T_max === 15, 'lag=40 中层降级阀生效');
+  assert.strictEqual(aiPimc.solveMidPimc({ ...base, eventLoopLagMs: 90 }), null, 'eventLoopLagMs>=80 直接降级返回 null');
+});
+
+// ===================== Stage 92 任务 C：5 组确定性单测 =====================
+test('test_s92_multiworker_determinism', () => {
+  const bench = require('./benchmark-huolong-ai');
+  const seed = 20261224;
+  const seedsA = [];
+  for (let i = 0; i < 8; i++) seedsA.push(bench.derivePairSeed(seed, i));
+  const seedsB = [];
+  for (let i = 7; i >= 0; i--) seedsB[i] = bench.derivePairSeed(seed, i);
+  assert.deepStrictEqual(seedsA, seedsB, 'derivePairSeed 与调用顺序无关');
+  assert.strictEqual(new Set(seedsA).size, 8, '不同 pairIdx 派生不同局部种子');
+  // 按不同分块/乱序生成后按 pairIdx 升序汇总，与顺序生成完全一致
+  const pairOrder = [5, 0, 7, 2, 1, 6, 3, 4];
+  const byIndex = new Map();
+  for (const idx of pairOrder) {
+    const deal = bench.generateDuplexDeal(idx, seed);
+    const sig = [deal.id, deal.trumpSuit, deal.currentLevel,
+      deal.hands.top.map(c => c.id).join(','), deal.hands.left.map(c => c.id).join(','),
+      deal.hands.bottom.map(c => c.id).join(','), deal.hands.right.map(c => c.id).join(','),
+      deal.bottomCards.map(c => c.id).join(',')].join('|');
+    byIndex.set(idx, sig);
+  }
+  const workerChunks = [[5, 0, 7], [2, 1, 6, 3, 4]];
+  const gathered = [];
+  for (const chunk of workerChunks) {
+    for (const idx of chunk) gathered.push({ pairIdx: idx, sig: byIndex.get(idx) });
+  }
+  gathered.sort((a, b) => a.pairIdx - b.pairIdx);
+  const expected = [];
+  for (let i = 0; i < 8; i++) expected.push(byIndex.get(i));
+  assert.deepStrictEqual(gathered.map(r => r.sig), expected, 'worker 乱序回包按 pairIdx 排序后与单核一致');
+  // 排序汇总的 d/sd/t 不依赖回包顺序
+  const diffs = [3, -5, 8, 0, 2, -1, 4, 6];
+  const statsForward = bench.computePairedTStat(diffs);
+  const shuffled = diffs.map((d, i) => ({ d, i })).sort((a, b) => b.i - a.i).map(x => x.d);
+  const statsShuffled = bench.computePairedTStat(shuffled);
+  assert.strictEqual(statsForward.mean, statsShuffled.mean);
+  assert.strictEqual(statsForward.sd, statsShuffled.sd);
+  assert.strictEqual(statsForward.t, statsShuffled.t);
+});
+
+function s92BuildEndgameFixture() {
+  const deck = rules.createDeck();
+  const bj = stage90Card(deck, 'joker', 'BJ', 0);
+  const myHand = [bj, stage90Card(deck, 'club', '4', 0), stage90Card(deck, 'diamond', '4', 0)];
+  const bottomCards = [
+    stage90Card(deck, 'heart', 'K', 0),
+    stage90Card(deck, 'diamond', 'K', 0),
+    stage90Card(deck, 'club', '10', 0),
+    stage90Card(deck, 'club', '8', 0),
+    stage90Card(deck, 'diamond', '7', 0),
+    stage90Card(deck, 'club', '6', 0)
+  ];
+  const leadCard = stage90Card(deck, 'heart', 'Q', 0);
+  const dist = {
+    0: [stage90Card(deck, 'heart', 'A', 0), stage90Card(deck, 'heart', 'J', 0), stage90Card(deck, 'heart', '6', 0)],
+    1: [stage90Card(deck, 'heart', '9', 0), stage90Card(deck, 'heart', '8', 0)],
+    3: [stage90Card(deck, 'spade', '4', 0), stage90Card(deck, 'spade', '6', 0), stage90Card(deck, 'heart', '7', 0)]
+  };
+  const allDist = [...dist[0], ...dist[1], ...dist[3]];
+  const usedIds = new Set([...myHand, ...bottomCards, leadCard, ...allDist].map(c => c.id));
+  const playedHistory = deck.filter(c => !usedIds.has(c.id)).map(c => ({ seat: 0, position: 'top', cards: [c] }));
+  const handCounts = [3, 2, 3, 3];
+  const belief = aiBelief.buildBeliefState({
+    mySeat: 2, myHand, playedHistory, currentTrick: [{ seat: 1, position: 'left', cards: [leadCard] }],
+    bankerSeat: 2, bottomCards, trumpSuit: 'spade', trumpRank: '5', callHistory: null, handCounts
+  });
+  for (const seat of [0, 1, 3]) {
+    belief.knownCards[seat] = dist[seat].map(c => ({ seat, card: c, key: `${c.suit}|${c.value}` }));
+  }
+  const legalPlays = [
+    { cards: [myHand[1]], utility: 5 },
+    { cards: [myHand[2]], utility: 4 },
+    { cards: [myHand[0]], utility: -20 }
+  ];
+  return {
+    mySeat: 2, bankerSeat: 2, hand: myHand, legalPlays, belief, handCounts, bottomCount: 6,
+    currentTrick: [{ seat: 1, cards: [leadCard] }], trumpSuit: 'spade', trumpRank: '5',
+    baseIdleScore: 100, eventLoopLagMs: 0, enablePimc: true, lastTrickMult: 1
+  };
+}
+
+test('test_s92_pimc_atomic_world_and_min_three', () => {
+  const params = s92BuildEndgameFixture();
+  const mkTele = () => ({ pimcAttempts: 0, pimcSkipped: 0, pimcTimeouts: 0, pimcFallbackNull: 0, pimcWorldsSum: 0, ttProbes: 0, ttHits: 0 });
+  // W<=2（maxThinkMs=8 -> W<=2）不足 3 个有效世界 → 返回 null，不混入半截世界
+  const teleFew = mkTele();
+  const resFew = aiPimc.solvePimc({ ...params, maxThinkMs: 8, _telemetry: teleFew, rng: makeStage90Rng(20261224) });
+  assert.strictEqual(resFew, null, '有效世界 <3 必须返回 null');
+  assert.ok(teleFew.pimcFallbackNull >= 1, '有效世界 <3 记 pimcFallbackNull');
+  assert.strictEqual(teleFew.pimcWorldsSum, 0, '未成功不累计已用世界');
+  assert.ok(teleFew.pimcAttempts >= 1 && teleFew.pimcSkipped === 0, '已进入采样但非短路');
+  // 强制第一个候选超时：整张世界丢弃、结果 null、不产生半截世界累计
+  const teleTimeout = mkTele();
+  const realNow = Date.now;
+  let nowCalls = 0;
+  const frozen = realNow();
+  Date.now = () => {
+    nowCalls++;
+    return nowCalls > 2 ? frozen + 100000 : frozen;
+  };
+  let resTimeout;
+  try {
+    resTimeout = aiPimc.solvePimc({ ...params, _telemetry: teleTimeout, rng: makeStage90Rng(20261224) });
+  } finally {
+    Date.now = realNow;
+  }
+  assert.strictEqual(resTimeout, null, '候选超时丢弃整世界后不足 3 世界返回 null');
+  assert.ok(teleTimeout.pimcTimeouts >= 1, '超时世界记 pimcTimeouts');
+  assert.equal(teleTimeout.pimcWorldsSum, 0, '被丢弃的半截世界不计入 worldsSum');
+  // 正常完成：有效世界 >=3 且 worldsSum 等于返回 worldsUsed
+  const teleOk = mkTele();
+  const resOk = aiPimc.solvePimc({ ...params, _telemetry: teleOk, rng: makeStage90Rng(20261224) });
+  assert.ok(resOk && resOk.worldsUsed >= 3, '正常调用完成世界 >=3');
+  assert.strictEqual(teleOk.pimcWorldsSum, resOk.worldsUsed, 'pimcWorldsSum 与 worldsUsed 一致');
+  assert.ok(teleOk.pimcAttempts >= 1, '正常调用累计 attempts');
+});
+
+test('test_s92_pimc_four_short_circuits', () => {
+  const card = (suit, value, n = 0) => ({ id: `s92-${suit}-${value}-${n}`, suit, value, isJoker: false });
+  const baseCtx = {
+    currentTrick: [],
+    trumpSuit: 'heart',
+    trumpRank: '3',
+    bankerTeam: new Set([0, 2]),
+    mySeat: 1,
+    baseIdleScore: 0
+  };
+  const hand4 = [card('spade', '4'), card('spade', '6'), card('club', '7'), card('diamond', '8')];
+  // ① 合法出牌 <=1
+  assert.strictEqual(aiPimc.hitPimcShortCircuit(baseCtx, hand4, [{ cards: [hand4[0]], utility: 10 }]), true, '合法出牌 1 个应短路');
+  const tele1 = { pimcAttempts: 0, pimcSkipped: 0 };
+  const r1 = aiPimc.solvePimc({ ...s92BuildEndgameFixture(), legalPlays: [{ cards: [card('spade', '4')], utility: 1 }], _telemetry: tele1 });
+  assert.strictEqual(r1, null);
+  assert.ok(tele1.pimcAttempts === 1 && tele1.pimcSkipped === 1, 'legalPlays<=1 短路累计 skipped');
+  // ② 无望无分跟牌：敌方 A 领出，候选无严格赢墩且均不含 5/10/K
+  const ctx2 = {
+    ...baseCtx,
+    mySeat: 1,
+    currentTrick: [{ seat: 0, cards: [card('spade', 'A')] }]
+  };
+  const hand2 = [card('spade', '4'), card('spade', '6'), card('spade', '5'), card('club', '9')];
+  assert.strictEqual(
+    aiPimc.hitPimcShortCircuit(ctx2, hand2, [{ cards: [hand2[0]], utility: 3 }, { cards: [hand2[1]], utility: 2 }]),
+    true,
+    '敌方已坐大且候选无赢墩无分牌应短路'
+  );
+  assert.strictEqual(
+    aiPimc.hitPimcShortCircuit(ctx2, hand2, [{ cards: [hand2[0]], utility: 3 }, { cards: [hand2[2]], utility: 2 }]),
+    false,
+    '候选含 5 分牌不得短路（保留送分/控分计算）'
+  );
+  // ③ hand>4 且 Top1-Top2 >= 28 且桌面分 < 15
+  const hand5 = [card('spade', '4'), card('spade', '6'), card('club', '7'), card('diamond', '8'), card('heart', '9')];
+  assert.strictEqual(
+    aiPimc.hitPimcShortCircuit(baseCtx, hand5, [{ cards: [hand5[0]], utility: 40 }, { cards: [hand5[1]], utility: 10 }]),
+    true,
+    'Top1-Top2=30>=28 且桌面 0 分应短路'
+  );
+  const ctxTable15 = { ...baseCtx, currentTrick: [{ seat: 3, cards: [card('club', 'K')] }, { seat: 0, cards: [card('club', '5')] }] };
+  assert.strictEqual(
+    aiPimc.hitPimcShortCircuit(ctxTable15, hand5, [{ cards: [hand5[0]], utility: 40 }, { cards: [hand5[1]], utility: 10 }]),
+    false,
+    '桌面分 15 不得触发条件③短路'
+  );
+  // ④ hand>14 一律跳过；9<=hand<=14 仅 gap<12 且 (桌面>=10 或 距门槛<=35 或 断门主毙) 放行
+  const hand15 = [];
+  for (let i = 0; i < 15; i++) hand15.push(card('spade', String((i % 9) + 4), i));
+  assert.strictEqual(
+    aiPimc.hitPimcShortCircuit(baseCtx, hand15, [{ cards: [hand15[0]], utility: 5 }, { cards: [hand15[1]], utility: 4 }]),
+    true,
+    'hand>14 一律短路'
+  );
+  const hand10 = hand15.slice(0, 10);
+  assert.strictEqual(
+    aiPimc.hitPimcShortCircuit(baseCtx, hand10, [{ cards: [hand10[0]], utility: 30 }, { cards: [hand10[1]], utility: 15 }]),
+    true,
+    '9-14 手 gap=15>=12 短路'
+  );
+  assert.strictEqual(
+    aiPimc.hitPimcShortCircuit(baseCtx, hand10, [{ cards: [hand10[0]], utility: 15 }, { cards: [hand10[1]], utility: 12 }]),
+    true,
+    '9-14 手 gap<12 但桌面<10、距门槛 40>35 且无断门主毙 → 不允许中局 PIMC'
+  );
+  const ctx10 = { ...baseCtx, currentTrick: [{ seat: 3, cards: [card('club', 'K')] }] };
+  const hand10c = [card('club', '4'), card('club', '6'), ...hand10.slice(2)];
+  assert.strictEqual(
+    aiPimc.hitPimcShortCircuit(ctx10, hand10c, [{ cards: [hand10c[0]], utility: 15 }, { cards: [hand10c[1]], utility: 12 }]),
+    false,
+    '9-14 手桌面分 >=10 时允许进入中局 PIMC'
+  );
+  const ctxNear = { ...baseCtx, baseIdleScore: 90 };
+  assert.strictEqual(
+    aiPimc.hitPimcShortCircuit(ctxNear, hand10, [{ cards: [hand10[0]], utility: 15 }, { cards: [hand10[1]], utility: 12 }]),
+    false,
+    '9-14 手距最近门槛 <=35 分时允许进入中局 PIMC'
+  );
+});
+
+test('test_s92_value_net_leaf_sign_and_scale', () => {
+  const deck = rules.createDeck();
+  const hand = [stage90Card(deck, 'spade', 'K', 0), stage90Card(deck, 'heart', '7', 0)];
+  const constModel = {
+    version: 2,
+    inputDim: 24,
+    featureDim: 24,
+    layers: [{ rows: 1, cols: 24, w: new Array(24).fill(0), b: [0.5] }]
+  };
+  const sim = {
+    idleCampNet: 10,
+    myCampNet: -10,
+    nextLeader: 1,
+    handsRemaining: { 0: [], 1: hand, 2: [], 3: [] }
+  };
+  const idleCtx = {
+    rootIsBankerTeam: false,
+    bankerTeam: new Set([0, 2]),
+    bankerSeat: 0,
+    trumpSuit: 'spade',
+    trumpRank: '5',
+    baseIdleScore: 0,
+    valueModel: constModel,
+    belief: null,
+    leafBase: {}
+  };
+  const leafIdle = aiPimc.evaluateMidLeaf(sim, 1, idleCtx);
+  assert.ok(Math.abs(leafIdle - (10 + 0.5 * 30)) < 1e-9, `闲家根 leafDeltaIdle=10+0.5*30=25，实际 ${leafIdle}`);
+  const bankerCtx = { ...idleCtx, rootIsBankerTeam: true };
+  const leafBanker = aiPimc.evaluateMidLeaf(sim, 0, bankerCtx);
+  assert.ok(Math.abs(leafBanker - (10 - 0.5 * 30)) < 1e-9, `庄家根 vIdle 取反一次：10-15=-5，实际 ${leafBanker}`);
+  assert.ok(leafIdle > 0 && leafBanker < 0, '同一局面闲家视角与庄家根换算符号相反、量纲锚定 vIdle*30');
+  // 闲家不读真实底牌：用只读 feature20/21（knownBottomPoints / bottomSafety）的模型断言输出不受 leafBase.bottom* 影响
+  const w = new Array(24).fill(0);
+  w[20] = 1;
+  w[21] = 1;
+  const bottomModel = { version: 2, inputDim: 24, featureDim: 24, layers: [{ rows: 1, cols: 24, w, b: [0] }] };
+  const ctxLeakA = {
+    ...idleCtx,
+    valueModel: bottomModel,
+    leafBase: { bottomBigJokers: 3, knownBottomPoints: 40, publicBottomKnown: true }
+  };
+  const ctxLeakB = {
+    ...idleCtx,
+    valueModel: bottomModel,
+    leafBase: { bottomBigJokers: 0, knownBottomPoints: 0, publicBottomKnown: false }
+  };
+  const leakA = aiPimc.evaluateMidLeaf(sim, 1, ctxLeakA);
+  const leakB = aiPimc.evaluateMidLeaf(sim, 1, ctxLeakB);
+  assert.strictEqual(leakA, leakB, '闲家叶子估值不得读取真实 bottomCards/底牌信息');
+  assert.ok(Math.abs(leakA - 10) < 1e-9, '闲家 feature20/21 被屏蔽为 0');
+});
+
+test('test_s92_layered_budget_and_degrade_valve', () => {
+  const v5 = aiPimc.computePimcValve(0, undefined, 5);
+  assert.deepStrictEqual([v5.K, v5.W, v5.T_max, v5.N_max, v5.TOP_BRANCH], [5, 10, 35, 2000, 3], 'hand<=5 预算');
+  const v6 = aiPimc.computePimcValve(0, undefined, 6);
+  assert.deepStrictEqual([v6.K, v6.W, v6.T_max, v6.N_max, v6.TOP_BRANCH, v6.DEEP_BRANCH], [4, 8, 35, 1400, 3, 2], 'hand=6 预算');
+  const v7 = aiPimc.computePimcValve(0, undefined, 7);
+  assert.deepStrictEqual([v7.K, v7.W, v7.T_max, v7.N_max, v7.TOP_BRANCH], [4, 6, 35, 1000, 2], 'hand=7 预算');
+  const v8h = aiPimc.computePimcValve(0, undefined, 8);
+  assert.deepStrictEqual([v8h.K, v8h.W, v8h.T_max, v8h.N_max, v8h.TOP_BRANCH], [4, 6, 35, 1000, 2], 'hand=8 预算');
+  const v12 = aiPimc.computePimcValve(0, undefined, 12);
+  assert.deepStrictEqual([v12.K, v12.W, v12.T_max, v12.N_max, v12.TOP_BRANCH], [3, 4, 25, 500, 2], '9<=hand<=14 预算');
+  assert.strictEqual(aiPimc.computePimcValve(0, undefined, 15), null, 'hand>14 无 PIMC 预算');
+  // 降级阀 30<=lag<80
+  const d5 = aiPimc.computePimcValve(40, undefined, 5);
+  assert.deepStrictEqual([d5.W, d5.T_max, d5.level], [5, 15, 1], 'lag=40 hand5 降级');
+  const d12 = aiPimc.computePimcValve(40, undefined, 12);
+  assert.deepStrictEqual([d12.W, d12.T_max, d12.level], [3, 15, 1], 'lag=40 hand12 降级 W=max(3,floor(4/2))');
+  assert.strictEqual(aiPimc.computePimcValve(80, undefined, 5), null, 'lag>=80 返回 null');
+  // maxThinkMs 收紧
+  const b8 = aiPimc.computePimcValve(0, 8, 5);
+  assert.ok(b8.T_max === 8 && b8.W <= 2, `maxThinkMs=8 收紧 T=8,W<=2，实际 ${b8.T_max}/${b8.W}`);
+  const b18 = aiPimc.computePimcValve(0, 18, 6);
+  assert.ok(b18.T_max === 18 && b18.W <= 4, `maxThinkMs=18 收紧 T=18,W<=4，实际 ${b18.T_max}/${b18.W}`);
+  const b30 = aiPimc.computePimcValve(0, 30, 7);
+  assert.ok(b30.T_max === 30 && b30.W <= 6, `maxThinkMs=30 收紧 T=30,W<=6，实际 ${b30.T_max}/${b30.W}`);
+  assert.strictEqual(aiPimc.computePimcValve(0, 0, 5), null, 'maxThinkMs<=0 返回 null');
 });
 
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

@@ -11,7 +11,10 @@ const { computeVipHint } = require('./hint-ai');
 const aiTactics = require('./ai-tactics');
 
 function getAutoBuryCards(player, gs) {
-  if (gs && gs.enableTactics !== false && player && Array.isArray(player.hand) && player.hand.length > 6) {
+  const tacticsOn = gs && gs.aiFlags && gs.aiFlags.tactics !== undefined
+    ? !!gs.aiFlags.tactics
+    : !(gs && gs.enableTactics === false);
+  if (gs && tacticsOn && player && Array.isArray(player.hand) && player.hand.length > 6) {
     try {
       const res = aiTactics.chooseOptimalBottom(player.hand, {
         trumpSuit: gs.trumpSuit,
@@ -188,7 +191,10 @@ function getHintCards(player, gs, options = {}) {
       roundPlays
     });
   } else {
-    const vipRes = computeVipHint(player, gs, options);
+    const vipOptions = { ...(options || {}) };
+    if (vipOptions.aiFlags === undefined && gs.aiFlags !== undefined) vipOptions.aiFlags = gs.aiFlags;
+    if (vipOptions._telemetry === undefined && gs._telemetry !== undefined) vipOptions._telemetry = gs._telemetry;
+    const vipRes = computeVipHint(player, gs, vipOptions);
     rawIds = vipRes.cardIds;
     analysis = vipRes.analysis || null;
   }
@@ -231,7 +237,9 @@ function evaluateBidOrCounterForBot(player, gs) {
     mySeat,
     bankerSeat: -1,
     isDealerRound: true,
-    enableBid: gs.enableBid !== undefined ? !!gs.enableBid : true
+    enableBid: gs.aiFlags && gs.aiFlags.bid !== undefined
+      ? !!gs.aiFlags.bid
+      : (gs.enableBid !== undefined ? !!gs.enableBid : true)
   });
 }
 
@@ -242,7 +250,10 @@ function evaluateBidOrCounterForBot(player, gs) {
 function shouldBotDeclareJoker(player, gs) {
   const hand = (player && Array.isArray(player.hand)) ? player.hand : [];
   if (hand.length === 0 || !gs) return false;
-  if (gs.enableBid === true) {
+  const bidEnabled = gs.aiFlags && gs.aiFlags.bid !== undefined
+    ? !!gs.aiFlags.bid
+    : gs.enableBid === true;
+  if (bidEnabled) {
     try {
       const decision = evaluateBidOrCounterForBot(player, gs);
       if (decision) {
