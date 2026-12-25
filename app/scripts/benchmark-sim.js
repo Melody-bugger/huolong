@@ -43,6 +43,7 @@ const ALL_OFF_AI_FLAGS = Object.freeze({
   tacticsBottom: false,
   tacticsBottomOptimizer: false,
   tacticsBottomSafeGuard: false,
+  tacticsMultiFollowFix: false,
   tacticsBid: false,
   tacticsLeadThrow: false,
   tacticsSmartLead: false,
@@ -67,6 +68,7 @@ function buildProductionEvalFlags(overrides = {}) {
     tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
     tacticsBottomOptimizer: DEFAULT_AI_FLAGS.tacticsBottomOptimizer !== false,
     tacticsBottomSafeGuard: DEFAULT_AI_FLAGS.tacticsBottomSafeGuard !== false,
+    tacticsMultiFollowFix: DEFAULT_AI_FLAGS.tacticsMultiFollowFix !== false,
     tacticsBid: DEFAULT_AI_FLAGS.tacticsBid !== false,
     tacticsLeadThrow: DEFAULT_AI_FLAGS.tacticsLeadThrow !== false,
     tacticsSmartLead: DEFAULT_AI_FLAGS.tacticsSmartLead !== false,
@@ -674,6 +676,7 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
         ? !!(flags.tacticsBottomOptimizer || flags.tacticsBottomCombo)
         : false,
       tacticsBottomSafeGuard: flags.tacticsBottomSafeGuard !== undefined ? !!flags.tacticsBottomSafeGuard : false,
+      tacticsMultiFollowFix: flags.tacticsMultiFollowFix !== undefined ? !!flags.tacticsMultiFollowFix : false,
       tacticsBid: flags.tacticsBid !== undefined ? !!flags.tacticsBid : (flags.enableTactics !== false),
       tacticsLeadThrow: flags.tacticsLeadThrow !== undefined ? !!flags.tacticsLeadThrow : (flags.enableTactics !== false),
       tacticsSmartLead: flags.tacticsSmartLead !== undefined ? !!flags.tacticsSmartLead : (flags.enableTactics !== false),

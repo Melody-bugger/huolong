@@ -7,6 +7,7 @@
 const aiTactics = require('./ai-tactics');
 const aiPimc = require('./ai-pimc');
 const aiPointDefense = require('./ai/point-defense');
+const aiMultiFollowFix = require('./ai/multi-follow-fix');
 const { ALGO_REGISTRY, DEFAULT_AI_FLAGS, DEFAULT_V5_WEIGHTS, MAX_ROLLOUT_CANDIDATES, MAX_THINK_MS, SEAT_TURN_ORDER, buildRemainingCardTracker, buildStage90Belief, canBeatWinner, canonicalCurrentTrick, clamp, comparePlay, compareSingleCard, countGuaranteedTricks, createSeededRng, estimateBeatProbability, evaluateTerminalPayoff, findCurrentRoundWinner, getAlgoFlags, getEffectiveSuit, getRemainingActors, getStage90Seats, groupIdenticalCards, hashPublicState, inferVoidSuits, isPartnerPlay, listSameTypeCandidates, mergeBeliefIntoMemory, pickWeightedIndex, resolveStage90Flags, resolveWeights, strictlyBeats } = require('./ai/card-utils');
 const { analyzeScoreSituation, buildPublicMemory, computeBottomVsScoreTradeoff, runPimcRollout, selectRolloutCandidates } = require('./ai/follow-strategy');
 const { solveEndgame } = require('./ai/legacy-endgame');
@@ -73,6 +74,7 @@ function computeVipHint(player, gs, options = {}) {
     tacticsBottom: stage90Switches.tacticsBottom && stage90AlgoActive,
     tacticsBottomOptimizer: stage90Switches.tacticsBottomOptimizer && stage90AlgoActive,
     tacticsBottomSafeGuard: stage90Switches.tacticsBottomSafeGuard && stage90AlgoActive,
+    tacticsMultiFollowFix: stage90Switches.tacticsMultiFollowFix && stage90AlgoActive,
     tacticsBid: stage90Switches.tacticsBid && stage90AlgoActive,
     tacticsLeadThrow,
     tacticsSmartLead,
@@ -134,9 +136,45 @@ function computeVipHint(player, gs, options = {}) {
     };
   }
 
-  const evaluated = candidates.map(cand =>
+  const tacticsMultiFollowFix = stage90Switches.tacticsMultiFollowFix && stage90AlgoActive;
+  const mffRoundPlays = Array.isArray(gs.roundPlays) ? gs.roundPlays : [];
+  const mffLeadCards = mffRoundPlays.length > 0 && mffRoundPlays[0] && Array.isArray(mffRoundPlays[0].cards) ? mffRoundPlays[0].cards : null;
+  let activeCandidates = candidates;
+  if (tacticsMultiFollowFix && enableStage90Tactics && mffLeadCards && mffLeadCards.length >= 2) {
+    const mffWinPre = findCurrentRoundWinner(mffRoundPlays, gs.trumpSuit, gs.currentLevel);
+    const mffPartnerPre = !!(mffWinPre && mffWinPre.play && isPartnerPlay(player, mffWinPre.play));
+    activeCandidates = aiMultiFollowFix.injectMinPointMultiCandidates(candidates, hand, mffRoundPlays, {
+      trumpSuit: gs.trumpSuit,
+      levelRank: gs.currentLevel,
+      leadCards: mffLeadCards,
+      currentWinnerIsPartner: mffPartnerPre
+    });
+  }
+  const evaluated = activeCandidates.map(cand =>
     evaluateCandidateAnalytically(cand, player, gs, memory, situation, remainingActors, algoVersion, W, null, stage90Eval)
   );
+  if (tacticsMultiFollowFix && enableStage90Tactics && mffLeadCards && mffLeadCards.length >= 2) {
+    const mffWin = findCurrentRoundWinner(mffRoundPlays, gs.trumpSuit, gs.currentLevel);
+    const mffPartner = !!(mffWin && mffWin.play && isPartnerPlay(player, mffWin.play));
+    const mffLeadIsTrump = mffLeadCards[0] ? (mffLeadCards[0].isJoker || mffLeadCards[0].jokerType === 'big' || mffLeadCards[0].jokerType === 'small' || getEffectiveSuit(mffLeadCards[0], gs.trumpSuit, gs.currentLevel) === '__main__') : false;
+    const mffMaxRank = mffLeadCards.reduce((m, c) => Math.max(m, (c && (c.value === 'A' ? 14 : c.value === 'K' ? 13 : 0)) || 0), 0);
+    const mffTrickPts = memory.tableScore || 0;
+    for (const item of evaluated) {
+      const pc = item.cand && item.cand.cards ? item.cand.cards : [];
+      const delta = aiMultiFollowFix.evaluateMultiFollowFixDelta(pc, {
+        trick: mffRoundPlays,
+        leadCards: mffLeadCards,
+        trumpSuit: gs.trumpSuit,
+        levelRank: gs.currentLevel,
+        leadIsTrump: mffLeadIsTrump,
+        currentWinnerIsPartner: mffPartner,
+        candidateBeatsCurrent: canBeatWinner(pc, mffLeadCards[0], mffWin, gs.trumpSuit, gs.currentLevel),
+        currentTrickPoints: mffTrickPts,
+        isHighRiskOpponentLead: mffLeadIsTrump || mffLeadCards.length >= 3 || (mffLeadCards.length === 2 && mffMaxRank >= 13)
+      });
+      if (delta !== 0) item.utility += delta;
+    }
+  }
   evaluated.sort((a, b) => b.utility - a.utility);
   if (stage90AlgoActive && stage90Switches.pointDefense) {
     const pointDefenseCtx = aiPointDefense.buildPointDefenseContext(player, gs, memory, situation, remainingActors);

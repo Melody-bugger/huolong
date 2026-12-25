@@ -429,6 +429,7 @@ function buildPureHeuristicFlags(gs, options) {
       ? !!(base.tacticsBottomOptimizer || base.tacticsBottomCombo)
       : DEFAULT_AI_FLAGS.tacticsBottomOptimizer,
     tacticsBottomSafeGuard: pick('tacticsBottomSafeGuard'),
+    tacticsMultiFollowFix: pick('tacticsMultiFollowFix'),
     tacticsBid: pick('tacticsBid'),
     tacticsLeadThrow: pick('tacticsLeadThrow'),
     tacticsSmartLead: pick('tacticsSmartLead'),

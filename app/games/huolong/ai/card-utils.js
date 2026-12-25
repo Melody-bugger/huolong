@@ -32,6 +32,7 @@ const DEFAULT_AI_FLAGS = Object.freeze({
   tacticsBottom: true,
   tacticsBottomOptimizer: false,
   tacticsBottomSafeGuard: false,
+  tacticsMultiFollowFix: true,
   tacticsBid: true,
   tacticsLeadThrow: false,
   tacticsSmartLead: false,
@@ -508,6 +509,12 @@ function resolveStage90Flags(gs, options) {
       if (options && options.tacticsBottomSafeGuard !== undefined) return !!options.tacticsBottomSafeGuard;
       if (gs && gs.tacticsBottomSafeGuard !== undefined) return !!gs.tacticsBottomSafeGuard;
       return !!DEFAULT_AI_FLAGS.tacticsBottomSafeGuard;
+    })(),
+    tacticsMultiFollowFix: (() => {
+      if (aiFlags && aiFlags.tacticsMultiFollowFix !== undefined) return !!aiFlags.tacticsMultiFollowFix;
+      if (options && options.tacticsMultiFollowFix !== undefined) return !!options.tacticsMultiFollowFix;
+      if (gs && gs.tacticsMultiFollowFix !== undefined) return !!gs.tacticsMultiFollowFix;
+      return !!DEFAULT_AI_FLAGS.tacticsMultiFollowFix;
     })(),
     tacticsBid: pickTacticsSub('tacticsBid'),
     tacticsLeadThrow: pickTacticsSub('tacticsLeadThrow'),
