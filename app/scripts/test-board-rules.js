@@ -1223,8 +1223,10 @@ const { EventEmitter } = require('events');
           clearInterval,
           requestAnimationFrame() {}
         };
+        const boardSrc = fs.readFileSync(require.resolve('../public/js/replay-board.js'), 'utf8');
         sandbox.window.window = winStub;
         vm.createContext(sandbox);
+        vm.runInContext(boardSrc, sandbox, { timeout: 1000 });
         vm.runInContext(src, sandbox, { timeout: 1000 });
         if (sandbox.window && sandbox.window.ReplayEvalUtils && typeof sandbox.window.ReplayEvalUtils === 'object') {
           replayUtils = sandbox.window.ReplayEvalUtils;
@@ -1240,7 +1242,7 @@ const { EventEmitter } = require('events');
     console.log(`  [INFO] replay.js ReplayEvalUtils ${hasFrontUtils ? '已导出，按前端实现断言' : '尚未导出（前端并行实现中），按等价纯函数断言'}`);
 
     const buildSeries = hasFrontUtils
-      ? (history) => replayUtils.buildEvalPoints(history)
+      ? (history) => JSON.parse(JSON.stringify(replayUtils.buildEvalPoints(history)))
       : (history) => {
         if (!Array.isArray(history)) return [];
         const byMove = new Map();
@@ -1293,7 +1295,7 @@ const { EventEmitter } = require('events');
         { moveCount: 2, firstSideWinrate: 65, scoreLead: 0 },
         { moveCount: 3, firstSideWinrate: 40, scoreLead: 0 }
       ]);
-      assert.deepStrictEqual(badMoves.map(p => p.moveCount), [1, 3], '前端 findBadMoves 应标出 1、3 两处恶手');
+      assert.deepStrictEqual(JSON.parse(JSON.stringify(badMoves.map(p => p.moveCount))), [1, 3], '前端 findBadMoves 应标出 1、3 两处恶手');
     }
     assert.strictEqual(isBlunder(50, 60), true, '向上波动 10% 应判定为恶手（含边界）');
     assert.strictEqual(isBlunder(50, 40), true, '向下波动 10% 也应判定为恶手');
@@ -1662,8 +1664,10 @@ const { EventEmitter } = require('events');
           matchMedia() { return { matches: false }; },
           console: { log() {}, warn() {}, error() {} }
         };
+        const boardSrc = fs.readFileSync(require.resolve('../public/js/replay-board.js'), 'utf8');
         sandbox.window.window = winStub;
         vm.createContext(sandbox);
+        vm.runInContext(boardSrc, sandbox, { timeout: 1000 });
         vm.runInContext(src, sandbox, { timeout: 1000 });
         if (sandbox.window && sandbox.window.BoardVisuals && typeof sandbox.window.BoardVisuals === 'object') {
           boardVisuals = sandbox.window.BoardVisuals;
@@ -1985,6 +1989,20 @@ const { EventEmitter } = require('events');
     // 同时验证三套目录全量扑克牌面 .webp 零 .png 残留
     const pokerPngs = walkFiles(pokersDir, ['.png']);
     assert.strictEqual(pokerPngs.length, 0, 'app/pokers 下不应残留 .png 文件: ' + pokerPngs.length);
+  });
+
+  await runAsyncTest('test_replay_html_script_order_with_board_split', async () => {
+    const replayHtmlPath = path.join(__dirname, '..', 'public', 'replay.html');
+    const html = fs.readFileSync(replayHtmlPath, 'utf8');
+    const idxBoard = html.indexOf('/js/replay-board.js');
+    const idxHuolong = html.indexOf('/js/replay-huolong.js');
+    const idxReplay = html.indexOf('/js/replay.js');
+    assert.ok(idxBoard >= 0, 'replay.html 必须引入 /js/replay-board.js');
+    assert.ok(idxHuolong >= 0, 'replay.html 必须引入 /js/replay-huolong.js');
+    assert.ok(idxReplay >= 0, 'replay.html 必须引入 /js/replay.js');
+    assert.ok(idxBoard < idxReplay, 'replay-board.js 必须位于 replay.js 之前');
+    assert.ok(idxHuolong < idxReplay, 'replay-huolong.js 必须位于 replay.js 之前');
+    assert.ok(idxBoard < idxHuolong, 'replay-board.js 应位于 replay-huolong.js 之前');
   });
 
   try { require('../shared').users.closeStore(); } catch (_) {}

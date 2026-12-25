@@ -547,7 +547,7 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
       });
       utility += s90LeadRaw * STAGE90_LEAD_TACTICS_WEIGHT;
       const throwGroups = groupIdenticalCards(cards);
-      if (throwGroups.length >= 2) {
+      if (throwGroups.length >= 2 && throwGroups.length <= 3 && (beatInfo.isMasterCard || throwGroups.some(g => g.length >= 2))) {
         utility += aiTactics.evaluateThrowRisk(throwGroups, stage90.belief, {
           trumpSuit,
           trumpRank: s90TrumpRank

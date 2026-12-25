@@ -123,11 +123,15 @@ function resetPimcRuntimeStats() {
  * 9<=hand<=14: K<=3/W=4/T=25ms/N=500 2整墩+value-net叶子 TOP_BRANCH=2
  * 降级阀: 30<=lag<80 → W=max(3,floor(W/2)),T_max=15ms; lag>=80 → null
  */
-function computePimcValve(lagMs, maxThinkMs, handLen) {
+function computePimcValve(lagMs, maxThinkMs, handLen, pimcMaxCards) {
   const lag = Number.isFinite(Number(lagMs)) ? Math.max(0, Number(lagMs)) : 0;
   const h = Number.isFinite(Number(handLen)) ? Math.max(0, Math.floor(Number(handLen))) : PIMC_MAX_HAND;
+  const cap = Number.isFinite(Number(pimcMaxCards)) && Number(pimcMaxCards) > 0 ? Math.floor(Number(pimcMaxCards)) : null;
+  if (cap !== null && h > cap) return null;
   let base;
-  if (h <= 5) {
+  if (h <= 3 && cap !== null && cap <= 3) {
+    base = { W: 10, T_max: 25, N_max: 2000, K: 6, TOP_BRANCH: 6, level: 0 };
+  } else if (h <= 5) {
     base = { W: 10, T_max: 35, N_max: 2000, K: 5, TOP_BRANCH: 3, level: 0 };
   } else if (h === 6) {
     base = { W: 8, T_max: 35, N_max: 1400, K: 4, TOP_BRANCH: 3, DEEP_BRANCH: 2, level: 0 };
@@ -949,7 +953,10 @@ function solvePimc(rawParams = {}) {
       statState.record = false;
       return null;
     }
-    if (!Array.isArray(hand) || hand.length === 0 || hand.length > PIMC_MAX_HAND) return null;
+    const pimcMaxCards = Number.isFinite(Number(pickParam(rawParams, 'pimcMaxCards')))
+    ? Math.floor(Number(pickParam(rawParams, 'pimcMaxCards')))
+    : PIMC_MAX_HAND;
+  if (!Array.isArray(hand) || hand.length === 0 || hand.length > pimcMaxCards) return null;
     const legalPlaysRaw = pickParam(params, 'legalPlays');
     // 短路1：仅 1 个合法出牌（无候选）直接跳过
     if (!Array.isArray(legalPlaysRaw) || legalPlaysRaw.length < 2) {
@@ -965,7 +972,7 @@ function solvePimc(rawParams = {}) {
 
     const lagMs = pickParam(params, 'eventLoopLagMs');
     const maxThinkMs = pickParam(params, 'maxThinkMs');
-    const valve = computePimcValve(lagMs, maxThinkMs, hand.length);
+    const valve = computePimcValve(lagMs, maxThinkMs, hand.length, pimcMaxCards);
     if (!valve) return null;
 
     const belief = params.belief;

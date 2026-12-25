@@ -48,9 +48,12 @@ function resolveThresholds(input) {
 }
 
 /**
- * 阶梯门槛紧迫度：1.0 = 基准；120 分线附近最高 1.9；非 120 线最高 1.45；剩余分数不足以够线时 0.40（放弃拼分/保底）
+ * Stage 95 温和临界门槛保护（1.0 = 基准）：
+ * - trickPoints>=10（或最后一手保底）且 idleScore ∈ [95,115] ∪ [135,155] → 1.25
+ * - idleScore>=120 且 unseenPoints+40 < nextThreshold-idleScore → 0.75
+ * - 其余严格返回 1.00
  */
-function calcThresholdUrgency(idleScore, remainingUnseenPoints, thresholds) {
+function calcThresholdUrgency(idleScore, remainingUnseenPoints, thresholds, extra) {
   const score = Number.isFinite(Number(idleScore)) ? Number(idleScore) : 0;
   const remaining = Number.isFinite(Number(remainingUnseenPoints)) ? Math.max(0, Number(remainingUnseenPoints)) : 0;
   const ts = resolveThresholds(thresholds);
@@ -60,6 +63,14 @@ function calcThresholdUrgency(idleScore, remainingUnseenPoints, thresholds) {
   }
   if (nextT === null) nextT = ts[ts.length - 1] + 40;
   const gap = nextT - score;
+  if (extra && typeof extra === 'object') {
+    const trickPoints = Number.isFinite(Number(extra.trickPoints)) ? Number(extra.trickPoints) : 0;
+    const isLastPlay = Boolean(extra.isLastPlay);
+    const inCriticalBand = (score >= 95 && score <= 115) || (score >= 135 && score <= 155);
+    if ((trickPoints >= 10 || isLastPlay) && inCriticalBand) return 1.25;
+    if (score >= 120 && remaining + 40 < gap) return 0.75;
+    return 1.0;
+  }
   if (gap > remaining + 40) return 0.40;
   if (nextT === 120 && gap <= 40) return 1.0 + 0.9 * (1 - gap / 40);
   if (nextT !== 120 && gap <= 25) return 1.0 + 0.45 * (1 - gap / 25);

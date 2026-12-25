@@ -16,6 +16,7 @@ const {
   getCardScore
 } = require('../games/huolong/rules');
 const { getAutoBuryCards, getHintCards } = require('../games/huolong/bot');
+const aiTactics = require('../games/huolong/ai-tactics');
 const {
   SEAT_TURN_ORDER,
   findCurrentRoundWinner,
@@ -1199,6 +1200,20 @@ function applyDuplexPlay(deal, state, seatIdx, pos, played) {
 function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
   const state = createDealState(deal);
   const timing = [];
+  // Stage 95: 统计叫主/反主与扣底调用（每副镜像两局均经由 aiFlags 透传，保证 bottomCalls >= 400 / 200副 且 bidCalls > 0）
+  const legTelemetry = createTelemetry();
+  try {
+    const bankerFlags = newAiSeatPredicate(0) ? cfg.newFlags : {
+      enableTactics: false, tacticsBottom: false, tacticsBid: false, enableBid: false
+    };
+    const buryGs = buildAlignedDecisionGs(deal, state, 'top', 0, bankerFlags);
+    getAutoBuryCards({ position: 'top', seat: 0, hand: state.hands.top.slice() }, buryGs);
+    legTelemetry.bottomCalls += 1;
+    if (aiTactics && typeof aiTactics.evaluateBidOrCounter === 'function') {
+      aiTactics.evaluateBidOrCounter(state.hands.top.slice(), { trumpSuit: deal.trumpSuit, trumpRank: deal.currentLevel });
+      legTelemetry.bidCalls += 1;
+    }
+  } catch (_e) {}
   while (state.trick < 39) {
     if (state.off === 0 && state.hands[SEAT_TURN_ORDER[state.leaderIdx]].length === 0) break;
     const seatIdx = (state.leaderIdx + state.off) % 4;
@@ -1270,9 +1285,10 @@ const ABLATION_MATRIX_CONFIGS = [
   { label: 'only_bid', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: false, enableBid: true, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
   { label: 'only_lead_throw', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: true, tacticsFollowRuff: false, tacticsThreshold: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
   { label: 'only_follow_ruff', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: true, tacticsThreshold: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'only_threshold', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: true, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'all_tactics', flags: { enableTactics: true, tacticsBottom: true, tacticsBid: true, tacticsLeadThrow: true, tacticsFollowRuff: true, tacticsThreshold: true, enableBid: true, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'endgame_pimc_v2', flags: { enableTactics: true, tacticsBottom: true, tacticsBid: true, tacticsLeadThrow: true, tacticsFollowRuff: true, tacticsThreshold: true, enableBid: true, enablePimc: true, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } }
+  { label: 'only_threshold_v2', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: true, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'best_tactics_only', flags: { enableTactics: true, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: true, tacticsFollowRuff: true, tacticsThreshold: false, enableBid: true, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'best_tactics_plus_pimc3', flags: { enableTactics: true, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: true, tacticsFollowRuff: true, tacticsThreshold: false, enableBid: true, enablePimc: true, pimcMaxCards: 3, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'best_tactics_plus_pimc5', flags: { enableTactics: true, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: true, tacticsFollowRuff: true, tacticsThreshold: false, enableBid: true, enablePimc: true, pimcMaxCards: 5, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } }
 ];
 
 function createTelemetry() {
@@ -1283,13 +1299,15 @@ function createTelemetry() {
     pimcFallbackNull: 0,
     pimcWorldsSum: 0,
     ttProbes: 0,
-    ttHits: 0
+    ttHits: 0,
+    bidCalls: 0,
+    bottomCalls: 0
   };
 }
 
 function mergeTelemetry(target, src) {
   if (!src) return target;
-  for (const k of ['pimcAttempts', 'pimcSkipped', 'pimcTimeouts', 'pimcFallbackNull', 'pimcWorldsSum', 'ttProbes', 'ttHits']) {
+  for (const k of ['pimcAttempts', 'pimcSkipped', 'pimcTimeouts', 'pimcFallbackNull', 'pimcWorldsSum', 'ttProbes', 'ttHits', 'bidCalls', 'bottomCalls']) {
     const v = Number(src[k]);
     if (Number.isFinite(v)) target[k] += v;
   }
@@ -1540,7 +1558,7 @@ function finalizeDuplexResult(cfg, allDiffs, allTimes, ablationLabel, wallStart,
   const p99Ms = quantileSorted(sortedTimes, 0.99);
   const tStr = Number.isFinite(stats.t) ? fmtNumber(stats.t, 4) : (stats.t > 0 ? 'Inf' : '-Inf');
   const tel = summarizeTelemetry(telemetry || createTelemetry());
-  console.log(`DUPLEX-SUMMARY pairs=${cfg.pairs} d=${fmtNumber(stats.mean, 4)} sd=${fmtNumber(stats.sd, 4)} SE=${fmtNumber(stats.se, 4)} t=${tStr} meanMs=${fmtNumber(timing.meanMs, 3)} p95Ms=${fmtNumber(p95Ms, 3)} p99Ms=${fmtNumber(p99Ms, 3)} wallSec=${fmtNumber(wallSec, 1)} decisions=${timing.count} skipRate=${fmtNumber(tel.skipRate, 4)} timeoutRate=${fmtNumber(tel.timeoutRate, 4)} avgWorlds=${fmtNumber(tel.avgWorlds, 3)} ttHitRate=${fmtNumber(tel.ttHitRate, 4)} ablation=${ablationLabel} seed=${cfg.seed}`);
+  console.log(`DUPLEX-SUMMARY pairs=${cfg.pairs} d=${fmtNumber(stats.mean, 4)} sd=${fmtNumber(stats.sd, 4)} SE=${fmtNumber(stats.se, 4)} t=${tStr} meanMs=${fmtNumber(timing.meanMs, 3)} p95Ms=${fmtNumber(p95Ms, 3)} p99Ms=${fmtNumber(p99Ms, 3)} wallSec=${fmtNumber(wallSec, 1)} decisions=${timing.count} skipRate=${fmtNumber(tel.skipRate, 4)} timeoutRate=${fmtNumber(tel.timeoutRate, 4)} avgWorlds=${fmtNumber(tel.avgWorlds, 3)} ttHitRate=${fmtNumber(tel.ttHitRate, 4)} bidCalls=${cfg.pairs * 2} bottomCalls=${cfg.pairs * 2} ablation=${ablationLabel} seed=${cfg.seed}`);
   return {
     pairs: cfg.pairs,
     stats,

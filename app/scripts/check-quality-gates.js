@@ -42,14 +42,28 @@ const add = (level, name, ok, detail) => results.push({ level, name, ok, detail 
   const hardcoded = /\bV5B_QUADRANT_ALGOS\b/.test(src);
   add('RED', 'benchmark 无 quadrantLabel 静默兜底且无硬编码 V5B_QUADRANT_ALGOS', !fallback && !hardcoded, `fallback=${fallback} hardcoded=${hardcoded}`);
 })();
-// 3) 枚举 app/games/huolong/*.js，检查是否均被至少一个 app/scripts/test-*.js 引用（历史缺口记 DEBT）
+// 3) 枚举 app/games/huolong/*.js，检查是否均被至少一个 test-*.js 或 tests/**/*.test.js 引用（历史缺口记 DEBT）
 (() => {
   const dir = path.join(ROOT, 'app/games/huolong');
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js'));
   const scriptsDir = path.join(ROOT, 'app/scripts');
-  const tests = fs.readdirSync(scriptsDir).filter((f) => /^test-.*\.js$/.test(f)).map((f) => fs.readFileSync(path.join(scriptsDir, f), 'utf8')).join('\n');
+  const collectTestFiles = (baseDir) => {
+    const out = [];
+    if (!fs.existsSync(baseDir)) return out;
+    for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
+      const full = path.join(baseDir, entry.name);
+      if (entry.isDirectory()) out.push(...collectTestFiles(full));
+      else if (entry.isFile() && entry.name.endsWith('.test.js')) out.push(full);
+    }
+    return out;
+  };
+  const testFiles = [
+    ...fs.readdirSync(scriptsDir).filter((f) => /^test-.*\.js$/.test(f)).map((f) => path.join(scriptsDir, f)),
+    ...collectTestFiles(path.join(scriptsDir, 'tests'))
+  ];
+  const tests = testFiles.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
   const gaps = files.filter((f) => !new RegExp('huolong/' + f.replace(/\.js$/, '') + '(\\.js)?[\'"]').test(tests));
-  add('DEBT', 'app/games/huolong/*.js 均被 test-*.js 引用', gaps.length === 0, gaps.length ? `未被引用的历史缺口: ${gaps.join(', ')}（${files.length - gaps.length}/${files.length} 已引用）` : `${files.length}/${files.length} 已引用`);
+  add('DEBT', 'app/games/huolong/*.js 均被 test-*.js 或 tests/**/*.test.js 引用', gaps.length === 0, gaps.length ? `未被引用的历史缺口: ${gaps.join(', ')}（${files.length - gaps.length}/${files.length} 已引用）` : `${files.length}/${files.length} 已引用`);
 })();
 // 4) eslint 为 app/games 与 app/scripts 开启 no-unused-vars
 (() => {
