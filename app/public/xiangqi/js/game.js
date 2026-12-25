@@ -878,8 +878,63 @@ function applyState(state, roomInfo) {
     const evalInfo = state && state.lastEval;
     boardPanels.updateEval(evalInfo ? evalInfo.firstSideWinrate : null, true);
   }
+  updateCnMoveHint(state);
   scheduleAutoAnalysisForState(state);
 }
+
+// Stage 93 Task 3.3: 中文棋型/招法提示（仅人机或观战模式启用；人人对局严禁泄露）
+let _cnHintPrevBoard = null;
+let _cnHintPrevEval = null;
+let _cnHintLastMoveCount = -1;
+function cloneCnHintBoard(board) {
+  return Array.isArray(board) ? board.map(r => (Array.isArray(r) ? r.slice() : r)) : null;
+}
+function updateCnMoveHint(state) {
+  const host = document.getElementById('statusBar');
+  if (!host) return;
+  let pill = document.getElementById('moveHintCnBar');
+  const allowed = !!(isSpectatingNow() || hasBotInGame());
+  if (!allowed || !state || !state.lastMove || typeof describeMoveHint !== 'function') {
+    if (pill) pill.classList.add('hidden');
+    _cnHintPrevBoard = state ? cloneCnHintBoard(state.board) : null;
+    _cnHintPrevEval = null;
+    _cnHintLastMoveCount = getGameMoveCount(state);
+    return;
+  }
+  const curCount = getGameMoveCount(state);
+  const evalObj = state.lastEval && typeof state.lastEval === 'object' ? state.lastEval : null;
+  const currEval = evalObj && typeof evalObj.firstSideWinrate === 'number' && Number.isFinite(evalObj.firstSideWinrate) ? evalObj.firstSideWinrate : null;
+  if (curCount !== _cnHintLastMoveCount) {
+    const moveObj = Object.assign({}, state.lastMove);
+    const hasEvalPair = (typeof _cnHintPrevEval === 'number' && Number.isFinite(_cnHintPrevEval) && currEval !== null);
+    const movedColor = (moveObj.color === 1 || moveObj.color === 2) ? moveObj.color : (curCount % 2 === 1 ? 1 : 2);
+    const isFirstMover = movedColor === 1;
+    const hint = describeMoveHint({
+      gameType: 'xiangqi',
+      boardBefore: _cnHintPrevBoard,
+      boardAfter: state.board,
+      move: moveObj,
+      prevEval: hasEvalPair ? (isFirstMover ? _cnHintPrevEval : 100 - _cnHintPrevEval) : null,
+      currEval: hasEvalPair ? (isFirstMover ? currEval : 100 - currEval) : null
+    });
+    _cnHintPrevBoard = cloneCnHintBoard(state.board);
+    _cnHintPrevEval = currEval;
+    _cnHintLastMoveCount = curCount;
+    if (!hint || !hint.label) {
+      if (pill) pill.classList.add('hidden');
+      return;
+    }
+    if (!pill) {
+      pill = document.createElement('span');
+      pill.id = 'moveHintCnBar';
+      pill.className = 'move-hint-cn';
+      host.insertAdjacentElement('afterend', pill);
+    }
+    pill.className = 'move-hint-cn sev-' + (hint.severity || 'normal');
+    pill.textContent = hint.detail ? (hint.label + ' · ' + hint.detail) : hint.label;
+  }
+}
+
 
 function updateStatus() {
   if (!gameState) return;

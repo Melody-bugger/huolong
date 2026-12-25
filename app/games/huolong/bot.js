@@ -9,6 +9,7 @@ const {
 } = require('./rules');
 const { computeVipHint } = require('./hint-ai');
 const aiTactics = require('./ai-tactics');
+const aiWorkerPool = require('./ai-worker-pool');
 
 function getAutoBuryCards(player, gs) {
   const tacticsOn = gs && gs.aiFlags && gs.aiFlags.tactics !== undefined
@@ -338,11 +339,181 @@ function getAutoJokerClaimCount(player, gs, ctx = {}) {
   return trumpCount >= 9 ? 1 : 0;
 }
 
+// ===================== Stage 93：线程池异步调用 + 防串台 + 主线程兜底 =====================
+
+function resolveMetaSeat(meta, player) {
+  if (meta && meta.expectedSeat !== undefined && meta.expectedSeat !== null) return Number(meta.expectedSeat);
+  if (meta && meta.playerIdx !== undefined && meta.playerIdx !== null) return Number(meta.playerIdx);
+  if (player && player.seat !== undefined && player.seat !== null) return Number(player.seat);
+  if (player && player.position) {
+    const order = ['top', 'left', 'bottom', 'right'];
+    const idx = order.indexOf(player.position);
+    if (idx >= 0) return idx;
+  }
+  return null;
+}
+
+function captureExpected(meta, player, _gs) {
+  const m = meta || {};
+  const room = m.room || null;
+  const expectedGameId = m.expectedGameId !== undefined ? m.expectedGameId : (room ? room.gameId : undefined);
+  const expectedTurnSeq = m.expectedTurnSeq !== undefined ? m.expectedTurnSeq : (room ? room.turnSeq : undefined);
+  const expectedSeat = resolveMetaSeat(m, player);
+  if (m.expectedGameId === undefined && m.expectedTurnSeq === undefined && m.expectedSeat === undefined && expectedGameId === undefined && expectedTurnSeq === undefined && expectedSeat === null) {
+    return null;
+  }
+  return { expectedGameId, expectedTurnSeq, expectedSeat, room, playerIdx: m.playerIdx, roomId: m.roomId };
+}
+
+function isResultStale(expected, meta) {
+  if (!expected) return false;
+  const m = meta || {};
+  if (typeof m.isCurrent === 'function') {
+    try {
+      if (!m.isCurrent()) return true;
+    } catch (_e) {
+      return true;
+    }
+  }
+  const room = expected.room || m.room;
+  if (!room) return false;
+  if (expected.expectedGameId !== undefined && room.gameId !== undefined && room.gameId !== expected.expectedGameId) return true;
+  if (expected.expectedTurnSeq !== undefined && room.turnSeq !== undefined && room.turnSeq !== expected.expectedTurnSeq) return true;
+  const gs = room.gameState;
+  if (gs && gs.phase !== undefined && gs.phase !== 'playing') return true;
+  if (expected.expectedSeat !== null && expected.expectedSeat !== undefined && gs) {
+    if (gs.currentTurn !== undefined && gs.currentTurn !== null && Number(gs.currentTurn) !== Number(expected.expectedSeat)) return true;
+  }
+  const players = room.players;
+  if (Array.isArray(players) && expected.expectedSeat !== null && expected.expectedSeat !== undefined) {
+    if (expected.expectedSeat < 0 || expected.expectedSeat >= players.length) return true;
+  }
+  return false;
+}
+
+function stripNonSerializableOptions(options) {
+  const src = options && typeof options === 'object' ? options : {};
+  const out = {};
+  for (const key of Object.keys(src)) {
+    if (key === 'meta' || key === 'room' || key === 'ws' || key === 'isCurrent' || key === 'buildHintGs' || key === 'hintGs') continue;
+    out[key] = src[key];
+  }
+  return out;
+}
+
+function buildPureHeuristicFlags(gs, options) {
+  const base = (options && options.aiFlags) || (gs && gs.aiFlags) || {};
+  return {
+    tactics: base.tactics !== undefined ? !!base.tactics : true,
+    bid: base.bid !== undefined ? !!base.bid : true,
+    bayesian: base.bayesian !== undefined ? !!base.bayesian : true,
+    equivTt: base.equivTt !== undefined ? !!base.equivTt : true,
+    endgamePimc: false,
+    midPimc: false
+  };
+}
+
+function syncFallbackHint(player, gs, options, reason) {
+  const opts = stripNonSerializableOptions(options);
+  opts.aiFlags = buildPureHeuristicFlags(gs, options);
+  opts.eventLoopLagMs = 0;
+  try {
+    const res = getHintCards(player, gs, opts);
+    return { ...res, fallback: true, fallbackReason: reason || 'degraded' };
+  } catch (_e) {
+    try {
+      const ids = getAutoPlayCards(player, gs);
+      return { cardIds: Array.isArray(ids) ? ids : [], strategy: 'basic', analysis: null, fallback: true, fallbackReason: 'fallback_error' };
+    } catch (_e2) {
+      return { cardIds: [], strategy: 'basic', analysis: null, fallback: true, fallbackReason: 'fallback_error' };
+    }
+  }
+}
+
+/**
+ * 异步出牌决策（线程池）：options 为原 getHintCards options；meta 可传
+ * { room, roomId, playerIdx, expectedGameId, expectedTurnSeq, expectedSeat, isCurrent } 用于回包防串台校验。
+ * 返回与原 getHintCards 同构；降级/兜底时附 fallback:true；回包过期时返回 empty + stale:true 由调用方丢弃。
+ */
+async function getHintCardsAsync(player, gs, options = {}, meta = {}) {
+  const expected = captureExpected(meta, player, gs);
+  const workerOptions = stripNonSerializableOptions(options);
+  workerOptions.eventLoopLagMs = 0;
+  const payload = {
+    player: { position: player && player.position, seat: player && player.seat, hand: player && player.hand },
+    gs: { ...(gs || {}), eventLoopLagMs: 0 },
+    options: workerOptions
+  };
+  let result;
+  try {
+    result = await aiWorkerPool.requestAiDecision({ type: 'play', payload }, {
+      timeoutMs: Number.isFinite(Number(options && options.timeoutMs)) ? Number(options.timeoutMs) : 1500,
+      poolSize: options && options.poolSize
+    });
+  } catch (err) {
+    return syncFallbackHint(player, gs, options, err && err.message ? err.message : String(err));
+  }
+  if (!result || result.degraded) {
+    return syncFallbackHint(player, gs, options, result && result.reason ? result.reason : 'degraded');
+  }
+  if (isResultStale(expected, meta)) {
+    return { cardIds: [], strategy: 'vip', analysis: null, stale: true, discarded: true };
+  }
+  return result;
+}
+
+async function getAutoBuryCardsAsync(player, gs, meta = {}) {
+  const expected = captureExpected(meta, player, gs);
+  let result;
+  try {
+    result = await aiWorkerPool.requestAiDecision({ type: 'bottom', payload: { player, gs: gs || {} } }, {
+      timeoutMs: Number(meta && meta.timeoutMs) > 0 ? Number(meta.timeoutMs) : 1500,
+      poolSize: meta && meta.poolSize
+    });
+  } catch (_err) {
+    return getAutoBuryCards(player, gs);
+  }
+  if (!result || result.degraded) return getAutoBuryCards(player, gs);
+  if (isResultStale(expected, meta)) return [];
+  return result;
+}
+
+async function evaluateBidOrCounterForBotAsync(player, gs, meta = {}) {
+  const expected = captureExpected(meta, player, gs);
+  let result;
+  try {
+    result = await aiWorkerPool.requestAiDecision({ type: 'bid', payload: { player, gs: gs || {}, mode: meta && meta.mode } }, {
+      timeoutMs: Number(meta && meta.timeoutMs) > 0 ? Number(meta.timeoutMs) : 1500,
+      poolSize: meta && meta.poolSize
+    });
+  } catch (_err) {
+    return evaluateBidOrCounterForBot(player, gs);
+  }
+  if (!result || result.degraded) return evaluateBidOrCounterForBot(player, gs);
+  if (isResultStale(expected, meta)) return null;
+  return result;
+}
+
+async function shouldBotDeclareJokerAsync(player, gs, meta = {}) {
+  const res = await evaluateBidOrCounterForBotAsync(player, gs, { ...(meta || {}), mode: 'declare' });
+  if (res && typeof res === 'object' && res.declare !== undefined) return !!res.declare;
+  if (res && typeof res === 'object' && typeof res.action === 'string') {
+    return res.action === 'bid' || res.action === 'strengthen' || res.action === 'counter';
+  }
+  return shouldBotDeclareJoker(player, gs);
+}
+
 module.exports = {
   getAutoBuryCards,
   getAutoPlayCards,
   getHintCards,
   shouldBotDeclareJoker,
   evaluateBidOrCounterForBot,
-  getAutoJokerClaimCount
+  getAutoJokerClaimCount,
+  getHintCardsAsync,
+  getAutoBuryCardsAsync,
+  evaluateBidOrCounterForBotAsync,
+  shouldBotDeclareJokerAsync,
+  isResultStale,
+  syncFallbackHint
 };

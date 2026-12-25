@@ -693,8 +693,15 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
       if (r.moves_json) {
         try {
           const parsed = JSON.parse(r.moves_json);
-          if (parsed && Array.isArray(parsed.moves) && parsed.moves.length > 0) {
-            replay = parsed;
+          if (parsed) {
+            // 三棋格式：{moves: [...]}
+            if (Array.isArray(parsed.moves) && parsed.moves.length > 0) {
+              replay = parsed;
+            }
+            // 攉龙格式：{version: 1, tricks: [...]}
+            else if (parsed.version === 1 && Array.isArray(parsed.tricks)) {
+              replay = parsed;
+            }
           }
         } catch (_) {}
       }
@@ -737,6 +744,9 @@ function createSqliteStore({ dbFile = process.env.DB_FILE || DEFAULT_DB_FILE } =
             if (parsed && Array.isArray(parsed.moves) && parsed.moves.length > 0) {
               hasReplay = true;
               moveCount = parsed.moves.length;
+            } else if (parsed && parsed.version === 1 && Array.isArray(parsed.tricks)) {
+              hasReplay = true;
+              moveCount = parsed.tricks.length;
             }
           } catch (_) {}
         }

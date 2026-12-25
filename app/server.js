@@ -672,6 +672,109 @@ if (gamesMap.xiangqi && engineRefs.pikafish) {
   });
 }
 
+// ===================== 攉龙复盘 AI 点评（Stage 93 任务 2） =====================
+const HUOLONG_ANALYZE_MIN_INTERVAL_MS = 500;
+const huolongAnalyzeLastAt = new Map();
+
+function takeHuolongAnalyzeSlot(key) {
+  const now = Date.now();
+  const k = String(key || '');
+  const last = huolongAnalyzeLastAt.get(k);
+  if (last !== undefined && now - last < HUOLONG_ANALYZE_MIN_INTERVAL_MS) return false;
+  huolongAnalyzeLastAt.set(k, now);
+  if (huolongAnalyzeLastAt.size > 500) {
+    for (const [itemKey, ts] of huolongAnalyzeLastAt.entries()) {
+      if (now - ts >= HUOLONG_ANALYZE_MIN_INTERVAL_MS) huolongAnalyzeLastAt.delete(itemKey);
+    }
+  }
+  return true;
+}
+
+if (gamesMap.huolong) {
+  app.post('/api/huolong/analyze', jsonDefault, (req, res) => {
+    const sess = auth.getSession(req);
+    if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
+
+    const { replayId, mode, seat, trickIndex, playIndex } = req.body || {};
+
+    // 参数校验
+    if (!Number.isInteger(replayId) || replayId <= 0) {
+      return res.status(400).json({ ok: false, message: 'replayId 必须为正整数' });
+    }
+    if (mode !== 'step' && mode !== 'summary') {
+      return res.status(400).json({ ok: false, message: 'mode 必须为 step 或 summary' });
+    }
+    if (!Number.isInteger(seat) || seat < 0 || seat > 3) {
+      return res.status(400).json({ ok: false, message: 'seat 必须为 0-3' });
+    }
+    if (mode === 'step') {
+      if (!Number.isInteger(trickIndex) || trickIndex < 0) {
+        return res.status(400).json({ ok: false, message: 'step 模式需要 trickIndex' });
+      }
+      if (!Number.isInteger(playIndex) || playIndex < 0) {
+        return res.status(400).json({ ok: false, message: 'step 模式需要 playIndex' });
+      }
+    }
+
+    // 频率限制
+    if (!takeHuolongAnalyzeSlot(sess.username || sess.token)) {
+      return res.status(429).json({ ok: false, message: '分析过于频繁，请稍后再试' });
+    }
+
+    // 从数据库读取对局记录并校验参与方/超级管理员权限（对齐 GET /api/records/:id/replay）
+    let match = null;
+    try {
+      match = users.getMatchRecordById(replayId);
+    } catch (err) {
+      console.error('[huolong/analyze] 读取复盘失败:', err.message || err);
+    }
+    if (!match || match.game !== 'huolong' || !match.replay) {
+      return res.status(404).json({ ok: false, message: '复盘不存在或尚未结束' });
+    }
+    const isParticipant = (Array.isArray(match.players) ? match.players : []).some(p => {
+      if (typeof p === 'string') return p === sess.username;
+      return !!(p && !p.isBot && p.name === sess.username);
+    });
+    if (!isParticipant && !users.userIsSuperAdmin(sess.username)) {
+      return res.status(403).json({ ok: false, message: '无权分析该局复盘' });
+    }
+    const replayData = match.replay;
+
+    // 尝试加载 ai-review 模块（可能尚未就绪）
+    let aiReview = null;
+    try {
+      aiReview = require('./games/huolong/ai-review');
+    } catch (_) {
+      // ai-review.js 尚未创建
+    }
+    if (!aiReview) {
+      return res.status(503).json({ ok: false, message: 'AI 点评服务尚未就绪' });
+    }
+
+    // 调用分析
+    try {
+      let result;
+      if (mode === 'step') {
+        result = aiReview.analyzeStep({
+          replayData,
+          seat,
+          trickIndex,
+          playIndex
+        });
+      } else {
+        result = aiReview.analyzeSummary({
+          replayData,
+          seat
+        });
+      }
+      return res.json({ ok: true, ...result });
+    } catch (err) {
+      console.error('[huolong/analyze] 分析失败:', err.message || err);
+      return res.status(500).json({ ok: false, message: '分析失败' });
+    }
+  });
+}
+
 app.post('/api/reconnectState', (req, res) => {
   const sess = auth.getSession(req);
   if (!sess) return res.status(401).json({ ok: false, message: '未登录' });

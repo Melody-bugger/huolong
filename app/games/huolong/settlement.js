@@ -23,7 +23,8 @@ function createSettlementHandlers(ctx) {
     mapPlayersForClient,
     clearPlayTurnTimer,
     schedulePlayTurnTimer,
-    executeAutoPlay
+    executeAutoPlay,
+    replayStore  // Stage 93: 复盘存储模块（可选）
   } = ctx;
 
   function endRound(room, roomId) {
@@ -117,6 +118,24 @@ function createSettlementHandlers(ctx) {
       playerScoreCards: gs.playerScoreCards,
       plays: roundPlays.map(p => ({ playerIndex: p.playerIndex, playerName: p.playerName, cards: p.cards, position: p.position }))
     });
+
+    // Stage 93: 追加墩快照到复盘记录
+    if (replayStore && gs._replayRecord) {
+      try {
+        const trickIndex = (gs._replayTrickCount || 0);
+        gs._replayTrickCount = trickIndex + 1;
+        replayStore.appendTrick(gs._replayRecord, {
+          index: trickIndex,
+          leader: roundPlays[0].playerIndex,
+          plays: roundPlays.map(p => ({ seat: p.playerIndex, cards: p.cards })),
+          winner: winner,
+          trickPoints: roundScore,
+          idleScoreAfter: gs.idleScore
+        });
+      } catch (err) {
+        console.error('[replay] appendTrick 失败:', err.message || err);
+      }
+    }
 
     if (room.players[0].hand.length === 0) {
       setTimeout(() => {
@@ -244,6 +263,8 @@ function createSettlementHandlers(ctx) {
     per.isFirstGame = false;
     if (gs.trumpSuit) per.trumpSuit = gs.trumpSuit;
 
+    // Stage 93: 单次写入 match_records，保留真实 scoreChanges/isPractice 并合并 Stage 93 复盘数据
+    let replayId = null;
     try {
       const humanCount = room.players.filter(p => p && p.name && !p.isBot).length;
       const isPracticeMatch = humanCount < 4; // 含任意 AI 补位/陪练即为练习局，不计积分防刷分
@@ -264,45 +285,73 @@ function createSettlementHandlers(ctx) {
           }
         });
       }
+
+      let stage93ReplayData = null;
+      if (gs._replayRecord && gs._replayRecord._replayData) {
+        try {
+          gs._replayRecord._replayData.settlement = {
+            idleScore: Number(idleScore) || 0,
+            bottomPoints: Number(bottomScore) || 0,
+            bottomMult: kouDi ? 2 : 1, // 抠底翻倍，未抠底为1
+            bankerWin: result === 'banker',
+            levelDelta: Number(levelUp) || 0
+          };
+          stage93ReplayData = gs._replayRecord._replayData;
+        } finally {
+          delete gs._replayRecord._replayData;
+          delete gs._replayRecord.createdAt;
+        }
+      }
+
       if (typeof userStore.recordMatch === 'function') {
-        const replayMoves = (Array.isArray(gs.playedHistory) ? gs.playedHistory : []).map(h => ({
-          playerIndex: h.playerIndex,
-          position: h.position || '',
-          leadSuit: h.leadSuit || '',
-          leadIsMain: !!h.leadIsMain,
-          leadCount: Number(h.leadCount) || 0,
-          cards: (Array.isArray(h.cards) ? h.cards : []).map(c => ({
-            suit: c.suit,
-            value: c.value,
-            score: Number(c.score) || 0,
-            isJoker: !!c.isJoker,
-            jokerType: c.jokerType || null
-          }))
-        }));
-        const moves = replayMoves.length > 0
-          ? {
-              v: 1,
-              game: GAME,
-              trumpSuit: gs.trumpSuit || '',
-              currentLevel: gs.currentLevel || '',
-              moves: replayMoves
-            }
-          : null;
-        userStore.recordMatch({
-          game: GAME,
-          roomId,
-          winner: result === 'idle' ? 'idle' : 'banker',
-          players: room.players.map((p, idx) => ({
-            name: p.name,
-            position: p.position,
-            isBot: !!p.isBot,
-            team: getTeamOfPlayer(room, idx),
-            isBanker: idx === bankerIdx
-          })),
-          scoreChanges,
-          moves,
-          isPractice: isPracticeMatch
-        });
+        let moves = stage93ReplayData;
+        if (!moves) {
+          const replayMoves = (Array.isArray(gs.playedHistory) ? gs.playedHistory : []).map(h => ({
+            playerIndex: h.playerIndex,
+            position: h.position || '',
+            leadSuit: h.leadSuit || '',
+            leadIsMain: !!h.leadIsMain,
+            leadCount: Number(h.leadCount) || 0,
+            cards: (Array.isArray(h.cards) ? h.cards : []).map(c => ({
+              suit: c.suit,
+              value: c.value,
+              score: Number(c.score) || 0,
+              isJoker: !!c.isJoker,
+              jokerType: c.jokerType || null
+            }))
+          }));
+          moves = replayMoves.length > 0
+            ? {
+                v: 1,
+                game: GAME,
+                trumpSuit: gs.trumpSuit || '',
+                currentLevel: gs.currentLevel || '',
+                moves: replayMoves
+              }
+            : null;
+        }
+        try {
+          const savedId = userStore.recordMatch({
+            game: GAME,
+            roomId,
+            winner: result === 'idle' ? 'idle' : 'banker',
+            players: room.players.map((p, idx) => ({
+              name: p.name,
+              position: p.position,
+              isBot: !!p.isBot,
+              team: getTeamOfPlayer(room, idx),
+              isBanker: idx === bankerIdx
+            })),
+            scoreChanges,
+            moves,
+            isPractice: isPracticeMatch
+          });
+          if (moves && savedId != null && savedId > 0) {
+            replayId = savedId;
+          }
+        } catch (err) {
+          console.error('[replay] 单次写入 match_records 失败:', err.message || err);
+        }
       }
       if (typeof userStore.checkMatchAchievements === 'function') {
         room.players.forEach((p, idx) => {
@@ -372,7 +421,8 @@ function createSettlementHandlers(ctx) {
       idleTeamId,
       bankerIndex: bankerIdx,
       persistent: per,
-      players: mapPlayersForClient(room)
+      players: mapPlayersForClient(room),
+      replayId: replayId  // Stage 93: 复盘 ID（null 表示复盘未保存）
     });
 
     broadcastRoomList();

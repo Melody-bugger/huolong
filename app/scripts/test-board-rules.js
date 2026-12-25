@@ -1853,6 +1853,140 @@ const { EventEmitter } = require('events');
     assert.strictEqual(validateXiangqi({ board: makeBoard(), currentColor: 3 }).ok, false);
   });
 
+  await runAsyncTest('test_board_hints_cn_no_fake_eval', async () => {
+    const { describeMoveHint } = require('../public/js/board-hints-cn.js');
+    assert.strictEqual(typeof describeMoveHint, 'function', '应导出 describeMoveHint');
+
+    // 1. 围棋：天元/星位/提子/弃手；null eval 绝不出现百分比或胜率
+    const goTy = describeMoveHint({ gameType: 'go', move: { row: 9, col: 9, color: 1 }, prevEval: null, currEval: null });
+    assert.strictEqual(goTy.label, '天元');
+    assert.ok(!/%|胜率/.test(goTy.label + goTy.detail), 'null eval 不得包含百分比或胜率');
+
+    const goPass = describeMoveHint({ gameType: 'go', move: { pass: true, color: 2 }, prevEval: null, currEval: null });
+    assert.strictEqual(goPass.label, '弃手(Pass)');
+    assert.ok(!/%|胜率/.test(goPass.label + goPass.detail));
+
+    const goBefore = Array.from({ length: 19 }, () => Array(19).fill(0));
+    const goAfter = Array.from({ length: 19 }, () => Array(19).fill(0));
+    goBefore[0][1] = 2;
+    goBefore[1][0] = 1;
+    goAfter[1][0] = 1;
+    goAfter[0][0] = 1;
+    const goCap = describeMoveHint({ gameType: 'go', boardBefore: goBefore, boardAfter: goAfter, move: { row: 0, col: 0, color: 1 }, prevEval: null, currEval: null });
+    assert.strictEqual(goCap.label, '提子');
+    assert.ok(goCap.detail.includes('吃1子'));
+    assert.ok(!/%|胜率/.test(goCap.label + goCap.detail));
+
+    // 非空真实 eval 时才允许胜率差判定
+    const goBlunder = describeMoveHint({ gameType: 'go', move: { row: 3, col: 3, color: 1 }, prevEval: 55, currEval: 36 });
+    assert.strictEqual(goBlunder.label, '星位');
+    assert.strictEqual(goBlunder.severity, 'blunder');
+    assert.ok(goBlunder.detail.includes('19%'), '真实 eval 下应输出胜率跌幅');
+
+    const goDoubt = describeMoveHint({ gameType: 'go', move: { row: 2, col: 3, color: 1 }, prevEval: 52, currEval: 44 });
+    assert.strictEqual(goDoubt.label, '小目');
+    assert.strictEqual(goDoubt.severity, 'doubtful');
+
+    // 2. 五子棋：成五/活四/活三/阻塞对手；null eval 不得出现百分比或胜率
+    const gmBoard = Array.from({ length: 15 }, () => Array(15).fill(0));
+    gmBoard[7][3] = 1; gmBoard[7][4] = 1; gmBoard[7][5] = 1; gmBoard[7][6] = 1; gmBoard[7][7] = 1;
+    const gmFive = describeMoveHint({ gameType: 'gomoku', boardAfter: gmBoard, move: { row: 7, col: 7, color: 1 }, prevEval: null, currEval: null });
+    assert.strictEqual(gmFive.label, '成五连胜');
+    assert.ok(!/%|胜率/.test(gmFive.label + gmFive.detail));
+
+    const gm4 = Array.from({ length: 15 }, () => Array(15).fill(0));
+    gm4[5][5] = 1; gm4[6][6] = 1; gm4[7][7] = 1; gm4[8][8] = 1;
+    const gmLive4 = describeMoveHint({ gameType: 'gomoku', boardAfter: gm4, move: { row: 8, col: 8, color: 1 }, prevEval: null, currEval: null });
+    assert.strictEqual(gmLive4.label, '活四');
+    assert.ok(!/%|胜率/.test(gmLive4.label + gmLive4.detail));
+
+    const gmBlkBefore = Array.from({ length: 15 }, () => Array(15).fill(0));
+    gmBlkBefore[7][4] = 2; gmBlkBefore[7][5] = 2; gmBlkBefore[7][6] = 2;
+    const gmBlkAfter = gmBlkBefore.map((r) => r.slice());
+    gmBlkAfter[7][7] = 1;
+    const gmBlk = describeMoveHint({ gameType: 'gomoku', boardBefore: gmBlkBefore, boardAfter: gmBlkAfter, move: { row: 7, col: 7, color: 1 }, prevEval: null, currEval: null });
+    assert.strictEqual(gmBlk.label, '阻塞对手');
+    assert.ok(!/%|胜率/.test(gmBlk.label + gmBlk.detail));
+
+    // 3. 象棋：中炮 / 吃子 / 将军；null eval 不得出现百分比或胜率
+    const xqBefore = Array.from({ length: 10 }, () => Array(9).fill(0));
+    xqBefore[0][4] = 8; // 黑将
+    xqBefore[9][4] = 1; // 红帅
+    xqBefore[7][1] = 6; // 红炮
+    const xqAfter = xqBefore.map((r) => r.slice());
+    xqAfter[7][1] = 0;
+    xqAfter[7][4] = 6;
+    const xqCannon = describeMoveHint({ gameType: 'xiangqi', boardBefore: xqBefore, boardAfter: xqAfter, move: { fromRow: 7, fromCol: 1, toRow: 7, toCol: 4, piece: 6 }, prevEval: null, currEval: null });
+    assert.strictEqual(xqCannon.label, '中炮');
+    assert.ok(!/%|胜率/.test(xqCannon.label + xqCannon.detail));
+
+    const xqChkBefore = Array.from({ length: 10 }, () => Array(9).fill(0));
+    xqChkBefore[0][4] = 8;
+    xqChkBefore[2][1] = 5; // 红车
+    const xqChkAfter = xqChkBefore.map((r) => r.slice());
+    xqChkAfter[2][1] = 0;
+    xqChkAfter[2][4] = 5;
+    const xqChk = describeMoveHint({ gameType: 'xiangqi', boardBefore: xqChkBefore, boardAfter: xqChkAfter, move: { fromRow: 2, fromCol: 1, toRow: 2, toCol: 4, piece: 5 }, prevEval: null, currEval: null });
+    assert.strictEqual(xqChk.label, '将军');
+    assert.ok(!/%|胜率/.test(xqChk.label + xqChk.detail));
+
+    const xqCapBefore = Array.from({ length: 10 }, () => Array(9).fill(0));
+    xqCapBefore[0][4] = 8;
+    xqCapBefore[5][3] = 12; // 黑车（不将军的列）
+    xqCapBefore[5][0] = 5;  // 红车
+    const xqCapAfter = xqCapBefore.map((r) => r.slice());
+    xqCapAfter[5][0] = 0;
+    xqCapAfter[5][3] = 5;
+    const xqCap = describeMoveHint({ gameType: 'xiangqi', boardBefore: xqCapBefore, boardAfter: xqCapAfter, move: { fromRow: 5, fromCol: 0, toRow: 5, toCol: 3, piece: 5 }, prevEval: null, currEval: null });
+    assert.strictEqual(xqCap.label, '吃子');
+    assert.ok(xqCap.detail.includes('吃车'));
+    assert.ok(!/%|胜率/.test(xqCap.label + xqCap.detail));
+  });
+
+  await runAsyncTest('test_pokers_webp_zero_broken_refs', async () => {
+    const publicDir = path.join(__dirname, '..', 'public');
+    const pokersDir = path.join(__dirname, '..', 'pokers');
+    const walkFiles = (dir, exts) => {
+      const out = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walkFiles(full, exts));
+        else if (exts.some((ext) => entry.name.endsWith(ext))) out.push(full);
+      }
+      return out;
+    };
+    const files = walkFiles(publicDir, ['.html', '.js', '.css']);
+    const residualPng = [];
+    const brokenWebp = [];
+    let webpCount = 0;
+    const prefixMap = {
+      dora: path.join(pokersDir, 'dora'),
+      dogs: path.join(pokersDir, 'dogs'),
+      dora2: path.join(pokersDir, 'dora2')
+    };
+    for (const file of files) {
+      const content = fs.readFileSync(file, 'utf8');
+      const pngMatches = content.match(/\/huolong\/(?:dora|dogs|dora2)\/[^"'`\s\)\}]+?\.png/gi) || [];
+      if (pngMatches.length) residualPng.push({ file: path.relative(publicDir, file), pngMatches });
+
+      const webpMatches = content.match(/\/huolong\/(dora|dogs|dora2)\/[A-Za-z0-9_/-]+\.webp/gi) || [];
+      for (const ref of webpMatches) {
+        webpCount++;
+        const m = ref.match(/^\/huolong\/(dora|dogs|dora2)\/(.+)$/i);
+        if (!m) continue;
+        const diskPath = path.join(prefixMap[m[1].toLowerCase()], m[2]);
+        if (!fs.existsSync(diskPath)) brokenWebp.push({ file: path.relative(publicDir, file), ref, diskPath });
+      }
+    }
+    assert.strictEqual(residualPng.length, 0, '不应残留 .png 牌面引用: ' + JSON.stringify(residualPng));
+    assert.ok(webpCount > 0, '应至少扫描到 1 个 .webp 牌面引用');
+    assert.strictEqual(brokenWebp.length, 0, '存在失效 .webp 牌面引用: ' + JSON.stringify(brokenWebp));
+
+    // 同时验证三套目录全量扑克牌面 .webp 零 .png 残留
+    const pokerPngs = walkFiles(pokersDir, ['.png']);
+    assert.strictEqual(pokerPngs.length, 0, 'app/pokers 下不应残留 .png 文件: ' + pokerPngs.length);
+  });
+
   try { require('../shared').users.closeStore(); } catch (_) {}
   try { fs.rmSync(tmpBoardChatDbDir, { recursive: true, force: true }); } catch (_) {}
   console.log(`\n棋类规则单元测试完成: 通过 ${passed} 项\n`);

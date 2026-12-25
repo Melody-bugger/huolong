@@ -5,8 +5,10 @@
 const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
+const { spawn } = require('child_process');
 const {
   verifyImageMagicBytes,
   isAllowedWsOrigin,
@@ -251,7 +253,181 @@ test('房票联动：封禁后原房票 validateRoomAccess 返 false，revokeUse
   assert.strictEqual(auth.ROOM_ACCESS_TOKENS.has(t1) || auth.ROOM_ACCESS_TOKENS.has(t2), false);
 });
 
-try { shared.users.closeStore(); } catch (_) {}
-try { fs.rmSync(tmpDbDir, { recursive: true, force: true }); } catch (_) {}
+function httpJson(port, method, reqPath, { body, headers } = {}) {
+  return new Promise((resolve, reject) => {
+    const rawBody = body !== undefined ? JSON.stringify(body) : null;
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      path: reqPath,
+      method,
+      headers: {
+        ...(rawBody !== null ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(rawBody) } : {}),
+        ...(headers || {})
+      }
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try { json = JSON.parse(raw); } catch (_) {}
+        resolve({ status: res.statusCode, json, raw });
+      });
+    });
+    req.on('error', reject);
+    if (rawBody !== null) req.write(rawBody);
+    req.end();
+  });
+}
 
-console.log(`\n网络安全与反外挂单元测试完成: 通过 ${passed} 项\n`);
+async function waitHealth(port, timeoutMs = 10000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const r = await httpJson(port, 'GET', '/health');
+      if (r.status === 200 && r.json && r.json.ok) return;
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error('临时服务健康检查超时');
+}
+
+async function runReplayAndAnalyzeAuthTest() {
+  const port = Number(process.env.SEC_TEST_PORT) || 3201;
+  const serverPath = path.join(__dirname, '..', 'server.js');
+  const rootDir = path.join(__dirname, '..', '..');
+  const proc = spawn(process.execPath, [serverPath], {
+    cwd: rootDir,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      DB_FILE: process.env.DB_FILE,
+      KATAGO_ENABLED: '0',
+      PIKAFISH_ENABLED: '0',
+      RAPFI_ENABLED: '0'
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let serverErr = '';
+  proc.stderr.on('data', (d) => { serverErr += d.toString(); });
+
+  try {
+    await waitHealth(port);
+    const makeUser = async (username, role) => {
+      await httpJson(port, 'POST', '/api/register', { body: { username, email: `${username}@example.com`, password: 'pass1234' } });
+      if (role) shared.users.updateUserFields(username, { role });
+      const login = await httpJson(port, 'POST', '/api/login', { body: { username, password: 'pass1234' } });
+      assert.strictEqual(login.status, 200, `${username} 登录应成功`);
+      return { Authorization: `Bearer ${login.json.token}` };
+    };
+    const [hdrPart, hdrOut, hdrAdmin, hdrSuper] = await Promise.all([
+      makeUser('rp_part', 'user'),
+      makeUser('rp_out', 'user'),
+      makeUser('rp_admin', 'admin'),
+      makeUser('rp_super', 'superadmin')
+    ]);
+
+    const matchId = shared.users.addMatchRecord({
+      game: 'huolong',
+      roomId: 93,
+      winner: 'banker',
+      players: [
+        { seat: 0, name: 'rp_part', position: 'bottom', isBot: false },
+        { seat: 1, name: 'Bot1', position: 'right', isBot: true },
+        { seat: 2, name: 'Bot2', position: 'top', isBot: true },
+        { seat: 3, name: 'Bot3', position: 'left', isBot: true }
+      ],
+      scoreChanges: {},
+      isPractice: true,
+      moves: {
+        version: 1,
+        players: [
+          { seat: 0, name: 'rp_part', isBot: false },
+          { seat: 1, name: 'Bot1', isBot: true },
+          { seat: 2, name: 'Bot2', isBot: true },
+          { seat: 3, name: 'Bot3', isBot: true }
+        ],
+        bankerSeat: 0,
+        trumpSuit: 'spade',
+        trumpRank: '3',
+        bottomCards: [{ s: 'club', v: '4' }],
+        initialHands: [[{ s: 'spade', v: 'A' }], [{ s: 'spade', v: 'K' }], [{ s: 'spade', v: 'Q' }], [{ s: 'spade', v: 'J' }]],
+        tricks: [
+          {
+            index: 0,
+            leader: 0,
+            plays: [
+              { seat: 0, cards: [{ s: 'spade', v: 'A' }] },
+              { seat: 1, cards: [{ s: 'spade', v: 'K' }] },
+              { seat: 2, cards: [{ s: 'spade', v: 'Q' }] },
+              { seat: 3, cards: [{ s: 'spade', v: 'J' }] }
+            ],
+            winner: 0,
+            trickPoints: 0,
+            idleScoreAfter: 0
+          }
+        ],
+        settlement: { idleScore: 0, bottomPoints: 0, bottomMult: 1, bankerWin: true, levelDelta: 0 }
+      },
+      endedAt: new Date().toISOString()
+    });
+    assert.ok(matchId > 0, '写入 Stage 93 攉龙复盘记录应成功');
+
+    // GET /api/records/:id/replay 放行 Stage 93 攉龙 v1 格式并校验权限
+    const [repPart, repOut, repAdmin, repSuper] = await Promise.all([
+      httpJson(port, 'GET', `/api/records/${matchId}/replay`, { headers: hdrPart }),
+      httpJson(port, 'GET', `/api/records/${matchId}/replay`, { headers: hdrOut }),
+      httpJson(port, 'GET', `/api/records/${matchId}/replay`, { headers: hdrAdmin }),
+      httpJson(port, 'GET', `/api/records/${matchId}/replay`, { headers: hdrSuper })
+    ]);
+    assert.strictEqual(repPart.status, 200, '参战方 GET /api/records/:id/replay（攉龙 v1）应返回 200');
+    assert.strictEqual(repOut.status, 403, '非参战普通用户 GET /api/records/:id/replay 应返回 403');
+    assert.strictEqual(repAdmin.status, 403, '非参战普通管理员 GET /api/records/:id/replay 应返回 403');
+    assert.strictEqual(repSuper.status, 200, 'superadmin GET /api/records/:id/replay（攉龙 v1）应返回 200');
+
+    // POST /api/huolong/analyze 越权拦截与正常放行
+    const body = { replayId: matchId, mode: 'summary', seat: 0 };
+    const [anOut, anAdmin, anPart, anSuper] = await Promise.all([
+      httpJson(port, 'POST', '/api/huolong/analyze', { headers: hdrOut, body }),
+      httpJson(port, 'POST', '/api/huolong/analyze', { headers: hdrAdmin, body }),
+      httpJson(port, 'POST', '/api/huolong/analyze', { headers: hdrPart, body }),
+      httpJson(port, 'POST', '/api/huolong/analyze', { headers: hdrSuper, body })
+    ]);
+    assert.strictEqual(anOut.status, 403, '非参战普通用户 POST /api/huolong/analyze 应返回 403');
+    assert.strictEqual(anAdmin.status, 403, '非参战普通管理员 POST /api/huolong/analyze 应返回 403');
+    assert.strictEqual(anPart.status, 200, `参战方 POST /api/huolong/analyze 应返回 200（实际 ${anPart.status}: ${anPart.raw}）`);
+    assert.strictEqual(anSuper.status, 200, `superadmin POST /api/huolong/analyze 应返回 200（实际 ${anSuper.status}: ${anSuper.raw}）`);
+    assert.strictEqual(anPart.json?.ok, true, '参战方分析响应 ok=true');
+    assert.strictEqual(anSuper.json?.ok, true, 'superadmin 分析响应 ok=true');
+    passed++;
+    console.log('  [PASS] Stage 93 攉龙复盘读取与 analyze 接口参与方/superadmin 鉴权回归');
+  } catch (err) {
+    if (serverErr) console.error('--- temp server stderr ---\n' + serverErr);
+    throw err;
+  } finally {
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (!done) { done = true; resolve(); } };
+      proc.once('exit', finish);
+      try { proc.kill('SIGTERM'); } catch (_) { finish(); }
+      setTimeout(() => {
+        try { proc.kill('SIGKILL'); } catch (_) {}
+        finish();
+      }, 3000);
+    });
+  }
+}
+
+runReplayAndAnalyzeAuthTest()
+  .then(() => {
+    try { shared.users.closeStore(); } catch (_) {}
+    try { fs.rmSync(tmpDbDir, { recursive: true, force: true }); } catch (_) {}
+    console.log(`\n网络安全与反外挂单元测试完成: 通过 ${passed} 项\n`);
+  })
+  .catch((err) => {
+    try { shared.users.closeStore(); } catch (_) {}
+    try { fs.rmSync(tmpDbDir, { recursive: true, force: true }); } catch (_) {}
+    console.error('\n[FAIL]', err.stack || err.message || err);
+    process.exit(1);
+  });

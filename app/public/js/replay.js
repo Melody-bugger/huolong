@@ -2019,7 +2019,7 @@
     updateTrialControls();
 
     const banner = document.getElementById('replayStepBanner');
-    if (banner) banner.textContent = snap.note || '';
+    if (banner) banner.textContent = (window.ReplayHuolong && ReplayHuolong.noteWithHint) ? ReplayHuolong.noteWithHint(gameType, snapshots, idx, getEvalPoints()) : (snap.note || '');
 
     const slider = document.getElementById('stepSlider');
     const counter = document.getElementById('stepCounter');
@@ -2322,8 +2322,10 @@
   function setReplayBoardToolsVisible(visible) {
     const host = document.getElementById('replayBoardStyleHost');
     const exportBtn = document.getElementById('exportRecordBtn');
+    const printBtn = document.getElementById('printRecordBtn');
     if (host) host.classList.toggle('hidden', !visible);
     if (exportBtn) exportBtn.classList.toggle('hidden', !visible);
+    if (printBtn) printBtn.classList.toggle('hidden', !visible);
   }
 
   function mountReplayBoardTools() {
@@ -2398,8 +2400,9 @@
 
       renderMatchHeader(matchData);
 
+      if (gameType === 'huolong' && window.ReplayHuolong && window.ReplayHuolong.mount(matchData, id)) return;
       if (!BOARD_GAMES.includes(gameType)) {
-        showError('当前仅支持五子棋、围棋、中国象棋棋谱复盘。');
+        showError('当前仅支持五子棋、围棋、中国象棋、攉龙复盘。');
         return;
       }
       if (!moves.length) {
@@ -2480,6 +2483,8 @@
 
     const exportBtn = document.getElementById('exportRecordBtn');
     if (exportBtn) exportBtn.addEventListener('click', exportReplayRecord);
+    const printBtn = document.getElementById('printRecordBtn');
+    if (printBtn) printBtn.onclick = () => window.ReplayHuolong && ReplayHuolong.printBoard && ReplayHuolong.printBoard(gameType, matchData, snapshots, canvas, formatDateOnly, replayResultText);
 
     document.getElementById('btnFirst').addEventListener('click', () => goToStep(0, false));
     document.getElementById('btnPrev').addEventListener('click', () => goToStep(currentStep - 1, true));

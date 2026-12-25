@@ -1527,6 +1527,7 @@
       <div style="color:var(--text-dim); font-size:13px; margin:10px 0;">底牌：</div>
       <div class="result-bottom-cards" id="resultBottomCards"></div>
       <div style="margin-top:20px; display:flex; gap:12px; justify-content:center;">
+        <button class="btn-gold" id="resultReplayBtn" style="display:none;" onclick="openHuolongReplay()">本局复盘</button>
         <button class="btn-gold" onclick="returnToRoom()">返回房间</button>
         <button class="btn-back" onclick="returnToLobby()">返回大厅</button>
       </div>
@@ -1612,12 +1613,14 @@
   <div class="message-log" id="messageLog"></div>
   <div id="notification" class="notification hidden"></div>
 
+  <script src="/js/site-utils-extra.js"></script>
   <script src="/js/site-utils.js"></script>
   <script src="/js/sound-fx.js"></script>
   <script src="js/utils.js"></script>
   <script src="js/card-counter.js"></script>
   <script src="js/effects.js"></script>
   <script src="js/game-panels.js"></script>
+  <script src="js/game-render.js"></script>
   <script src="js/game.js"></script>
 </body>
 </html>

@@ -27,6 +27,7 @@ const {
 const { getAutoBuryCards, getAutoPlayCards, getHintCards, shouldBotDeclareJoker, getAutoJokerClaimCount } = require('./bot');
 const { registerHuolongRoutes } = require('./routes');
 const { createSettlementHandlers } = require('./settlement');
+const replayStore = require('./replay-store');
 
 // 2v2 快捷短语/表情白名单（防止任意文本注入）
 const QUICK_CHAT_PHRASES = {
@@ -2412,6 +2413,26 @@ function finalizeJokerClaimPhase(room, roomId) {
   gs.phase = 'playing';
   gs.currentTurn = gs.bankerIndex;
 
+  // Stage 93: 创建复盘记录（发牌定庄完成后）
+  try {
+    gs._replayRecord = replayStore.createMatchRecord({
+      players: room.players.map((p, i) => ({
+        seat: i,
+        name: p.name || `Bot${i}`,
+        isBot: !!p.isBot
+      })),
+      bankerSeat: gs.bankerIndex >= 0 ? gs.bankerIndex : 0,
+      trumpSuit: gs.trumpSuit || '',
+      trumpRank: gs.currentLevel || '',
+      bottomCards: gs.bottomCards || [],
+      initialHands: room.players.map(p => Array.isArray(p.hand) ? p.hand.slice() : []),
+      roomId: roomId
+    });
+  } catch (err) {
+    console.error('[replay] createMatchRecord 失败:', err.message || err);
+    gs._replayRecord = null;
+  }
+
   const handCounts = room.players.map(p => p.hand.length);
 
   room.players.forEach((p, i) => {
@@ -2751,7 +2772,8 @@ const { endRound } = createSettlementHandlers({
   mapPlayersForClient,
   clearPlayTurnTimer,
   schedulePlayTurnTimer,
-  executeAutoPlay
+  executeAutoPlay,
+  replayStore  // Stage 93: 复盘存储
 });
 
 function handleChat(ws, msg) {

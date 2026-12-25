@@ -150,6 +150,38 @@ try {
 
     const detail = store.getMatchRecordById(id1);
     assert.ok(detail && detail.replay && detail.replay.moves.length === 2);
+
+    // Stage 93 攉龙 v1 复盘格式（version=1, tricks, initialHands）
+    const hlId = store.addMatchRecord({
+      game: 'huolong',
+      roomId: 93,
+      winner: 'banker',
+      players: [
+        { name: 'HlRecUser', position: 'bottom', isBot: false },
+        { name: 'Bob', position: 'right', isBot: false }
+      ],
+      scoreChanges: { HlRecUser: 10, Bob: -10 },
+      moves: {
+        version: 1,
+        players: [],
+        bankerSeat: 0,
+        trumpSuit: 'spade',
+        trumpRank: '3',
+        bottomCards: [],
+        initialHands: [[], [], [], []],
+        tricks: [
+          { index: 0, leader: 0, plays: [], winner: 0, trickPoints: 0, idleScoreAfter: 0 },
+          { index: 1, leader: 0, plays: [], winner: 1, trickPoints: 10, idleScoreAfter: 10 }
+        ],
+        settlement: { idleScore: 10, bottomPoints: 0, bottomMult: 1, bankerWin: true, levelDelta: 1 }
+      },
+      endedAt: nowIso
+    });
+    const hlRecs = store.getRecentRecordsForUser('HlRecUser', 10, 'huolong');
+    assert.strictEqual(hlRecs.length, 1);
+    assert.strictEqual(hlRecs[0].id, hlId);
+    assert.strictEqual(hlRecs[0].hasReplay, true, 'Stage 93 攉龙复盘应返回 hasReplay=true');
+    assert.strictEqual(hlRecs[0].moveCount, 2, 'Stage 93 攉龙复盘 moveCount 应等于 tricks.length');
   });
 
   test('总榜与周榜排序及自动过滤已封禁账号', () => {

@@ -192,11 +192,16 @@ async function runTests(tempDb) {
     'GET /login.html 正常且包含战绩与积分榜入口'
   );
 
-  const siteUtilsRes = await request('GET', '/js/site-utils.js');
+  const [siteUtilsRes, siteUtilsExtraRes] = await Promise.all([
+    request('GET', '/js/site-utils.js'),
+    request('GET', '/js/site-utils-extra.js')
+  ]);
+  const siteUtilsCombined = `${siteUtilsRes.raw}\n${siteUtilsExtraRes.raw}`;
   assert(
-    siteUtilsRes.status === 200 && !siteUtilsRes.raw.includes('&st=${encodeURIComponent') &&
-    siteUtilsRes.raw.includes('openRecordsModal'),
-    '/js/site-utils.js 已移除 URL 传递登录 token 并包含公共战绩弹窗'
+    siteUtilsRes.status === 200 && siteUtilsExtraRes.status === 200 &&
+    !siteUtilsCombined.includes('&st=${encodeURIComponent') &&
+    siteUtilsExtraRes.raw.includes('openRecordsModal'),
+    '/js/site-utils.js 与 /js/site-utils-extra.js 已移除 URL 传递登录 token 并包含公共战绩弹窗'
   );
 
   const soundFxRes = await request('GET', '/js/sound-fx.js');
@@ -301,34 +306,39 @@ async function runTests(tempDb) {
     assert(lobbyAuth.status === 200 && Array.isArray(lobbyAuth.json?.rooms) && lobbyAuth.json.rooms.length === 10, `已登录访问 /api/lobby/${game}/rooms 返回 10 间`);
   }
 
+  const isWebpBuf = (buf) => (
+    buf.length > 100 &&
+    buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+    buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50
+  );
   const thumbSizes = {};
   for (const imgPath of [
-    '/huolong/dora/184x272/Spade_A.png',
-    '/huolong/dogs/Spade_A.png',
-    '/huolong/dogs/Card_Back.png',
-    '/huolong/dora2/Spade_A.png',
-    '/huolong/dora2/Back.png'
+    '/huolong/dora/184x272/Spade_A.webp',
+    '/huolong/dogs/Spade_A.webp',
+    '/huolong/dogs/Card_Back.webp',
+    '/huolong/dora2/Spade_A.webp',
+    '/huolong/dora2/Back.webp'
   ]) {
     const img = await request('GET', imgPath, { binary: true });
-    const isPng = img.buffer.length > 100 && img.buffer[0] === 0x89 && img.buffer[1] === 0x50 && img.buffer[2] === 0x4E && img.buffer[3] === 0x47;
-    const isJpg = img.buffer.length > 100 && img.buffer[0] === 0xFF && img.buffer[1] === 0xD8 && img.buffer[2] === 0xFF;
+    const isWebp = isWebpBuf(img.buffer);
+    const ct = String(img.headers['content-type'] || '').toLowerCase();
     const cc = String(img.headers['cache-control'] || '');
     const hasCache = cc.includes('max-age=') && cc.includes('immutable');
     thumbSizes[imgPath] = img.buffer.length;
-    assert(img.status === 200 && (isPng || isJpg) && hasCache && img.buffer.length <= 15 * 1024,
-      `牌面缩略图有效且 ≤15KB 带 immutable 缓存: ${imgPath} (${(img.buffer.length / 1024).toFixed(1)}KB)`);
+    assert(img.status === 200 && isWebp && ct.includes('image/webp') && hasCache && img.buffer.length <= 15 * 1024,
+      `牌面缩略图有效且 ≤15KB 带 image/webp 与 immutable 缓存: ${imgPath} (${(img.buffer.length / 1024).toFixed(1)}KB, ct=${ct})`);
   }
 
-  const origCardPath = '/huolong/dora/184x272/Spade_A.png';
+  const origCardPath = '/huolong/dora/184x272/Spade_A.webp';
   const origImg = await request('GET', `${origCardPath}?orig=1`, { binary: true });
-  const origIsPng = origImg.buffer.length > 100 && origImg.buffer[0] === 0x89 && origImg.buffer[1] === 0x50 && origImg.buffer[2] === 0x4E && origImg.buffer[3] === 0x47;
-  const origIsJpg = origImg.buffer.length > 100 && origImg.buffer[0] === 0xFF && origImg.buffer[1] === 0xD8 && origImg.buffer[2] === 0xFF;
+  const origIsWebp = isWebpBuf(origImg.buffer);
+  const origCt = String(origImg.headers['content-type'] || '').toLowerCase();
   assert(
-    origImg.status === 200 && (origIsPng || origIsJpg) && origImg.buffer.length > thumbSizes[origCardPath],
-    `牌面 ?orig=1 仍可返回原图且体积大于缩略图 (${(origImg.buffer.length / 1024).toFixed(1)}KB > ${(thumbSizes[origCardPath] / 1024).toFixed(1)}KB)`
+    origImg.status === 200 && origIsWebp && origCt.includes('image/webp') && origImg.buffer.length > thumbSizes[origCardPath],
+    `牌面 ?orig=1 仍可返回 WebP 原图且体积大于缩略图 (${(origImg.buffer.length / 1024).toFixed(1)}KB > ${(thumbSizes[origCardPath] / 1024).toFixed(1)}KB, ct=${origCt})`
   );
 
-  const gzipRes = await request('GET', '/js/site-utils.js', { headers: { 'Accept-Encoding': 'gzip' }, binary: true });
+  const gzipRes = await request('GET', '/js/site-utils-extra.js', { headers: { 'Accept-Encoding': 'gzip' }, binary: true });
   const isGzipHeader = String(gzipRes.headers['content-encoding'] || '').toLowerCase().includes('gzip');
   let gzipBodyOk = false;
   if (isGzipHeader && gzipRes.buffer.length > 0) {
@@ -340,7 +350,7 @@ async function runTests(tempDb) {
   }
   assert(
     gzipRes.status === 200 && isGzipHeader && gzipBodyOk,
-    'GET /js/site-utils.js 携带 Accept-Encoding: gzip 返回 Content-Encoding: gzip 且可正确解压'
+    'GET /js/site-utils-extra.js 携带 Accept-Encoding: gzip 返回 Content-Encoding: gzip 且可正确解压'
   );
 
   const hlUtilsRes = await request('GET', '/huolong/js/utils.js');
@@ -349,19 +359,24 @@ async function runTests(tempDb) {
     '/huolong/js/utils.js 包含 preloadCardStyleAssets 与 card-img-corner'
   );
 
-  const [siteUtilsTxtRes, hlGameJsRes] = await Promise.all([
+  const [siteUtilsTxtRes, siteUtilsExtraTxtRes, hlGameJsRes, hlGameRenderJsRes] = await Promise.all([
     request('GET', '/js/site-utils.js'),
-    request('GET', '/huolong/js/game.js')
+    request('GET', '/js/site-utils-extra.js'),
+    request('GET', '/huolong/js/game.js'),
+    request('GET', '/huolong/js/game-render.js')
   ]);
+  const siteUtilsAllTxt = `${siteUtilsTxtRes.raw}\n${siteUtilsExtraTxtRes.raw}`;
+  const hlGameAllTxt = `${hlGameJsRes.raw}\n${hlGameRenderJsRes.raw}`;
   assert(
     siteUtilsTxtRes.status === 200 &&
-    siteUtilsTxtRes.raw.includes('quickMatchBoardRoom') &&
-    siteUtilsTxtRes.raw.includes('setBoardRoomFilter') &&
-    siteUtilsTxtRes.raw.includes('openBoardRulesModal') &&
-    siteUtilsTxtRes.raw.includes('adminTabSecurity') &&
-    siteUtilsTxtRes.raw.includes('renderAdminSecurity') &&
-    siteUtilsTxtRes.raw.includes('data-rec-game'),
-    '/js/site-utils.js 包含战绩筛选、棋类规则弹窗、安全审计面板与大厅快速开始/筛选逻辑'
+    siteUtilsExtraTxtRes.status === 200 &&
+    siteUtilsAllTxt.includes('quickMatchBoardRoom') &&
+    siteUtilsAllTxt.includes('setBoardRoomFilter') &&
+    siteUtilsAllTxt.includes('openBoardRulesModal') &&
+    siteUtilsAllTxt.includes('adminTabSecurity') &&
+    siteUtilsAllTxt.includes('renderAdminSecurity') &&
+    siteUtilsAllTxt.includes('data-rec-game'),
+    '/js/site-utils.js 与 /js/site-utils-extra.js 包含战绩筛选、棋类规则弹窗、安全审计面板与大厅快速开始/筛选逻辑'
   );
   assert(
     hlGameJsRes.status === 200 && hlGameJsRes.raw.includes("addEventListener('keydown'"),
@@ -369,14 +384,15 @@ async function runTests(tempDb) {
   );
   assert(
     hlGameJsRes.status === 200 &&
-    hlGameJsRes.raw.includes('hl_hand_sort_mode') &&
-    hlGameJsRes.raw.includes('initSortModeControls') &&
-    hlGameJsRes.raw.includes('card-fly-in-') &&
-    hlGameJsRes.raw.includes('triggerTrickGatherAnimation') &&
-    hlGameJsRes.raw.includes('playTrickScoreFloat') &&
-    hlGameJsRes.raw.includes('openGameSettingsPanel') &&
-    hlGameJsRes.raw.includes('hl_anim_speed'),
-    '/huolong/js/game.js 包含 UX-1 理牌、UX-2 动画与 UX-5 局内设置面板'
+    hlGameRenderJsRes.status === 200 &&
+    hlGameAllTxt.includes('hl_hand_sort_mode') &&
+    hlGameAllTxt.includes('initSortModeControls') &&
+    hlGameAllTxt.includes('card-fly-in-') &&
+    hlGameAllTxt.includes('triggerTrickGatherAnimation') &&
+    hlGameAllTxt.includes('playTrickScoreFloat') &&
+    hlGameAllTxt.includes('openGameSettingsPanel') &&
+    hlGameAllTxt.includes('hl_anim_speed'),
+    '/huolong/js/game.js 与 game-render.js 包含 UX-1 理牌、UX-2 动画与 UX-5 局内设置面板'
   );
 
   console.log('\n=== 4. 偏好设置与引擎接口 ===');
@@ -1669,8 +1685,8 @@ async function runTests(tempDb) {
       '/css/board-common.css 包含 520px 移动端房间紧凑适配规则'
     );
     assert(
-      siteUtilsTxtRes.raw.includes('.site-stats-box { max-height:90dvh; }'),
-      '/js/site-utils.js 包含移动端弹窗 90dvh 防截断适配'
+      siteUtilsAllTxt.includes('.site-stats-box { max-height:90dvh; }'),
+      '/js/site-utils.js 与 /js/site-utils-extra.js 包含移动端弹窗 90dvh 防截断适配'
     );
 
     for (const g of ['huolong', 'gomoku', 'xiangqi', 'go']) {
@@ -1847,15 +1863,20 @@ async function runTests(tempDb) {
     assert(rmRes.status === 200 && rmRes.json?.removed === true, 'POST /api/friends/remove 删除好友成功');
 
     // 前端公共模块断言
-    const suRes = await request('GET', '/js/site-utils.js');
+    const [suRes, suExtraRes] = await Promise.all([
+      request('GET', '/js/site-utils.js'),
+      request('GET', '/js/site-utils-extra.js')
+    ]);
+    const suAll = `${suRes.raw}\n${suExtraRes.raw}`;
     assert(
       suRes.status === 200 &&
-      suRes.raw.includes('openFriendsModal') &&
-      suRes.raw.includes('openSpectateFeaturedModal') &&
-      suRes.raw.includes('enterSpectateRoom') &&
-      suRes.raw.includes('openAvatarPickerModal') &&
-      suRes.raw.includes('openAchievementsModal'),
-      '/js/site-utils.js 包含好友系统、观战、头像选择与成就徽章公共入口'
+      suExtraRes.status === 200 &&
+      suAll.includes('openFriendsModal') &&
+      suAll.includes('openSpectateFeaturedModal') &&
+      suAll.includes('enterSpectateRoom') &&
+      suAll.includes('openAvatarPickerModal') &&
+      suAll.includes('openAchievementsModal'),
+      '/js/site-utils.js 与 /js/site-utils-extra.js 包含好友系统、观战、头像选择与成就徽章公共入口'
     );
 
     // UX-3 头像接口校验（未登录 401、非法预设 400、合法保存生效）

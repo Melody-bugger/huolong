@@ -955,3 +955,111 @@ html[data-theme="yellow"] .board-game-page {
     transition: none !important;
   }
 }
+
+/* ===================== Stage 93 Task 3.3: Chinese move hint pill ===================== */
+.move-hint-cn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.4;
+  border: 1px solid var(--panel-btn-border, var(--board-border, rgba(128,128,128,0.35)));
+  background: var(--panel-btn-bg, var(--board-hover-bg, rgba(128,128,128,0.14)));
+  color: var(--panel-text, inherit);
+  vertical-align: middle;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.move-hint-cn.hidden { display: none !important; }
+.move-hint-cn.sev-good { border-color: var(--score-pos, var(--panel-title)); color: var(--score-pos, var(--panel-title)); }
+.move-hint-cn.sev-doubtful { border-color: var(--accent-strong, var(--panel-title)); color: var(--accent-strong, var(--panel-title)); }
+.move-hint-cn.sev-blunder,
+.move-hint-cn.sev-critical { border-color: var(--score-neg, var(--bp-red)); color: var(--score-neg, var(--bp-red)); font-weight: 700; }
+
+/* ===================== Stage 93 Task 3.4: Print styles for chess records ===================== */
+@media print {
+  /* Hide sidebar and buttons */
+  .sidebar,
+  .toolbar,
+  .print-btn,
+  nav,
+  header,
+  footer,
+  .board-side-panel,
+  .board-mobile-bar,
+  .bp-drawer-host,
+  .replay-shell,
+  .replay-header,
+  .replay-stage,
+  .replay-controls,
+  .hl-replay-shell,
+  #notification {
+    display: none !important;
+  }
+
+  body.replay-page {
+    background: #fff !important;
+    color: #000 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  /* Print container styles */
+  .chess-print-container {
+    display: block !important;
+    background: white;
+    color: black;
+    padding: 20px;
+    font-family: serif;
+  }
+
+  .chess-print-header {
+    text-align: center;
+    margin-bottom: 20px;
+    border-bottom: 1px solid #ccc;
+    padding-bottom: 10px;
+  }
+
+  .chess-print-header h2 {
+    margin: 0 0 10px 0;
+    font-size: 24px;
+  }
+
+  .chess-print-header p {
+    margin: 5px 0;
+    font-size: 14px;
+    color: #666;
+  }
+
+  .chess-print-board {
+    text-align: center;
+    margin: 20px 0;
+  }
+
+  .chess-print-board img {
+    max-width: 100%;
+    height: auto;
+    border: 1px solid #ccc;
+  }
+
+  .chess-print-moves {
+    display: flex;
+    gap: 20px;
+    margin-top: 20px;
+  }
+
+  .chess-move-col {
+    flex: 1;
+    font-size: 12px;
+    line-height: 1.8;
+  }
+
+  .chess-move-col div {
+    padding: 2px 0;
+  }
+}

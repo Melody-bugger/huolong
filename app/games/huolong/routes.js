@@ -90,7 +90,7 @@ function registerHuolongRoutes(app, ctx) {
   }
 
   /**
-   * 牌面缩略图优先中间件：默认返回 thumb/ 下轻量 JPEG（112x164），带 ?orig=1 或缩略图缺失时回退原图
+   * 牌面缩略图优先中间件：默认返回 thumb/ 下轻量缩略图（如 WebP/JPEG/PNG，112x164），带 ?orig=1 或缩略图缺失时回退原图
    */
   function serveThumbFirst(mountPrefix, staticRoot) {
     const resolvedRoot = path.resolve(staticRoot);
@@ -120,12 +120,22 @@ function registerHuolongRoutes(app, ctx) {
       const thumbPath = path.join(resolvedRoot, path.dirname(rel), 'thumb', path.basename(rel));
       if (!thumbPath.startsWith(resolvedRoot + path.sep)) return next();
 
+      const contentTypeByExt = {
+        '.webp': 'image/webp',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.png': 'image/png'
+      };
+
       fs.stat(thumbPath, (err, stat) => {
         if (err || !stat || !stat.isFile()) return next();
-        res.setHeader('Content-Type', 'image/jpeg');
+        const contentType = contentTypeByExt[path.extname(thumbPath).toLowerCase()];
+        if (contentType) {
+          res.setHeader('Content-Type', contentType);
+        }
         res.sendFile(thumbPath, { maxAge: '30d', immutable: true }, (sendErr) => {
           if (sendErr && !res.headersSent) {
-            res.removeHeader('Content-Type');
+            if (contentType) res.removeHeader('Content-Type');
             next();
           }
         });

@@ -533,6 +533,108 @@ test('endGame：闲家0分触发庄家打通（含AI补位视为练习局，不�
   assert.strictEqual(env.recordedMatches[0].isPractice, true);
 });
 
+test('endGame：Stage 93 复盘单次写入 match_records、保留 scoreChanges/isPractice、清理内存且异常不中断结算', () => {
+  const replayStore = require('../games/huolong/replay-store');
+
+  // 1) 正常单次写入（4 真人局）
+  const recorded = [];
+  const broadcasts = [];
+  const adjustments = [];
+  const handlers = createSettlementHandlers({
+    GAME: 'huolong',
+    replayStore,
+    userStore: {
+      adjustUserScore(name, delta) { adjustments.push({ name, delta }); },
+      recordMatch(rec) { recorded.push(rec); return 9301; },
+      addMatchRecord() { throw new Error('不应双写调用 addMatchRecord'); }
+    },
+    broadcastToRoom(roomId, msg) { broadcasts.push({ roomId, msg }); },
+    broadcastRoomList() {},
+    mapPlayersForClient(room) {
+      return room.players.map(p => ({ name: p.name, position: p.position, isBot: !!p.isBot }));
+    },
+    clearPlayTurnTimer() {},
+    schedulePlayTurnTimer() {},
+    executeAutoPlay() {}
+  });
+  const room = createBaseRoom();
+  room.players.forEach(p => { p.isBot = false; });
+  room.gameState.currentTurn = 0;
+  room.gameState.idleScore = 0;
+  const replayRecord = replayStore.createMatchRecord({
+    players: room.players.map((p, idx) => ({ seat: idx, name: p.name, isBot: false })),
+    bankerSeat: 0,
+    trumpSuit: 'spade',
+    trumpRank: '3',
+    bottomCards: [{ suit: 'club', value: '4' }],
+    initialHands: [[], [], [], []],
+    roomId: 93
+  });
+  replayStore.appendTrick(replayRecord, {
+    index: 0,
+    leader: 0,
+    plays: [{ seat: 0, cards: [{ suit: 'spade', value: 'A' }] }],
+    winner: 0,
+    trickPoints: 0,
+    idleScoreAfter: 0
+  });
+  room.gameState._replayRecord = replayRecord;
+
+  handlers.endGame(room, 93);
+  assert.strictEqual(recorded.length, 1, '同一局攉龙 endGame 只应写入 1 条 match_records');
+  assert.strictEqual(recorded[0].isPractice, false, '应保留真实 isPractice');
+  assert.strictEqual(recorded[0].scoreChanges.P_bottom, 100, '应保留真实 scoreChanges');
+  assert.strictEqual(recorded[0].scoreChanges.P_right, -100, '应保留真实负向 scoreChanges');
+  assert.strictEqual(recorded[0].moves && recorded[0].moves.version, 1, 'moves 应为 Stage 93 v1 复盘');
+  assert.ok(Array.isArray(recorded[0].moves.tricks) && recorded[0].moves.tricks.length === 1, '应包含 tricks');
+  assert.ok(Array.isArray(recorded[0].moves.initialHands) && recorded[0].moves.initialHands.length === 4, '应包含 initialHands');
+  assert.ok(Array.isArray(recorded[0].moves.bottomCards), '应包含 bottomCards');
+  assert.ok(recorded[0].moves.settlement && recorded[0].moves.settlement.bankerWin === true, '应包含 settlement');
+  assert.strictEqual(replayRecord._replayData, undefined, '落库后必须清理 _replayData 防止内存泄漏');
+  const endMsg = broadcasts.find(b => b.msg.type === 'gameEnd');
+  assert.ok(endMsg && endMsg.msg.replayId === 9301, 'gameEnd.replayId 应为单次写入返回的 matchId');
+
+  // 2) 写入异常时只打日志、不中断结算且依然清理 _replayData
+  const errBroadcasts = [];
+  const errHandlers = createSettlementHandlers({
+    GAME: 'huolong',
+    replayStore,
+    userStore: {
+      adjustUserScore() {},
+      recordMatch() { throw new Error('模拟落库故障'); }
+    },
+    broadcastToRoom(roomId, msg) { errBroadcasts.push({ roomId, msg }); },
+    broadcastRoomList() {},
+    mapPlayersForClient(r) {
+      return r.players.map(p => ({ name: p.name, position: p.position, isBot: !!p.isBot }));
+    },
+    clearPlayTurnTimer() {},
+    schedulePlayTurnTimer() {},
+    executeAutoPlay() {}
+  });
+  const errRoom = createBaseRoom();
+  const errRecord = replayStore.createMatchRecord({
+    players: errRoom.players.map((p, idx) => ({ seat: idx, name: p.name, isBot: !!p.isBot })),
+    bankerSeat: 0,
+    trumpSuit: 'spade',
+    trumpRank: '3',
+    bottomCards: [],
+    initialHands: [[], [], [], []],
+    roomId: 94
+  });
+  errRoom.gameState._replayRecord = errRecord;
+  const origErr = console.error;
+  console.error = () => {};
+  try {
+    errHandlers.endGame(errRoom, 94);
+  } finally {
+    console.error = origErr;
+  }
+  assert.strictEqual(errRecord._replayData, undefined, '落库异常时也必须清理 _replayData');
+  const errEndMsg = errBroadcasts.find(b => b.msg.type === 'gameEnd');
+  assert.ok(errEndMsg && errEndMsg.msg.replayId === null, '落库异常时仍应正常广播 gameEnd 且 replayId 为 null');
+});
+
 test('endGame：1 真人 + 3 机器人练习局不调 adjustUserScore；4 真人正常计分', () => {
   const envPractice = createMockSettlementEnv();
   const practiceRoom = createBaseRoom();
@@ -3413,5 +3515,21 @@ test('test_s92_layered_budget_and_degrade_valve', () => {
   assert.ok(b30.T_max === 30 && b30.W <= 6, `maxThinkMs=30 收紧 T=30,W<=6，实际 ${b30.T_max}/${b30.W}`);
   assert.strictEqual(aiPimc.computePimcValve(0, 0, 5), null, 'maxThinkMs<=0 返回 null');
 });
+
+// ===================== Stage 93: 自动发现并运行 ai-*.test.js =====================
+const testsDir = path.join(__dirname, 'tests', 'huolong');
+if (fs.existsSync(testsDir)) {
+  const aiTestFiles = fs.readdirSync(testsDir)
+    .filter(f => f.startsWith('ai-') && f.endsWith('.test.js'))
+    .sort();
+
+  for (const file of aiTestFiles) {
+    const testModule = require(path.join(testsDir, file));
+    if (typeof testModule.run === 'function') {
+      console.log(`\n--- 运行 ${file} ---`);
+      testModule.run(test);
+    }
+  }
+}
 
 console.log(`\n攉龙规则单元测试完成: 通过 ${passed} 项\n`);

@@ -449,9 +449,9 @@ const SUIT_SYMBOL = { spade: '♠', heart: '♥', diamond: '♦', club: '♣' };
 const SUIT_NAME   = { spade: '黑桃', heart: '红心', diamond: '方块', club: '梅花' };
 const SUIT_IMG_PREFIX = { spade: 'Spade', heart: 'Heart', diamond: 'Diamond', club: 'Club' };
 const CARD_BACK_MAP = {
-  dora:  { cls: 'card-back dora-back',  src: '/huolong/dora/184x272/Back.png' },
-  dogs:  { cls: 'card-back dogs-back',  src: '/huolong/dogs/Card_Back.png' },
-  dora2: { cls: 'card-back dora2-back', src: '/huolong/dora2/Back.png' }
+  dora:  { cls: 'card-back dora-back',  src: '/huolong/dora/184x272/Back.webp' },
+  dogs:  { cls: 'card-back dogs-back',  src: '/huolong/dogs/Card_Back.webp' },
+  dora2: { cls: 'card-back dora2-back', src: '/huolong/dora2/Back.webp' }
 };
 const _preloadedCardStyles = new Set();
 
@@ -470,17 +470,17 @@ function getCdnAssetUrl(relPath) {
 
 function buildStyleCardImageSrc(card, basePath, smallJokerFile) {
   if (card.isJoker) {
-    const file = card.jokerType === 'big' ? 'Joker_Big.png' : smallJokerFile;
+    const file = card.jokerType === 'big' ? 'Joker_Big.webp' : smallJokerFile.replace('.png', '.webp');
     return getCdnAssetUrl(`${basePath}/${file}`);
   }
   const suitPrefix = SUIT_IMG_PREFIX[card.suit];
   if (!suitPrefix) return '';
-  return getCdnAssetUrl(`${basePath}/${suitPrefix}_${String(card.value)}.png`);
+  return getCdnAssetUrl(`${basePath}/${suitPrefix}_${String(card.value)}.webp`);
 }
 
-function getDoraCardImageSrc(card)  { return buildStyleCardImageSrc(card, '/huolong/dora/184x272', 'Joker_Little.png'); }
-function getDogsCardImageSrc(card)  { return buildStyleCardImageSrc(card, '/huolong/dogs', 'Joker_Small.png'); }
-function getDora2CardImageSrc(card) { return buildStyleCardImageSrc(card, '/huolong/dora2', 'Joker_Small.png'); }
+function getDoraCardImageSrc(card)  { return buildStyleCardImageSrc(card, '/huolong/dora/184x272', 'Joker_Little.webp'); }
+function getDogsCardImageSrc(card)  { return buildStyleCardImageSrc(card, '/huolong/dogs', 'Joker_Small.webp'); }
+function getDora2CardImageSrc(card) { return buildStyleCardImageSrc(card, '/huolong/dora2', 'Joker_Small.webp'); }
 
 const STYLE_CARD_SRC_GETTERS = {
   dora: getDoraCardImageSrc,

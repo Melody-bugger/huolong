@@ -1367,7 +1367,15 @@ function registerSiteRoutes(app, auth, hooks = {}) {
     if (!isParticipant && !users.userIsSuperAdmin(sess.username)) {
       return res.status(403).json({ ok: false, message: '无权查看该局棋谱' });
     }
-    if (!match.replay || !Array.isArray(match.replay.moves) || match.replay.moves.length === 0) {
+    const hasMovesReplay = !!(match.replay && Array.isArray(match.replay.moves) && match.replay.moves.length > 0);
+    const hasHuolongV1Replay = !!(
+      match.game === 'huolong' &&
+      match.replay &&
+      match.replay.version === 1 &&
+      Array.isArray(match.replay.tricks) &&
+      Array.isArray(match.replay.initialHands)
+    );
+    if (!hasMovesReplay && !hasHuolongV1Replay) {
       return res.status(404).json({ ok: false, message: '该局暂无棋谱数据' });
     }
     res.json({ ok: true, match });

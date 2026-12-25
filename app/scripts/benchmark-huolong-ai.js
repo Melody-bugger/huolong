@@ -1311,13 +1311,22 @@ async function runWorkerChunk(pairIndices, cfg, hintOpts) {
         hintOpts: { worldCount: hintOpts.worldCount, maxThinkMs: hintOpts.maxThinkMs }
       }
     });
+    let settled = false;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(value);
+    };
     worker.on('message', (msg) => {
-      if (msg.ok) resolve({ results: msg.results, telemetry: msg.telemetry });
-      else reject(new Error(msg.error || 'Worker failed'));
+      if (msg && msg.ok) finish(null, { results: msg.results, telemetry: msg.telemetry });
+      else finish(new Error((msg && msg.error) || 'Worker failed'));
     });
-    worker.on('error', reject);
+    worker.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
     worker.on('exit', (code) => {
-      if (code !== 0) reject(new Error(`Worker exited with code ${code}`));
+      // code 0 但未 postMessage 时也必须 reject，防止 Promise 永不 settle 挂死
+      if (!settled) finish(new Error(`Worker exited without reporting result (code ${code})`));
+      else if (code !== 0) finish(new Error(`Worker exited with code ${code}`));
     });
   });
 }

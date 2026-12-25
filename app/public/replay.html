@@ -310,6 +310,7 @@
         <div class="replay-actions-top">
           <span id="replayBoardStyleHost" class="board-style-host hidden"></span>
           <button type="button" class="replay-btn hidden" id="exportRecordBtn">📥 导出棋谱</button>
+          <button type="button" class="replay-btn hidden" id="printRecordBtn">🖨️ 打印棋谱</button>
           <button type="button" class="replay-btn" id="soundToggleBtn">🔊 音效</button>
           <button type="button" class="replay-btn" id="replayBackBtn">返回</button>
         </div>
@@ -361,9 +362,13 @@
   </div>
 
   <div id="notification" class="notification hidden"></div>
+  <script src="/js/site-utils-extra.js"></script>
   <script src="/js/site-utils.js"></script>
   <script src="/js/sound-fx.js"></script>
   <script src="/js/board-visuals.js"></script>
+  <script src="/js/board-hints-cn.js"></script>
+  <script src="/js/board-print.js"></script>
+  <script src="/js/replay-huolong.js"></script>
   <script src="/js/replay.js"></script>
 </body>
 </html>
