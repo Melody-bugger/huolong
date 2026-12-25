@@ -1863,20 +1863,22 @@ async function runTests(tempDb) {
     assert(rmRes.status === 200 && rmRes.json?.removed === true, 'POST /api/friends/remove 删除好友成功');
 
     // 前端公共模块断言
-    const [suRes, suExtraRes] = await Promise.all([
+    const [suRes, suExtraRes, suSocialRes] = await Promise.all([
       request('GET', '/js/site-utils.js'),
-      request('GET', '/js/site-utils-extra.js')
+      request('GET', '/js/site-utils-extra.js'),
+      request('GET', '/js/site-utils-social.js')
     ]);
-    const suAll = `${suRes.raw}\n${suExtraRes.raw}`;
+    const suAll = `${suRes.raw}\n${suExtraRes.raw}\n${suSocialRes.raw}`;
     assert(
       suRes.status === 200 &&
       suExtraRes.status === 200 &&
+      suSocialRes.status === 200 &&
       suAll.includes('openFriendsModal') &&
       suAll.includes('openSpectateFeaturedModal') &&
       suAll.includes('enterSpectateRoom') &&
       suAll.includes('openAvatarPickerModal') &&
       suAll.includes('openAchievementsModal'),
-      '/js/site-utils.js 与 /js/site-utils-extra.js 包含好友系统、观战、头像选择与成就徽章公共入口'
+      '/js/site-utils.js 与 /js/site-utils-extra.js、/js/site-utils-social.js 包含好友系统、观战、头像选择与成就徽章公共入口'
     );
 
     // UX-3 头像接口校验（未登录 401、非法预设 400、合法保存生效）

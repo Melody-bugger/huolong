@@ -473,10 +473,10 @@
       }
     }
 
-    // 仅在真实 Pikafish eval 均非空时叠加评分剧变/恶手提示
+    // 仅在真实 Pikafish eval 均非空时叠加评分剧变/恶手提示（0-100 胜率百分比口径）
     if (hasRealEvalPair(prevEval, currEval)) {
       const diff = currEval - prevEval;
-      if (Math.abs(diff) > 300) {
+      if (Math.abs(diff) >= 25) {
         severity = 'critical';
         detail = detail ? detail + ' / 评分剧变' : '评分剧变';
       } else if (diff <= -15) {

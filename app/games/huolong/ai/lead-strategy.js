@@ -263,13 +263,16 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
   }
   const legacySplitPenalty = splitPenalty;
   const s90Tactics = !!(stage90 && stage90.enableTactics);
+  const s90FollowRuff = stage90 && stage90.tacticsFollowRuff !== undefined ? !!stage90.tacticsFollowRuff : s90Tactics;
+  const s90Threshold = stage90 && stage90.tacticsThreshold !== undefined ? !!stage90.tacticsThreshold : s90Tactics;
+  const s90LeadThrow = stage90 && stage90.tacticsLeadThrow !== undefined ? !!stage90.tacticsLeadThrow : s90Tactics;
   // 审计修复②：legacyLeadBonus 消融开关——仅 s90 战术开启时允许归零旧领出侧重叠项（V2 递刀 +8 / V3 清主 +12），
   // 保护 v1~v4 纯旧启发式路径不受开关影响；默认（未传或 true）保持现状，不改默认行为
-  const legacyLeadActive = !s90Tactics
+  const legacyLeadActive = !(s90Tactics || s90LeadThrow)
     ? true
     : (stage90 && stage90.legacyLeadBonus !== undefined ? !!stage90.legacyLeadBonus : true);
   let stage90SplitAdjust = 0;
-  if (s90Tactics) {
+  if (s90FollowRuff) {
     splitPenalty = 0;
     if (cards.length === 1 && cardGrpLen >= 2) {
       const isHighOrTrumpPair = isMain0
@@ -402,11 +405,11 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
   if (effUseBottomVsScore && dynamicTradeoff) {
     bottomProtectWeight = clamp(W.bottomProtectWeightMin || 0.35, W.bottomProtectWeightMax || 2.20, dynamicTradeoff.bottomProtectWeight);
   }
-  const stage90Urgency = s90Tactics && stage90 && Number.isFinite(Number(stage90.urgency))
+  const stage90Urgency = s90Threshold && stage90 && Number.isFinite(Number(stage90.urgency))
     ? Number(stage90.urgency)
     : 1;
   const stage90BottomFactor = clamp(0.5, 1.5, 2 - stage90Urgency);
-  if (s90Tactics && stage90Urgency !== 1) {
+  if (s90Threshold && stage90Urgency !== 1) {
     scoreStakes *= stage90Urgency;
     bottomProtectWeight *= stage90BottomFactor;
   }
@@ -534,7 +537,7 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
       else if (eLen >= 5) utility += W.establishBonus5;
     }
     utility -= cardSpendCost * 0.25;
-    if (s90Tactics && stage90 && stage90.belief) {
+    if (s90LeadThrow && stage90 && stage90.belief) {
       const s90TrumpRank = gs.trumpRank !== undefined && gs.trumpRank !== null ? gs.trumpRank : currentLevel;
       const s90LeadRaw = aiTactics.evaluateLeadTactics(cards, hand, stage90.belief, {
         trumpSuit,
@@ -852,7 +855,7 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
   // Task 3：残局 3~6 手保底/抠底多步规划（只在 hand.length<=6 启用，复用现有预算）
   if (endgamePlan && endgamePlan.active) {
     const tracker = endgamePlan.tracker;
-    const bottomWeight = endgamePlan.endgameBottomWeight * (s90Tactics ? stage90BottomFactor : 1);
+    const bottomWeight = endgamePlan.endgameBottomWeight * (s90Threshold ? stage90BottomFactor : 1);
     const isLastPlay = cards.length >= hand.length;
     const isMainCardFn = (c) => isMainCard(c, trumpSuit, currentLevel);
     const containsMasterTrump = cards.some(c => isMainCardFn(c) && tracker.isMasterCard(c, playCtx));
@@ -909,7 +912,7 @@ function evaluateCandidateAnalytically(cand, player, gs, memory, situation, rema
     }
   }
 
-  if (s90Tactics) utility += stage90SplitAdjust;
+  if (s90FollowRuff) utility += stage90SplitAdjust;
 
   return {
     cand,

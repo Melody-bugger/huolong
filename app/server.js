@@ -691,7 +691,7 @@ function takeHuolongAnalyzeSlot(key) {
 }
 
 if (gamesMap.huolong) {
-  app.post('/api/huolong/analyze', jsonDefault, (req, res) => {
+  app.post('/api/huolong/analyze', jsonDefault, async (req, res) => {
     const sess = auth.getSession(req);
     if (!sess) return res.status(401).json({ ok: false, message: '未登录' });
 
@@ -751,18 +751,18 @@ if (gamesMap.huolong) {
       return res.status(503).json({ ok: false, message: 'AI 点评服务尚未就绪' });
     }
 
-    // 调用分析
+    // 调用异步线程池分析（内部自动处理闲家底牌脱敏与降级兜底）
     try {
       let result;
       if (mode === 'step') {
-        result = aiReview.analyzeStep({
+        result = await aiReview.analyzeStepAsync({
           replayData,
           seat,
           trickIndex,
           playIndex
         });
       } else {
-        result = aiReview.analyzeSummary({
+        result = await aiReview.analyzeSummaryAsync({
           replayData,
           seat
         });

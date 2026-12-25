@@ -29,6 +29,11 @@ const STAGE90_LEAD_TACTICS_WEIGHT = 0.25;
 
 const DEFAULT_AI_FLAGS = Object.freeze({
   tactics: true,
+  tacticsBottom: false,
+  tacticsBid: true,
+  tacticsLeadThrow: true,
+  tacticsFollowRuff: true,
+  tacticsThreshold: false,
   bid: true,
   bayesian: true,
   equivTt: true,
@@ -461,14 +466,27 @@ function resolveStage90Flags(gs, options) {
     if (g !== undefined) return !!g;
     return !!DEFAULT_AI_FLAGS[aiKey];
   };
+  const enableTactics = pick('tactics', 'enableTactics');
+  const pickTacticsSub = (subKey, legacyFallback) => {
+    if (aiFlags && aiFlags[subKey] !== undefined) return !!aiFlags[subKey];
+    if (aiFlags && aiFlags.tactics !== undefined) return !!aiFlags.tactics;
+    if (legacyFallback !== undefined) return !!legacyFallback;
+    return enableTactics;
+  };
+  const enableBid = pick('bid', 'enableBid');
   return {
-    enableTactics: pick('tactics', 'enableTactics'),
+    enableTactics,
+    tacticsBottom: pickTacticsSub('tacticsBottom'),
+    tacticsBid: pickTacticsSub('tacticsBid', enableBid),
+    tacticsLeadThrow: pickTacticsSub('tacticsLeadThrow'),
+    tacticsFollowRuff: pickTacticsSub('tacticsFollowRuff'),
+    tacticsThreshold: pickTacticsSub('tacticsThreshold'),
     enablePimc: pick('endgamePimc', 'enablePimc'),
     legacyLeadBonus: optL !== undefined ? !!optL : (gsL !== undefined ? !!gsL : true),
     enableBayesian: pick('bayesian', 'enableBayesian'),
     enableEquivTt: pick('equivTt', 'enableEquivTt'),
     enableMidPimc: pick('midPimc', 'enableMidPimc'),
-    enableBid: pick('bid', 'enableBid')
+    enableBid
   };
 }
 

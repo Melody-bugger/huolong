@@ -11,7 +11,10 @@ const os = require('os');
 const path = require('path');
 const { Worker } = require('worker_threads');
 
-const POOL_SIZE = Math.max(2, Math.min(Number(process.env.HUOLONG_AI_WORKERS) || (os.cpus().length - 1), 4));
+const _envWorkers = Number(process.env.HUOLONG_AI_WORKERS);
+const POOL_SIZE = (Number.isInteger(_envWorkers) && _envWorkers >= 1)
+  ? Math.min(_envWorkers, 4)
+  : Math.max(2, Math.min(os.cpus().length - 1, 4));
 const MAX_QUEUE = 64;
 const DEFAULT_TIMEOUT_MS = 1500;
 

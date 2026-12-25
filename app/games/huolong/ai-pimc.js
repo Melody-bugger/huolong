@@ -226,28 +226,28 @@ function findTrickWinner(plays, trumpSuit, trumpRank) {
   const leadCards = Array.isArray(lead.cards) ? lead.cards : [];
   if (leadCards.length === 0) return null;
   const leadEff = getEffSuit(leadCards[0], trumpSuit, trumpRank);
+  const leadAllMain = leadCards.every(c => getEffSuit(c, trumpSuit, trumpRank) === 'TRUMP');
   let winner = {
     seat: lead.seat,
     type: getPlayType(leadCards),
-    isMain: leadEff === 'TRUMP',
+    isMain: leadAllMain,
     power: playPower(leadCards, trumpSuit, trumpRank)
   };
   for (let i = 1; i < plays.length; i++) {
     const p = plays[i];
     if (!p || !Array.isArray(p.cards) || p.cards.length === 0) continue;
-    const c0 = p.cards[0];
-    const cEff = getEffSuit(c0, trumpSuit, trumpRank);
-    const cIsMain = cEff === 'TRUMP';
     const cType = getPlayType(p.cards);
-    if (cType === 0) continue;
+    if (cType === 0 || cType !== winner.type) continue;
+    const allMain = p.cards.every(c => getEffSuit(c, trumpSuit, trumpRank) === 'TRUMP');
+    const allSameLeadSuit = !leadAllMain && p.cards.every(c => getEffSuit(c, trumpSuit, trumpRank) === leadEff);
+    if (!allMain && !allSameLeadSuit) continue;
     const cPower = playPower(p.cards, trumpSuit, trumpRank);
-    const canCompete = cIsMain || (!winner.isMain && cEff === leadEff);
-    if (!canCompete) continue;
-    const wins = (cIsMain && !winner.isMain) ||
-      (cType > winner.type) ||
-      (cType === winner.type && cPower > winner.power);
-    if (wins) {
-      winner = { seat: p.seat, type: cType, isMain: cIsMain, power: cPower };
+    if (allMain && !winner.isMain) {
+      winner = { seat: p.seat, type: cType, isMain: true, power: cPower };
+    } else if (allMain && winner.isMain && cPower > winner.power) {
+      winner = { seat: p.seat, type: cType, isMain: true, power: cPower };
+    } else if (allSameLeadSuit && !winner.isMain && cPower > winner.power) {
+      winner = { seat: p.seat, type: cType, isMain: false, power: cPower };
     }
   }
   return winner;

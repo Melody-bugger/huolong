@@ -1142,6 +1142,19 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
     enableMidPimc: flags.enableMidPimc !== false,
     enableBid: flags.enableBid !== false,
     legacyLeadBonus: flags.legacyLeadBonus !== false,
+    aiFlags: {
+      tactics: flags.enableTactics !== false,
+      tacticsBottom: flags.tacticsBottom !== undefined ? !!flags.tacticsBottom : (flags.enableTactics !== false),
+      tacticsBid: flags.tacticsBid !== undefined ? !!flags.tacticsBid : (flags.enableTactics !== false),
+      tacticsLeadThrow: flags.tacticsLeadThrow !== undefined ? !!flags.tacticsLeadThrow : (flags.enableTactics !== false),
+      tacticsFollowRuff: flags.tacticsFollowRuff !== undefined ? !!flags.tacticsFollowRuff : (flags.enableTactics !== false),
+      tacticsThreshold: flags.tacticsThreshold !== undefined ? !!flags.tacticsThreshold : (flags.enableTactics !== false),
+      bid: flags.enableBid !== false,
+      bayesian: flags.enableBayesian !== false,
+      equivTt: flags.enableEquivTt !== false,
+      endgamePimc: flags.enablePimc !== false,
+      midPimc: flags.enableMidPimc !== false
+    },
     // 兼容现役 hint-ai.js / bot.js 旧字段名
     currentLevel: deal.currentLevel,
     bankerPosition: DUPLEX_BANKER_POSITION,
@@ -1253,11 +1266,13 @@ function computeTimingStats(timesMs) {
 }
 
 const ABLATION_MATRIX_CONFIGS = [
-  { label: 'tactics_only', flags: { enableTactics: true, enableBid: true, enablePimc: false, enableBayesian: false, enableEquivTt: false, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'endgame_only', flags: { enablePimc: true, enableBayesian: true, enableEquivTt: true, enableTactics: false, enableBid: false, enableMidPimc: false, legacyLeadBonus: true } },
-  { label: 'no_mid_pimc', flags: { enableTactics: true, enablePimc: true, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, enableBid: true, legacyLeadBonus: true } },
-  { label: 'all_on', flags: { enableTactics: true, enablePimc: true, enableBayesian: true, enableEquivTt: true, enableMidPimc: true, enableBid: true, legacyLeadBonus: true } },
-  { label: 'no_bayesian', flags: { enableTactics: true, enablePimc: true, enableBayesian: false, enableEquivTt: true, enableMidPimc: true, enableBid: true, legacyLeadBonus: true } }
+  { label: 'only_bottom', flags: { enableTactics: false, tacticsBottom: true, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'only_bid', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: true, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: false, enableBid: true, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'only_lead_throw', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: true, tacticsFollowRuff: false, tacticsThreshold: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'only_follow_ruff', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: true, tacticsThreshold: false, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'only_threshold', flags: { enableTactics: false, tacticsBottom: false, tacticsBid: false, tacticsLeadThrow: false, tacticsFollowRuff: false, tacticsThreshold: true, enableBid: false, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'all_tactics', flags: { enableTactics: true, tacticsBottom: true, tacticsBid: true, tacticsLeadThrow: true, tacticsFollowRuff: true, tacticsThreshold: true, enableBid: true, enablePimc: false, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } },
+  { label: 'endgame_pimc_v2', flags: { enableTactics: true, tacticsBottom: true, tacticsBid: true, tacticsLeadThrow: true, tacticsFollowRuff: true, tacticsThreshold: true, enableBid: true, enablePimc: true, enableBayesian: true, enableEquivTt: true, enableMidPimc: false, legacyLeadBonus: true } }
 ];
 
 function createTelemetry() {
@@ -1380,6 +1395,11 @@ async function runDuplexMode(cfg) {
     // 未指定 --ablation：NewAI 使用 hint-ai 锁定的 DEFAULT_AI_FLAGS（与线上默认一致）
     cfg.newFlags = {
       enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
+      tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
+      tacticsBid: DEFAULT_AI_FLAGS.tacticsBid !== false,
+      tacticsLeadThrow: DEFAULT_AI_FLAGS.tacticsLeadThrow !== false,
+      tacticsFollowRuff: DEFAULT_AI_FLAGS.tacticsFollowRuff !== false,
+      tacticsThreshold: DEFAULT_AI_FLAGS.tacticsThreshold !== false,
       enablePimc: DEFAULT_AI_FLAGS.endgamePimc !== false,
       enableBayesian: DEFAULT_AI_FLAGS.bayesian !== false,
       enableEquivTt: DEFAULT_AI_FLAGS.equivTt !== false,
@@ -1388,11 +1408,17 @@ async function runDuplexMode(cfg) {
       legacyLeadBonus: true
     };
   } else {
-    // 旧 --ablation 语义向后兼容：以 6 开关全开为基准关闭指定项
+    // 旧 --ablation 语义向后兼容：以全开为基准关闭指定项（支持 5 个战术子开关单独消融）
     const allOff = ablationSet.has('all');
+    const tacticsOff = allOff || ablationSet.has('tactics');
     const legacyLeadOff = allOff || ablationSet.has('legacy_lead');
     cfg.newFlags = {
-      enableTactics: !(allOff || ablationSet.has('tactics')),
+      enableTactics: !tacticsOff,
+      tacticsBottom: !(tacticsOff || ablationSet.has('tactics_bottom')),
+      tacticsBid: !(tacticsOff || ablationSet.has('tactics_bid')),
+      tacticsLeadThrow: !(tacticsOff || ablationSet.has('tactics_lead_throw')),
+      tacticsFollowRuff: !(tacticsOff || ablationSet.has('tactics_follow_ruff')),
+      tacticsThreshold: !(tacticsOff || ablationSet.has('tactics_threshold')),
       enablePimc: !(allOff || ablationSet.has('pimc')),
       enableBayesian: !(allOff || ablationSet.has('bayesian')),
       enableEquivTt: !(allOff || ablationSet.has('equiv_tt')),

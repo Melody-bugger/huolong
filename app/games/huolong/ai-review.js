@@ -239,9 +239,9 @@ function countRemainingHands(replayData, tricksBefore, currentPlays) {
   return counts;
 }
 
-function buildPositionView(replayData, seat, trickIndex, playIndex) {
+function buildPositionView(replayData, seat, trickIndex, playIndex, _alreadyNormalized = false) {
   if (!replayData || typeof replayData !== 'object') throw new Error('replayData 无效');
-  const normalized = normalizeReplayData(replayData);
+  const normalized = _alreadyNormalized ? replayData : normalizeReplayData(replayData);
   const tricks = Array.isArray(normalized.tricks) ? normalized.tricks : [];
   const trick = tricks[trickIndex];
   if (!trick || !Array.isArray(trick.plays)) throw new Error(`无效 trickIndex: ${trickIndex}`);
@@ -553,7 +553,7 @@ function analyzeStepDirect(args = {}) {
   const seat = Number(args.seat);
   const trickIndex = Number(args.trickIndex);
   const playIndex = Number(args.playIndex);
-  const view = buildPositionView(replayData, seat, trickIndex, playIndex);
+  const view = buildPositionView(replayData, seat, trickIndex, playIndex, true);
   const { player, gs, myHand, actualCards } = view;
   const opts = { ...DEFAULT_REVIEW_OPTIONS, ...(args.options || {}) };
   const hintRes = hintAi.computeVipHint(player, gs, opts);

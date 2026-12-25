@@ -12,9 +12,12 @@ const aiTactics = require('./ai-tactics');
 const aiWorkerPool = require('./ai-worker-pool');
 
 function getAutoBuryCards(player, gs) {
-  const tacticsOn = gs && gs.aiFlags && gs.aiFlags.tactics !== undefined
-    ? !!gs.aiFlags.tactics
-    : !(gs && gs.enableTactics === false);
+  const aiFlags = gs && gs.aiFlags ? gs.aiFlags : null;
+  const tacticsOn = aiFlags && aiFlags.tacticsBottom !== undefined
+    ? !!aiFlags.tacticsBottom
+    : (aiFlags && aiFlags.tactics !== undefined
+      ? !!aiFlags.tactics
+      : !(gs && gs.enableTactics === false));
   if (gs && tacticsOn && player && Array.isArray(player.hand) && player.hand.length > 6) {
     try {
       const res = aiTactics.chooseOptimalBottom(player.hand, {
@@ -403,8 +406,14 @@ function stripNonSerializableOptions(options) {
 
 function buildPureHeuristicFlags(gs, options) {
   const base = (options && options.aiFlags) || (gs && gs.aiFlags) || {};
+  const tDefault = base.tactics !== undefined ? !!base.tactics : true;
   return {
-    tactics: base.tactics !== undefined ? !!base.tactics : true,
+    tactics: tDefault,
+    tacticsBottom: base.tacticsBottom !== undefined ? !!base.tacticsBottom : tDefault,
+    tacticsBid: base.tacticsBid !== undefined ? !!base.tacticsBid : tDefault,
+    tacticsLeadThrow: base.tacticsLeadThrow !== undefined ? !!base.tacticsLeadThrow : tDefault,
+    tacticsFollowRuff: base.tacticsFollowRuff !== undefined ? !!base.tacticsFollowRuff : tDefault,
+    tacticsThreshold: base.tacticsThreshold !== undefined ? !!base.tacticsThreshold : tDefault,
     bid: base.bid !== undefined ? !!base.bid : true,
     bayesian: base.bayesian !== undefined ? !!base.bayesian : true,
     equivTt: base.equivTt !== undefined ? !!base.equivTt : true,

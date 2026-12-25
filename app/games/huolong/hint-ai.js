@@ -45,14 +45,20 @@ function computeVipHint(player, gs, options = {}) {
   const stage90Switches = resolveStage90Flags(gs, options);
   const stage90AlgoActive = !!flags.useC; // v5 及后续版本启用；v1~v4 历史版本保持不变
   const enableStage90Tactics = stage90Switches.enableTactics && stage90AlgoActive;
+  const tacticsLeadThrow = stage90Switches.tacticsLeadThrow && stage90AlgoActive;
+  const tacticsFollowRuff = stage90Switches.tacticsFollowRuff && stage90AlgoActive;
+  const tacticsThreshold = stage90Switches.tacticsThreshold && stage90AlgoActive;
+  const anySubTactics = tacticsLeadThrow || tacticsFollowRuff || tacticsThreshold || enableStage90Tactics;
   const enableStage90Pimc = stage90Switches.enablePimc && stage90AlgoActive;
   const stage90Seats = getStage90Seats(player, gs);
   let stage90Belief = null;
   let stage90Urgency = 1;
-  if (enableStage90Tactics || enableStage90Pimc || (stage90AlgoActive && stage90Switches.enableMidPimc)) {
+  if (anySubTactics || enableStage90Pimc || (stage90AlgoActive && stage90Switches.enableMidPimc)) {
     stage90Belief = buildStage90Belief(player, gs, memory);
-    if (enableStage90Tactics && stage90Belief) {
+    if (anySubTactics && stage90Belief) {
       mergeBeliefIntoMemory(memory, stage90Belief);
+    }
+    if (tacticsThreshold && stage90Belief) {
       const idleScore90 = Number(gs.idleScore) || 0;
       const remainingUnseenPoints = (memory.remainingOutsideScore || 0) + (memory.tableScore || 0);
       stage90Urgency = aiTactics.calcThresholdUrgency(idleScore90, remainingUnseenPoints, options.thresholds);
@@ -60,6 +66,11 @@ function computeVipHint(player, gs, options = {}) {
   }
   const stage90Eval = {
     enableTactics: enableStage90Tactics,
+    tacticsBottom: stage90Switches.tacticsBottom && stage90AlgoActive,
+    tacticsBid: stage90Switches.tacticsBid && stage90AlgoActive,
+    tacticsLeadThrow,
+    tacticsFollowRuff,
+    tacticsThreshold,
     enablePimc: enableStage90Pimc,
     legacyLeadBonus: stage90Switches.legacyLeadBonus,
     enableBayesian: stage90Switches.enableBayesian,

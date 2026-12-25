@@ -470,7 +470,7 @@ function getCdnAssetUrl(relPath) {
 
 function buildStyleCardImageSrc(card, basePath, smallJokerFile) {
   if (card.isJoker) {
-    const file = card.jokerType === 'big' ? 'Joker_Big.webp' : smallJokerFile.replace('.png', '.webp');
+    const file = card.jokerType === 'big' ? 'Joker_Big.webp' : smallJokerFile;
     return getCdnAssetUrl(`${basePath}/${file}`);
   }
   const suitPrefix = SUIT_IMG_PREFIX[card.suit];
