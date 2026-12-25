@@ -25,11 +25,11 @@ const LOOKAHEAD_TRICKS = 3;
 
 const STAGE90_LEAD_TACTICS_WEIGHT = 0.25;
 
-// Stage 92 最终锁定默认开关（由 5 组消融矩阵 + 双种子 400 副裁决，benchmark new/base 与本表一致）
+// Stage 98 Wave 2 锁定默认开关（6 组 400 副真消融 + 3 种子 600 副终验；保留正收益且 p99Ms<=6.5ms 子开关）
 
 const DEFAULT_AI_FLAGS = Object.freeze({
   tactics: true,
-  tacticsBottom: false,
+  tacticsBottom: true,
   tacticsBid: true,
   tacticsLeadThrow: false,
   tacticsSmartLead: false,

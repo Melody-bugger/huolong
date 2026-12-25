@@ -1,0 +1,464 @@
+/* 攉龙牌桌与图片牌面样式（Stage 98 从 /css/style.css 抽离） */
+/* ===================== 游戏页面 ===================== */
+.page-game { overflow: hidden; }
+
+.game-table {
+  position: relative; z-index: 1;
+  width: 100vw; height: 100vh;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  grid-template-columns: 1fr;
+}
+
+.top-area {
+  display: flex; flex-direction: column;
+  align-items: center; padding: 8px;
+  background: rgba(10,25,40,0.6);
+  border-bottom: 1px solid rgba(200,168,75,0.15);
+}
+
+.center-row {
+  display: grid;
+  grid-template-columns: 140px 1fr 140px;
+  overflow: hidden;
+}
+
+.left-area, .right-area {
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  padding: 8px;
+  background: rgba(10,25,40,0.5);
+  border-right: 1px solid rgba(200,168,75,0.15);
+}
+
+.right-area { border-right: none; border-left: 1px solid rgba(200,168,75,0.15); }
+
+.play-zone {
+  position: relative;
+  background: radial-gradient(ellipse at center, #0f2a3d 0%, #081820 80%);
+  display: flex; align-items: center; justify-content: center;
+}
+
+.bottom-area {
+  background: rgba(10,25,40,0.7);
+  border-top: 1px solid rgba(200,168,75,0.2);
+  padding: 8px 12px;
+  display: flex; flex-direction: column;
+  align-items: center; gap: 6px;
+}
+
+/* 玩家信息条 */
+.player-info-bar {
+  display: flex; align-items: center; gap: 8px;
+}
+
+.pname {
+  font-size: 13px; color: var(--gold-light); font-weight: bold;
+}
+
+.pcount {
+  font-size: 11px; color: var(--text-dim);
+}
+
+.turn-highlight {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--gold);
+  box-shadow: 0 0 8px var(--gold);
+  animation: pulse 1s ease-in-out infinite;
+  display: none;
+}
+.turn-highlight.active { display: block; }
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50%       { opacity: 0.5; transform: scale(1.5); }
+}
+
+/* 对手手牌（背面） */
+.opponent-hand {
+  display: flex; justify-content: center;
+  flex-wrap: nowrap; overflow: hidden;
+}
+
+.card-back {
+  width: var(--card-w); height: var(--card-h);
+  background:
+    repeating-linear-gradient(45deg, rgba(207, 169, 78, 0.08) 0 3px, transparent 3px 8px),
+    repeating-linear-gradient(-45deg, rgba(207, 169, 78, 0.08) 0 3px, transparent 3px 8px),
+    linear-gradient(145deg, #1a4d73 0%, #0d2b45 100%);
+  border: 1.5px solid rgba(220, 186, 98, 0.58);
+  border-radius: 7px;
+  margin: 0 -16px;
+  position: relative;
+  box-shadow: 1px 2px 6px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.card-back::after {
+  content: '攉';
+  position: absolute; inset: 3px;
+  border: 1px solid rgba(220, 186, 98, 0.36);
+  border-radius: 4px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 17px; color: rgba(240, 212, 126, 0.5);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+/* Dora / Dora2 / Dogs 风格：牌背用图片渲染，统一白边与左分隔投影 */
+.dora-back,
+.dora2-back,
+.dogs-back {
+  background: #f8f6ef !important;
+  border: 1px solid rgba(255, 255, 255, 0.72) !important;
+  box-shadow: -1px 2px 5px rgba(0, 0, 0, 0.36) !important;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.dora-back::after,
+.dora2-back::after,
+.dogs-back::after {
+  content: none !important;
+  display: none !important;
+}
+.dora-back img,
+.dora2-back img,
+.dogs-back img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.opponent-hand.vertical { flex-direction: column; }
+.opponent-hand.vertical .card-back { margin: -18px 0; }
+
+/* 出牌区域 */
+.played-area {
+  position: absolute;
+  display: flex; flex-wrap: wrap; gap: 4px;
+  align-items: center; justify-content: center;
+}
+
+.played-top    { top: 10px;    left: 50%; transform: translateX(-50%); }
+.played-bottom { bottom: 10px; left: 50%; transform: translateX(-50%); }
+.played-left   { left: 10px;   top: 50%; transform: translateY(-50%); }
+.played-right  { right: 10px;  top: 50%; transform: translateY(-50%); }
+
+/* 游戏状态中心 */
+.game-center-status {
+  display: flex; flex-direction: column;
+  align-items: center; gap: 8px;
+  text-align: center;
+}
+
+.turn-indicator {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--gold-light);
+  padding: 5px 16px;
+  border: 1px solid var(--panel-btn-border);
+  border-radius: 999px;
+  background: var(--panel-btn-bg);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  letter-spacing: 1px;
+}
+
+.score-board {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.score-board .score-val {
+  color: var(--gold-light);
+  font-weight: bold; font-size: 17px;
+}
+
+.trump-info {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.trump-info span {
+  font-size: 15px; font-weight: bold;
+}
+
+.trump-spade, .trump-club { color: white; }
+.trump-heart, .trump-diamond { color: #ff5555; }
+
+/* ===================== 扑克牌 ===================== */
+.card {
+  width: var(--card-w); height: var(--card-h);
+  background: linear-gradient(165deg, #ffffff 0%, #fcfaf3 65%, #f3eee2 100%);
+  border: 1px solid rgba(185, 175, 155, 0.85);
+  border-radius: 7px;
+  position: relative;
+  cursor: pointer;
+  user-select: none;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease;
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  flex-shrink: 0;
+}
+
+.card:hover {
+  transform: translateY(-5px);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.45);
+}
+.card.selected {
+  transform: translateY(-12px);
+  box-shadow:
+    0 10px 20px rgba(0, 0, 0, 0.45),
+    0 0 14px rgba(240, 212, 126, 0.65);
+}
+.card.selected::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border: 2px solid var(--gold-light);
+  border-radius: 8px;
+  pointer-events: none;
+}
+
+.card-corner {
+  position: absolute;
+  display: flex; flex-direction: column;
+  align-items: center; line-height: 1;
+  font-size: 10px; font-weight: bold;
+}
+
+.card-corner.tl { top: 2px; left: 3px; }
+.card-corner.br { bottom: 2px; right: 3px; transform: rotate(180deg); }
+
+.card-symbol { font-size: 18px; }
+.card-center { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 20px; }
+
+.card.heart .card-corner, .card.heart .card-center,
+.card.diamond .card-corner, .card.diamond .card-center { color: #cc2222; }
+
+.card.spade .card-corner, .card.spade .card-center,
+.card.club .card-corner, .card.club .card-center { color: #111; }
+
+/* 大王 */
+.card.big-joker { background: linear-gradient(135deg, #fff5d0, #fff); }
+.card.big-joker .card-corner { color: #c00; }
+.card.big-joker .card-center { font-size: 14px; font-weight: bold; color: #c00; text-align: center; }
+
+/* 小王 */
+.card.small-joker { background: linear-gradient(135deg, #f0f0f0, #fff); }
+.card.small-joker .card-corner { color: #333; }
+.card.small-joker .card-center { font-size: 14px; font-weight: bold; color: #333; text-align: center; }
+
+/* 级牌标记（统一位于左上角标正下方、左侧可见窄条内） */
+.card.trump-level::before {
+  content: '主';
+  position: absolute;
+  top: 30px;
+  left: 2px;
+  right: auto;
+  transform: none;
+  padding: 1px 2px;
+  border-radius: 3px;
+  background: rgba(255, 250, 232, 0.94);
+  color: #9a6700;
+  font-size: 10px;
+  font-weight: bold;
+  line-height: 1.05;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  z-index: 2;
+  pointer-events: none;
+}
+
+/* 得分牌高亮（独立元素置于左下，不与选中态金框 ::after 冲突） */
+.card-score-dot {
+  position: absolute;
+  bottom: 3px;
+  left: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ff8c00;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.95);
+  z-index: 2;
+  pointer-events: none;
+}
+
+/* ===================== 图片牌面（Dora / Dora2 / Dogs） ===================== */
+.dora-card,
+.dora2-card,
+.dogs-card {
+  background: #fdfcf8;
+  border: 1px solid rgba(155, 145, 128, 0.78);
+  border-radius: 7px;
+  overflow: hidden;
+  box-shadow:
+    -2px 2px 6px rgba(0, 0, 0, 0.34),
+    0 1px 3px rgba(0, 0, 0, 0.22);
+}
+
+.dora-card:hover,
+.dora2-card:hover,
+.dogs-card:hover {
+  box-shadow:
+    -2px 4px 10px rgba(0, 0, 0, 0.42),
+    0 6px 14px rgba(0, 0, 0, 0.36);
+}
+
+.dora-card img,
+.dora2-card img,
+.dogs-card img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 6px;
+}
+
+.dora-card img,
+.dogs-card img {
+  object-fit: contain;
+  padding: 1px;
+}
+
+/* Dora2 去花：适度放大裁切外圈繁复花边与云朵，聚焦中间干净主体 */
+.dora2-card:not(.is-joker) img {
+  object-fit: cover !important;
+  object-position: center 54%;
+  transform: scale(1.08);
+}
+
+/* Dora2 大小王：完整保留底部 JOKER 字样不切边 */
+.dora2-card.is-joker img {
+  object-fit: contain !important;
+  transform: none;
+  padding: 1px;
+}
+
+/* 图片牌左上角干净角标（高对比白底遮盖原图角标杂纹，适配 4 套主题） */
+.card-img-corner {
+  position: absolute;
+  top: 2px;
+  left: 1px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.02;
+  padding: 1px 2px;
+  min-width: 14px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+  color: #16181d;
+  font-size: 10px;
+  font-weight: 800;
+  pointer-events: none;
+}
+
+.dora2-card.is-joker .card-img-corner {
+  min-width: 18px;
+}
+
+.card-img-corner.is-red {
+  color: #cc1e1e;
+}
+
+/* 图片牌选中态：内嵌金色描边置于 z-index: 3，不被 overflow: hidden 裁切 */
+.card.dora-card.selected,
+.card.dora2-card.selected,
+.card.dogs-card.selected {
+  border-color: #f0c954;
+  box-shadow:
+    -2px 2px 6px rgba(0, 0, 0, 0.34),
+    0 10px 20px rgba(0, 0, 0, 0.45),
+    0 0 14px rgba(240, 212, 126, 0.7),
+    inset 0 0 0 1px rgba(240, 212, 126, 0.8);
+}
+
+.card.dora-card.selected::after,
+.card.dora2-card.selected::after,
+.card.dogs-card.selected::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  left: 0;
+  bottom: 0;
+  width: auto;
+  height: auto;
+  transform: none;
+  background: transparent;
+  border: 2px solid #f0c954;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px rgba(255, 248, 214, 0.5);
+  z-index: 3;
+  pointer-events: none;
+}
+
+/* ===================== 手牌区 ===================== */
+.hand-container,
+.hand-cards {
+  display: flex;
+  justify-content: center;
+  flex-wrap: nowrap;
+  overflow: visible;
+  padding: 10px 20px 0;
+}
+
+.hand-container .card,
+.hand-cards .card {
+  margin: 0 -12px;
+  transition: transform 0.15s, margin 0.1s;
+}
+
+.hand-container .card:hover,
+.hand-cards .card:hover {
+  margin: 0 -8px;
+}
+
+.hand-container .card.selected,
+.hand-cards .card.selected {
+  margin: 0 -8px;
+}
+
+/* 游戏控制按钮 */
+.game-controls {
+  display: flex; gap: 12px; margin-top: 4px;
+}
+
+.btn-play {
+  padding: 8px 28px;
+  background: linear-gradient(180deg, #6dc430 0%, #4b9619 100%);
+  color: #fff;
+  border: 1px solid rgba(190, 248, 140, 0.55);
+  border-radius: 999px;
+  cursor: pointer; font-size: 15px; font-weight: bold;
+  font-family: inherit;
+  box-shadow: 0 4px 14px rgba(75, 150, 25, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition: transform 0.16s ease, box-shadow 0.2s ease, filter 0.2s ease;
+}
+.btn-play:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(109, 196, 48, 0.52);
+}
+.btn-play:active:not(:disabled) { transform: translateY(0) scale(0.97); }
+.btn-play:disabled { opacity: 0.42; cursor: not-allowed; box-shadow: none; }
+
+.btn-pass {
+  padding: 8px 20px;
+  background: var(--panel-field-bg);
+  border: 1px solid var(--panel-field-border);
+  color: var(--text-white); border-radius: 999px;
+  cursor: pointer; font-size: 14px;
+  font-family: inherit; transition: all 0.2s ease;
+}
+.btn-pass:hover { background: var(--panel-btn-bg); border-color: var(--panel-btn-border); }
+
+.btn-hint {
+  padding: 8px 16px;
+  background: var(--panel-btn-bg);
+  border: 1px solid var(--panel-btn-border);
+  color: var(--text-gold); border-radius: 999px;
+  cursor: pointer; font-size: 14px;
+  font-family: inherit; transition: all 0.2s ease;
+}
+.btn-hint:hover { background: rgba(207, 169, 78, 0.28); }

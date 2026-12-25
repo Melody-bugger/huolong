@@ -4,7 +4,7 @@
  * 结果按 pairIdx 返回主线程排序汇总；遥测在 worker 内累积后回传。
  */
 const { workerData, parentPort } = require('worker_threads');
-const { generateDuplexDeal, playDuplexLeg, createTelemetry } = require('./benchmark-huolong-ai');
+const { generateDuplexDeal, playDuplexLeg, createTelemetry } = require('./benchmark-sim');
 
 const { pairIndices, masterSeed, newAlgo, baseAlgo, newFlags, hintOpts } = workerData;
 
