@@ -730,6 +730,11 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
   const state = createDealState(legDeal);
   const timing = [];
   const tRef = hintOpts && hintOpts._telemetry ? hintOpts._telemetry : null;
+  const collectTrace = !!(hintOpts && hintOpts.collectTrace === true);
+  let traceBidSummary = 'none';
+  let traceThrowFailures = 0;
+  let traceTricks = null;
+  if (collectTrace) traceTricks = [];
   const bankerIsNew = newAiSeatPredicate(0);
   const resolvedBaseFlags = cfg.baseFlags || ALL_OFF_AI_FLAGS;
   const bankerFlags = bankerIsNew ? cfg.newFlags : resolvedBaseFlags;
@@ -745,6 +750,7 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
       });
       if (shouldApplyBidResult(bidRes, legDeal.trumpSuit)) {
         legDeal = { ...legDeal, trumpSuit: bidRes.suit };
+        if (collectTrace) traceBidSummary = `seat0:${bidRes.suit}:${bidRes.action}`;
       }
     }
     if (bankerFlags.tacticsBottom) {
@@ -822,17 +828,94 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
     });
     const elapsedMs = Number(process.hrtime.bigint() - t0) / 1e6;
     if (isNew) timing.push(elapsedMs);
+    if (collectTrace && isNew && res && res.throwFailed === true) traceThrowFailures++;
     const played = selectPlayedCards(state.hands[pos], res);
-    applyDuplexPlay(legDeal, state, seatIdx, pos, played);
+    if (collectTrace) {
+      const prevTrick = state.trick;
+      applyDuplexPlay(legDeal, state, seatIdx, pos, played);
+      if (state.trick > prevTrick) {
+        const lastHist = state.playedHistory[state.playedHistory.length - 1];
+        const leadCard = lastHist && lastHist.plays && lastHist.plays[0] && lastHist.plays[0].cards && lastHist.plays[0].cards[0];
+        const leadSuit = leadCard
+          ? (isMainCard(leadCard, legDeal.trumpSuit, legDeal.currentLevel) ? '__main__' : leadCard.suit)
+          : 'unknown';
+        const trickScore = lastHist && Array.isArray(lastHist.cards)
+          ? lastHist.cards.reduce((sum, c) => sum + getCardScore(c.value), 0)
+          : 0;
+        const winnerSeat = SEAT_TURN_ORDER.indexOf(state.lastWinnerPos);
+        const oppWon = !newAiSeatPredicate(winnerSeat);
+        traceTricks.push({
+          trickNo: state.trick,
+          points: trickScore,
+          leadSuit,
+          treatmentRole: newAiSeatPredicate(lastHist ? lastHist.leader : -1) ? 'lead' : 'follow',
+          winnerIsDeclarer: winnerSeat % 2 === 0,
+          oppWon
+        });
+      }
+    } else {
+      applyDuplexPlay(legDeal, state, seatIdx, pos, played);
+    }
   }
   const fin = finalizeDeal(legDeal, state);
-  return {
+  const legOut = {
     finalIdleScore: fin.finalIdleScore,
     kouDi: fin.kouDi,
     bankerPayoff: fin.bankerPayoff,
     idlePayoff: fin.idlePayoff,
     trumpSuit: legDeal.trumpSuit,
     timing
+  };
+  if (collectTrace) {
+    const bottomPoints = (legDeal.bottomCards || []).reduce((s, c) => s + getCardScore(c.value), 0);
+    const totalTricks = state.trick;
+    let endgameLast3LossPoints = 0;
+    const bigPointTricksLost = [];
+    for (let i = 0; i < traceTricks.length; i++) {
+      const tr = traceTricks[i];
+      if (tr.oppWon && tr.trickNo > totalTricks - 3) {
+        endgameLast3LossPoints += tr.points;
+      }
+      if (tr.oppWon && tr.points >= 20) {
+        bigPointTricksLost.push({
+          trickNo: tr.trickNo,
+          points: tr.points,
+          leadSuit: tr.leadSuit,
+          treatmentRole: tr.treatmentRole,
+          winnerIsDeclarer: tr.winnerIsDeclarer
+        });
+      }
+    }
+    bigPointTricksLost.sort((a, b) => b.points - a.points || b.trickNo - a.trickNo);
+    legOut.trace = {
+      declarerSide: 0,
+      treatmentSide: bankerIsNew ? 0 : 1,
+      treatmentIsDeclarer: bankerIsNew,
+      trumpSuit: legDeal.trumpSuit || null,
+      levelRank: legDeal.currentLevel,
+      bidSummary: traceBidSummary,
+      bottomPoints,
+      bottomCapturedByDefenders: !!fin.kouDi,
+      bottomBonusPoints: fin.kouDi ? bottomPoints : 0,
+      defenderTablePoints: state.idleScore,
+      totalDefenderPoints: fin.finalIdleScore,
+      totalTricks,
+      throwFailuresTreatment: traceThrowFailures,
+      endgameLast3LossPoints,
+      bigPointTricksLost: bigPointTricksLost.slice(0, 3)
+    };
+  }
+  return legOut;
+}
+
+function runDuplexPair(pairIdx, deal, cfg, hintOpts = {}) {
+  const legA = playDuplexLeg(deal, (seatIdx) => seatIdx % 2 === 0, cfg, hintOpts);
+  const legB = playDuplexLeg(deal, (seatIdx) => seatIdx % 2 === 1, cfg, hintOpts);
+  return {
+    pairIdx,
+    pairDiff: legA.bankerPayoff + legB.idlePayoff,
+    legA,
+    legB
   };
 }
 
@@ -1131,6 +1214,7 @@ module.exports = {
   buildAlignedDecisionGs,
   applyDuplexPlay,
   playDuplexLeg,
+  runDuplexPair,
   quantileSorted,
   fmtNumber,
   computePairedTStat,
