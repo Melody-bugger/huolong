@@ -79,6 +79,8 @@ function summarizeLossAnalysis(pairs, topN = 5) {
 
   const bidDiff = { count: 0, v5Wins: 0, v5Ties: 0, v5Losses: 0, diffSum: 0 };
   const annotated = [];
+  const lossPairs = [];
+  const bidDiffList = [];
 
   for (const pair of pairs) {
     const d = pair.pairDiff;
@@ -121,6 +123,7 @@ function summarizeLossAnalysis(pairs, topN = 5) {
       if (d > 0.001) bidDiff.v5Wins++;
       else if (Math.abs(d) <= 0.001) bidDiff.v5Ties++;
       else bidDiff.v5Losses++;
+      bidDiffList.push(pair);
     }
 
     let bucket = null;
@@ -130,6 +133,7 @@ function summarizeLossAnalysis(pairs, topN = 5) {
       totalLossPoints += loss;
       bucketStats[bucket].count++;
       bucketStats[bucket].lossPoints += loss;
+      lossPairs.push(pair);
     }
     annotated.push({ pair, bucket });
   }
@@ -223,8 +227,77 @@ function summarizeLossAnalysis(pairs, topN = 5) {
       v5Losses: bidDiff.v5Losses,
       avgPairDiff: bidDiff.count > 0 ? Number((bidDiff.diffSum / bidDiff.count).toFixed(4)) : 0
     },
+    bigFollowTricks: computeBigFollowTricks(lossPairs),
+    bidDiffBreakdown: computeBidDiffBreakdown(bidDiffList),
     topWorstPairs
   };
+}
+
+function computeBigFollowTricks(lossPairs) {
+  const mkG = (label) => ({ label, count: 0, points: 0, treatmentDumpedPoints: 0, dumpRatioPct: 0 });
+  const byCC = { 1: mkG('单张(1张)'), 2: mkG('对子(2张)'), 3: mkG('三张(3张)'), '4+': mkG('拖拉机或甩牌(4张+)') };
+  const byT = { side: mkG('副牌大墩'), trump: mkG('主牌大墩') };
+  const all = [];
+  for (const pair of lossPairs) {
+    for (const k of ['legA', 'legB']) {
+      const ds = pair[k]?.trace?.bigTricksDetail;
+      if (!Array.isArray(ds)) continue;
+      for (const d of ds) {
+        if (!d || (d.points || 0) < 30) continue;
+        const g1 = byCC[d.leadCardCount <= 1 ? 1 : d.leadCardCount === 2 ? 2 : d.leadCardCount === 3 ? 3 : '4+'];
+        const g2 = d.leadIsTrump ? byT.trump : byT.side;
+        g1.count++; g1.points += d.points; g1.treatmentDumpedPoints += d.treatmentDumpedPoints || 0;
+        g2.count++; g2.points += d.points; g2.treatmentDumpedPoints += d.treatmentDumpedPoints || 0;
+        all.push({ seed: pair.seed, pairIdx: pair.pairIdx, leg: k === 'legA' ? 'A' : 'B', ...d });
+      }
+    }
+  }
+  const fin = (g) => ({ ...g, dumpRatioPct: g.points > 0 ? Number(((g.treatmentDumpedPoints / g.points) * 100).toFixed(2)) : 0 });
+  all.sort((a, b) => b.points - a.points || (b.treatmentDumpedPoints || 0) - (a.treatmentDumpedPoints || 0));
+  return {
+    totalTricks: all.length,
+    totalPoints: all.reduce((s, x) => s + x.points, 0),
+    totalTreatmentDumpedPoints: all.reduce((s, x) => s + (x.treatmentDumpedPoints || 0), 0),
+    byLeadCardCount: Object.values(byCC).map(fin),
+    byLeadTrump: [fin(byT.side), fin(byT.trump)],
+    top8Replay: all.slice(0, 8)
+  };
+}
+
+function addO(b, d, cap = false) {
+  b.count++; b.diffSum += d;
+  if (d > 0.001) b.v5Wins++; else if (Math.abs(d) <= 0.001) b.v5Ties++; else b.v5Losses++;
+  if (cap) b.capturedLegs++;
+}
+const finO = (b) => ({
+  label: b.label, count: b.count, v5Wins: b.v5Wins, v5Ties: b.v5Ties, v5Losses: b.v5Losses,
+  avgPairDiff: b.count > 0 ? Number((b.diffSum / b.count).toFixed(4)) : 0,
+  capturedRatePct: b.count > 0 ? Number(((b.capturedLegs / b.count) * 100).toFixed(2)) : 0
+});
+
+function computeBidDiffBreakdown(bidDiffPairs) {
+  const mk = (label) => ({ label, count: 0, v5Wins: 0, v5Ties: 0, v5Losses: 0, diffSum: 0, capturedLegs: 0 });
+  const out = { take: mk('v5抢庄/改主'), give: mk('v5弃叫让庄'), swap: mk('同庄换主花色'), other: mk('其他') };
+  const pwr = { lt48: mk('<48'), r1: mk('48~54'), r2: mk('55~64'), gte65: mk('>=65'), unk: mk('unknown') };
+  const cnt = { c1: mk('单亮(1)'), c2: mk('双亮(2)'), c3: mk('三亮(3)'), other: mk('无主/其他') };
+  for (const p of bidDiffPairs) {
+    const tA = p.legA.trace; const tB = p.legB.trace;
+    const v5L = tA.treatmentIsDeclarer ? tA : tB;
+    const v4L = tA.treatmentIsDeclarer ? tB : tA;
+    const v5B = v5L.bidDetail; const v4B = v4L.bidDetail;
+    const v5A = !!(v5B && v5B.bidAction && v5B.bidAction !== 'none');
+    const v4A = !!(v4B && v4B.bidAction && v4B.bidAction !== 'none');
+    const cap = !!v5L.bottomCapturedByDefenders;
+    if (tA.trumpSuit !== tB.trumpSuit && tA.declarerSide === tB.declarerSide) addO(out.swap, p.pairDiff, cap);
+    else if (v5A && !v4A) addO(out.take, p.pairDiff, cap);
+    else if (!v5A && v4A) addO(out.give, p.pairDiff, cap);
+    else addO(out.other, p.pairDiff, cap);
+    const cp = v5B && Number.isFinite(v5B.bidCallPower) ? v5B.bidCallPower : null;
+    addO(cp === null ? pwr.unk : cp < 48 ? pwr.lt48 : cp <= 54 ? pwr.r1 : cp <= 64 ? pwr.r2 : pwr.gte65, p.pairDiff, cap);
+    const bc = v5B && Number.isFinite(v5B.bidCardCount) ? v5B.bidCardCount : 0;
+    addO(bc === 1 ? cnt.c1 : bc === 2 ? cnt.c2 : bc === 3 ? cnt.c3 : cnt.other, p.pairDiff, cap);
+  }
+  return { totalBidDiffPairs: bidDiffPairs.length, byOutcome: Object.values(out).map(finO), byCallPower: Object.values(pwr).map(finO), byBidCardCount: Object.values(cnt).map(finO) };
 }
 
 if (!isMainThread) {
@@ -380,6 +453,38 @@ if (!isMainThread) {
       const wt = w.worstTrick ? `${w.worstTrick.leg}#${w.worstTrick.trickNo}:${w.worstTrick.points}分(${w.worstTrick.treatmentRole})` : 'none';
       console.log(`| ${w.seed} | ${w.pairIdx} | ${w.pairDiff} | ${w.bucket} | ${la.trump}/${la.bottomPts}/${la.captured ? '抠' : '保'}/${la.defTotalPts} | ${lb.trump}/${lb.bottomPts}/${lb.captured ? '抠' : '保'}/${lb.defTotalPts} | ${wt} |`);
     }
+
+    const bf = report.bigFollowTricks;
+    if (bf) {
+      console.log('\n## 微观表 A：BIG_FOLLOW_TRICKS（30+ 分大墩解剖）');
+      console.log(`- 合计大墩=${bf.totalTricks}，总丢分=${bf.totalPoints}，v5送出=${bf.totalTreatmentDumpedPoints}`);
+      console.log('| 按领出张数 | 次数 | 总丢分 | v5送出 | v5送出占比 |');
+      console.log('| --- | --- | --- | --- | --- |');
+      for (const g of bf.byLeadCardCount) console.log(`| ${g.label} | ${g.count} | ${g.points} | ${g.treatmentDumpedPoints} | ${g.dumpRatioPct}% |`);
+      console.log('| 按主副归属 | 次数 | 总丢分 | v5送出 | v5送出占比 |');
+      console.log('| --- | --- | --- | --- | --- |');
+      for (const g of bf.byLeadTrump) console.log(`| ${g.label} | ${g.count} | ${g.points} | ${g.treatmentDumpedPoints} | ${g.dumpRatioPct}% |`);
+      console.log('\nTop 8 最惨大墩回放:');
+      for (const r of bf.top8Replay) {
+        const ps = (r.plays || []).map(p => `S${p.seat}(${p.isTreatment ? 'v5' : 'v4'}):${p.cards.join(',')}`).join(' | ');
+        console.log(`- ${r.seed}/${r.pairIdx}/${r.leg} | #${r.trickNo} | 总分=${r.points}(v5送出=${r.treatmentDumpedPoints}) | 领出=${r.leadIsTrump ? '主' : '副'}+${r.leadPattern}(${r.leadCardCount}张) | 4家出牌=[${ps}]`);
+      }
+    }
+
+    const bdb = report.bidDiffBreakdown;
+    if (bdb) {
+      console.log('\n## 微观表 B：BID_DIFF_BREAKDOWN（叫主分歧切片）');
+      console.log(`- 分歧总副数=${bdb.totalBidDiffPairs}`);
+      console.log('| 维度1：定主结果 | 副数 | 胜/平/负 | 均pairDiff |');
+      console.log('| --- | --- | --- | --- |');
+      for (const g of bdb.byOutcome) console.log(`| ${g.label} | ${g.count} | ${g.v5Wins}/${g.v5Ties}/${g.v5Losses} | ${g.avgPairDiff} |`);
+      console.log('| 维度2：callPower分桶 | 副数 | 胜/平/负 | 均pairDiff | 被抠底率 |');
+      console.log('| --- | --- | --- | --- | --- |');
+      for (const g of bdb.byCallPower) console.log(`| ${g.label} | ${g.count} | ${g.v5Wins}/${g.v5Ties}/${g.v5Losses} | ${g.avgPairDiff} | ${g.capturedRatePct}% |`);
+      console.log('| 维度3：bidCardCount分桶 | 副数 | 胜/平/负 | 均pairDiff |');
+      console.log('| --- | --- | --- | --- |');
+      for (const g of bdb.byBidCardCount) console.log(`| ${g.label} | ${g.count} | ${g.v5Wins}/${g.v5Ties}/${g.v5Losses} | ${g.avgPairDiff} |`);
+    }
   }
 
   async function main() {
@@ -435,6 +540,8 @@ if (!isMainThread) {
     LOSS_BUCKETS,
     classifyLossBucket,
     summarizeLossAnalysis,
+    computeBigFollowTricks,
+    computeBidDiffBreakdown,
     assertNoReservedSeeds
   };
 }

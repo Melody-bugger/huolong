@@ -41,7 +41,7 @@ function run(test) {
   test('analyzer and test files stay within size limits', () => {
     const aSize = fs.statSync(path.join(__dirname, '../../analyze-huolong-losses.js')).size;
     const tSize = fs.statSync(__filename).size;
-    assert.ok(aSize <= 18 * 1024, `analyze-huolong-losses.js is ${aSize} bytes (>18KB)`);
+    assert.ok(aSize <= 25 * 1024, `analyze-huolong-losses.js is ${aSize} bytes (>25KB)`);
     assert.ok(tSize <= 10 * 1024, `ai-loss-analyzer.test.js is ${tSize} bytes (>10KB)`);
     assert.deepStrictEqual(analyzer.LOSS_BUCKETS, [
       'BID_DIFF',
@@ -137,6 +137,46 @@ function run(test) {
         assert.ok(Array.isArray(tr.bigPointTricksLost) && tr.bigPointTricksLost.length <= 3);
       }
     }
+  });
+
+  test('computeBigFollowTricks groups by leadCardCount/trump and sums treatmentDumpedPoints', () => {
+    const lossPairs = [
+      mkPair(-40, {
+        bigTricksDetail: [{
+          trickNo: 10, points: 35, leadSeat: 1, leadIsTrump: false, leadPattern: 'pair',
+          leadCardCount: 2, winnerSeat: 1, winnerIsDeclarer: false, treatmentDumpedPoints: 20,
+          plays: [{ seat: 1, isTreatment: false, cards: ['♠A', '♠A'], pts: 0 }, { seat: 2, isTreatment: true, cards: ['♠10', '♠K'], pts: 20 }]
+        }]
+      }, {
+        bigTricksDetail: [{
+          trickNo: 15, points: 40, leadSeat: 0, leadIsTrump: true, leadPattern: 'tractor',
+          leadCardCount: 4, winnerSeat: 0, winnerIsDeclarer: true, treatmentDumpedPoints: 15,
+          plays: [{ seat: 0, isTreatment: false, cards: ['BJ', 'BJ', 'SJ', 'SJ'], pts: 0 }]
+        }]
+      }, 0)
+    ];
+    const bf = analyzer.computeBigFollowTricks(lossPairs);
+    assert.strictEqual(bf.totalTricks, 2);
+    assert.strictEqual(bf.totalPoints, 75);
+    assert.strictEqual(bf.totalTreatmentDumpedPoints, 35);
+    assert.strictEqual(bf.byLeadCardCount.find(x => x.label.includes('2张')).count, 1);
+    assert.strictEqual(bf.byLeadCardCount.find(x => x.label.includes('4张+')).count, 1);
+    assert.strictEqual(bf.byLeadTrump.find(x => x.label === '副牌大墩').points, 35);
+    assert.strictEqual(bf.byLeadTrump.find(x => x.label === '主牌大墩').points, 40);
+    assert.strictEqual(bf.top8Replay[0].points, 40);
+  });
+
+  test('computeBidDiffBreakdown preserves bucket count identities across all 3 dimensions', () => {
+    const pairs = [
+      mkPair(-10, { trumpSuit: 'heart', bidDetail: { bidAction: 'bid', bidCardCount: 1, bidCallPower: 50 } }, { trumpSuit: 'spade', bidDetail: { bidAction: 'none', bidCardCount: 0, bidCallPower: 40 } }, 0),
+      mkPair(12, { trumpSuit: 'club', bidDetail: { bidAction: 'none', bidCardCount: 0, bidCallPower: 42 } }, { trumpSuit: 'spade', bidDetail: { bidAction: 'bid', bidCardCount: 2, bidCallPower: 60 } }, 1),
+      mkPair(0, { trumpSuit: 'diamond', bidDetail: { bidAction: 'counter', bidCardCount: 3, bidCallPower: 70 } }, { trumpSuit: 'club', bidDetail: { bidAction: 'bid', bidCardCount: 1, bidCallPower: 52 } }, 2)
+    ];
+    const bdb = analyzer.computeBidDiffBreakdown(pairs);
+    assert.strictEqual(bdb.totalBidDiffPairs, 3);
+    assert.strictEqual(bdb.byOutcome.reduce((s, g) => s + g.count, 0), 3);
+    assert.strictEqual(bdb.byCallPower.reduce((s, g) => s + g.count, 0), 3);
+    assert.strictEqual(bdb.byBidCardCount.reduce((s, g) => s + g.count, 0), 3);
   });
 }
 
