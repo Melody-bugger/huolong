@@ -43,6 +43,7 @@ const ALL_OFF_AI_FLAGS = Object.freeze({
   nnAdvisorV2: false,
   nnAdvisorV3: false,
   deepNnAdvisor: false,
+  deepSearchEngine: false,
   enableTactics: false,
   tacticsBottom: false,
   tacticsBottomOptimizer: false,
@@ -78,6 +79,7 @@ function buildProductionEvalFlags(overrides = {}) {
     nnAdvisorV2: DEFAULT_AI_FLAGS.nnAdvisorV2 === true,
     nnAdvisorV3: DEFAULT_AI_FLAGS.nnAdvisorV3 === true,
     deepNnAdvisor: DEFAULT_AI_FLAGS.deepNnAdvisor === true,
+    deepSearchEngine: DEFAULT_AI_FLAGS.deepSearchEngine === true,
     fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
     fastRolloutEngine: DEFAULT_AI_FLAGS.fastRolloutEngine === true,
     fastRolloutLeafValue: DEFAULT_AI_FLAGS.fastRolloutLeafValue === true,
@@ -338,6 +340,7 @@ function callAlgoHint(algo, player, gs, hintOpts) {
   if (hintOpts.nnAdvisorV2 !== undefined) opts.nnAdvisorV2 = hintOpts.nnAdvisorV2;
   if (hintOpts.nnAdvisorV3 !== undefined) opts.nnAdvisorV3 = hintOpts.nnAdvisorV3;
   if (hintOpts.deepNnAdvisor !== undefined) opts.deepNnAdvisor = hintOpts.deepNnAdvisor;
+  if (hintOpts.deepSearchEngine !== undefined) opts.deepSearchEngine = hintOpts.deepSearchEngine;
   if (hintOpts.aiFlags !== undefined) opts.aiFlags = hintOpts.aiFlags;
   if (hintOpts.enablePimc !== undefined) opts.enablePimc = hintOpts.enablePimc;
   if (hintOpts.enableBayesian !== undefined) opts.enableBayesian = hintOpts.enableBayesian;
@@ -699,6 +702,7 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
       nnAdvisorV2: flags.nnAdvisorV2 === true,
       nnAdvisorV3: flags.nnAdvisorV3 === true,
       deepNnAdvisor: flags.deepNnAdvisor === true,
+      deepSearchEngine: flags.deepSearchEngine === true,
       fastEndgameSolver: flags.fastEndgameSolver === true,
       fastRolloutEngine: flags.fastRolloutEngine === true,
       fastRolloutLeafValue: flags.fastRolloutLeafValue === true,
@@ -921,6 +925,7 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
       nnAdvisorV2: flags.nnAdvisorV2,
       nnAdvisorV3: flags.nnAdvisorV3,
       deepNnAdvisor: flags.deepNnAdvisor,
+      deepSearchEngine: flags.deepSearchEngine,
       aiFlags: gs.aiFlags,
       enablePimc: flags.enablePimc,
       enableBayesian: flags.enableBayesian,

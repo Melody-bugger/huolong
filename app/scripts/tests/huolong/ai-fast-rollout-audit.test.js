@@ -74,7 +74,7 @@ function run(runTest) {
     try {
       const res = hintAi.computeVipHint({ position: 'bottom', hand: myHand }, gs, {
         algoVersion: 'v5', worldCount: 8, maxThinkMs: 500,
-        aiFlags: { ...sim.buildProductionEvalFlags(), fastRolloutEngine: true }
+        aiFlags: { ...sim.buildProductionEvalFlags(), fastRolloutEngine: true, deepSearchEngine: false }
       });
       assert.ok(fastRolloutHits > 0, `expected fastRolloutHits > 0, got ${fastRolloutHits}`);
       assert.ok(res && Array.isArray(res.cardIds) && res.cardIds.length === 1);
@@ -126,8 +126,8 @@ function run(runTest) {
     const origNow = Date.now;
     Date.now = () => 0;
     try {
-      const defCfg = { newAlgo: 'v5', baseAlgo: 'v4', newFlags: sim.buildProductionEvalFlags(), baseFlags: sim.ALL_OFF_AI_FLAGS };
-      const onCfg = { newAlgo: 'v5', baseAlgo: 'v4', newFlags: { ...sim.buildProductionEvalFlags(), fastRolloutEngine: true }, baseFlags: sim.ALL_OFF_AI_FLAGS };
+      const defCfg = { newAlgo: 'v5', baseAlgo: 'v4', newFlags: { ...sim.buildProductionEvalFlags(), deepSearchEngine: false }, baseFlags: sim.ALL_OFF_AI_FLAGS };
+      const onCfg = { newAlgo: 'v5', baseAlgo: 'v4', newFlags: { ...sim.buildProductionEvalFlags(), fastRolloutEngine: true, deepSearchEngine: false }, baseFlags: sim.ALL_OFF_AI_FLAGS };
       for (let pairIdx = 0; pairIdx < 2; pairIdx++) {
         const deal = sim.generateDuplexDeal(pairIdx, 20261224);
         const a1 = sim.playDuplexLeg(deal, s => s % 2 === 0, defCfg, { worldCount: 8, maxThinkMs: 500 });
@@ -164,7 +164,7 @@ function run(runTest) {
         if (r) nonNullOn++;
         return r;
       };
-      const onCfg = { newAlgo: 'v5', baseAlgo: 'v4', newFlags: { ...sim.buildProductionEvalFlags(), fastRolloutEngine: true }, baseFlags: sim.ALL_OFF_AI_FLAGS };
+      const onCfg = { newAlgo: 'v5', baseAlgo: 'v4', newFlags: { ...sim.buildProductionEvalFlags(), fastRolloutEngine: true, deepSearchEngine: false }, baseFlags: sim.ALL_OFF_AI_FLAGS };
       for (let pairIdx = 0; pairIdx < 2; pairIdx++) {
         const deal = sim.generateDuplexDeal(pairIdx, 20261224);
         sim.playDuplexLeg(deal, s => s % 2 === 0, onCfg, { worldCount: 8, maxThinkMs: 500 });

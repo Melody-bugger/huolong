@@ -76,6 +76,8 @@ const STAGE123_HOLDOUT_SEEDS = Object.freeze([20270131, 20270201]);
 const STAGE124_HOLDOUT_SEEDS = Object.freeze([20270202, 20270203, 20270204, 20270205]);
 // Stage125 opened once; permanently sealed against training and re-evaluation.
 const STAGE125_HOLDOUT_SEEDS = Object.freeze([20270206, 20270207, 20270208, 20270209]);
+// Stage126 opened once; permanently sealed against training and re-evaluation.
+const STAGE126_HOLDOUT_SEEDS = Object.freeze([20270210, 20270211, 20270212, 20270213]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
@@ -96,7 +98,8 @@ const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...STAGE122_HOLDOUT_SEEDS,
   ...STAGE123_HOLDOUT_SEEDS,
   ...STAGE124_HOLDOUT_SEEDS,
-  ...STAGE125_HOLDOUT_SEEDS
+  ...STAGE125_HOLDOUT_SEEDS,
+  ...STAGE126_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -259,12 +262,14 @@ if (!isMainThread) {
   const { TEMPO_GUARD_CONFIG } = require('../games/huolong/ai/tactics-tempo-guard');
   const { LEAF_VALUE_CONFIG } = require('../games/huolong/ai/rollout-leaf-value');
   const { NN_ADVISOR_CONFIG, NN_ADVISOR_V2_CONFIG, NN_ADVISOR_V3_CONFIG, DEEP_NN_ADVISOR_CONFIG } = require('../games/huolong/ai/nn-advisor');
+  const { DEEP_SEARCH_CONFIG } = require('../games/huolong/ai/deep-search-engine');
 
   const EVAL_FLAG_MAP = Object.freeze({
     nnAdvisor: 'nnAdvisor',
     nnAdvisorV2: 'nnAdvisorV2',
     nnAdvisorV3: 'nnAdvisorV3',
     deepNnAdvisor: 'deepNnAdvisor',
+    deepSearchEngine: 'deepSearchEngine',
     fastEndgameSolver: 'fastEndgameSolver',
     fastRolloutEngine: 'fastRolloutEngine',
     fastRolloutLeafValue: 'fastRolloutLeafValue',
@@ -297,6 +302,8 @@ if (!isMainThread) {
     'app/games/huolong/ai/nn-deep-features.js',
     'app/games/huolong/ai/nn-deep-net.js',
     'app/games/huolong/ai/nn-deep-v1.bin',
+    'app/games/huolong/ai/soft-belief.js',
+    'app/games/huolong/ai/deep-search-engine.js',
     'app/games/huolong/ai/nn-features.js',
     'app/games/huolong/ai/nn-mlp.js',
     'app/games/huolong/ai/nn-weights-v2.json',
@@ -367,6 +374,7 @@ if (!isMainThread) {
       nnAdvisorV2: DEFAULT_AI_FLAGS.nnAdvisorV2 === true,
       nnAdvisorV3: DEFAULT_AI_FLAGS.nnAdvisorV3 === true,
       deepNnAdvisor: DEFAULT_AI_FLAGS.deepNnAdvisor === true,
+      deepSearchEngine: DEFAULT_AI_FLAGS.deepSearchEngine === true,
       fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
       fastRolloutEngine: DEFAULT_AI_FLAGS.fastRolloutEngine === true,
       fastRolloutLeafValue: DEFAULT_AI_FLAGS.fastRolloutLeafValue === true,
@@ -1100,6 +1108,7 @@ if (!isMainThread) {
     if (seeds.some(seed => STAGE112_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage112 holdout sealed: no re-evaluation permitted');
     if (seeds.some(seed => STAGE124_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage124 holdout sealed: no re-evaluation permitted');
     if (seeds.some(seed => STAGE125_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage125 holdout sealed: no re-evaluation permitted');
+    if (seeds.some(seed => STAGE126_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage126 holdout sealed: no re-evaluation permitted');
     const quota = opts.stage112Phase ? reserveStage112Evaluation(opts, seeds) : reserveStage111Evaluation(opts, seeds);
     const hitReserved = findReservedHoldoutSeeds(seeds);
     const isRecordOnly = hitReserved.length > 0;
@@ -1181,6 +1190,7 @@ if (!isMainThread) {
         ...(flagName === 'fastBottomSearch' ? { FAST_BOTTOM_CONFIG: { ...FAST_BOTTOM_CONFIG } } : {}),
         ...(flagName === 'tacticsTempoGuard' ? { TEMPO_GUARD_CONFIG: { ...TEMPO_GUARD_CONFIG } } : {}),
         ...(flagName === 'fastRolloutLeafValue' ? { LEAF_VALUE_CONFIG: { ...LEAF_VALUE_CONFIG } } : {}),
+        ...(flagName === 'deepSearchEngine' ? { DEEP_SEARCH_CONFIG: { ...DEEP_SEARCH_CONFIG } } : {}),
         evaluationClock: opts.evaluateFlag === 'fastEndgameSolver' ? 'fixed legacy Date.now; real hrtime timing; solver node budgets' : 'wall',
         lockedParams: { ...params },
         MULTI_FOLLOW_FIX_WEIGHTS: { ...MULTI_FOLLOW_FIX_WEIGHTS },

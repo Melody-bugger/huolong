@@ -10,6 +10,7 @@ const aiPointDefense = require('./ai/point-defense');
 const aiMultiFollowFix = require('./ai/multi-follow-fix');
 const aiTempoGuard = require('./ai/tactics-tempo-guard');
 const nnAdvisorMod = require('./ai/nn-advisor');
+const { evaluateDeepSearch } = require('./ai/deep-search-engine');
 const { solveFastEndgame } = require('./ai/fast-endgame-solver');
 const { solveMidEndgame } = require('./ai/mid-endgame-search');
 const { validateLead } = require('./rules');
@@ -63,7 +64,7 @@ function computeVipHint(player, gs, options = {}) {
   const stage90Seats = getStage90Seats(player, gs);
   let stage90Belief = null;
   let stage90Urgency = 1;
-  if (anySubTactics || enableStage90Pimc || (stage90AlgoActive && stage90Switches.enableMidPimc)) {
+  if (anySubTactics || enableStage90Pimc || (stage90AlgoActive && (stage90Switches.enableMidPimc || stage90Switches.deepSearchEngine))) {
     stage90Belief = buildStage90Belief(player, gs, memory);
     if (anySubTactics && stage90Belief) {
       mergeBeliefIntoMemory(memory, stage90Belief);
@@ -79,6 +80,7 @@ function computeVipHint(player, gs, options = {}) {
     nnAdvisorV2: stage90Switches.nnAdvisorV2 && stage90AlgoActive,
     nnAdvisorV3: stage90Switches.nnAdvisorV3 && stage90AlgoActive,
     deepNnAdvisor: stage90Switches.deepNnAdvisor && stage90AlgoActive,
+    deepSearchEngine: stage90Switches.deepSearchEngine && stage90AlgoActive,
     enableTactics: enableStage90Tactics,
     tacticsBottom: stage90Switches.tacticsBottom && stage90AlgoActive,
     tacticsBottomOptimizer: stage90Switches.tacticsBottomOptimizer && stage90AlgoActive,
@@ -212,7 +214,9 @@ function computeVipHint(player, gs, options = {}) {
   }
 
   // 线上/调用方思考预算（VIP 18ms、机器人 8ms、基准可传更大值），供 PIMC 与旧残局逻辑共用
-  const maxThinkBudget = Number.isFinite(Number(options && options.maxThinkMs)) ? Number(options.maxThinkMs) : MAX_THINK_MS;
+  const maxThinkExplicit = options && options.maxThinkMs !== undefined && options.maxThinkMs !== null && Number.isFinite(Number(options.maxThinkMs));
+  const useDeepSearch = !!(stage90AlgoActive && stage90Switches.deepSearchEngine && hand.length >= 4 && evaluated.length >= 2);
+  const maxThinkBudget = maxThinkExplicit ? Number(options.maxThinkMs) : (useDeepSearch ? Math.max(MAX_THINK_MS, 40) : MAX_THINK_MS);
   const telemetry = (options && options._telemetry) || (gs && gs._telemetry) || null;
 
   // Stage 90/91 残局 PIMC：hand<=8（7~8 手扩深）且 enablePimc 时先尝试新求解器；null 时回退既有残局逻辑
@@ -330,10 +334,44 @@ function computeVipHint(player, gs, options = {}) {
 
   let topForRollout;
   let pimc;
+  let deepSearchStats = null;
+  let dsRes = null;
   let best = evaluated[0];
   let bestCombined = -Infinity;
 
-  if (stage90PimcResult && stage90PimcResult.chosen && stage90PimcResult.chosen.evalItem) {
+  if (useDeepSearch) {
+    try {
+      dsRes = evaluateDeepSearch({
+        gs,
+        mySeat: stage90Seats.mySeat,
+        hand,
+        candidates: evaluated.map(item => item.cand.cards),
+        baseScores: Float64Array.from(evaluated.map(item => item.utility)),
+        belief: stage90Belief,
+        maxThinkMs: maxThinkBudget
+      });
+    } catch (err) {
+      if (!err || !/Public remaining count mismatch|Invalid public|Infeasible public|Invalid candidate/.test(err.message || '')) {
+        throw err;
+      }
+      dsRes = null;
+    }
+  }
+
+  if (dsRes) {
+    topForRollout = evaluated;
+    deepSearchStats = dsRes.stats;
+    let bestDsIdx = 0;
+    let bestDsScore = dsRes.scores[0];
+    for (let i = 1; i < dsRes.scores.length; i++) {
+      if (dsRes.scores[i] > bestDsScore) {
+        bestDsScore = dsRes.scores[i];
+        bestDsIdx = i;
+      }
+    }
+    best = evaluated[bestDsIdx];
+    pimc = { worldsUsed: deepSearchStats.worldsRun || 0, scores: new Map() };
+  } else if (stage90PimcResult && stage90PimcResult.chosen && stage90PimcResult.chosen.evalItem) {
     topForRollout = evaluated;
     best = stage90PimcResult.chosen.evalItem;
     // PIMC 分支不单独统计首墩胜率；用启发式候选的 teamWinProb 估计填充，避免 analysis.teamWinProb 恒为 0%
@@ -423,7 +461,8 @@ function computeVipHint(player, gs, options = {}) {
     lastOppHasScoreProb: Math.round(clamp(0, 100, (best.lastOppHasScoreProb || 0) * 100)),
     partnerHasScoreProb: Math.round(clamp(0, 100, (best.partnerHasScoreProb || 0) * 100)),
     // V5-B 只读诊断字段：象限标签（不参与任何决策）
-    quadrantLabel: dynamicTradeoff ? dynamicTradeoff.quadrantLabel : null
+    quadrantLabel: dynamicTradeoff ? dynamicTradeoff.quadrantLabel : null,
+    ...(deepSearchStats ? { deepSearch: deepSearchStats } : {})
   };
 
   const finalCards = best.cand && Array.isArray(best.cand.cards) ? best.cand.cards : [hand[0]];

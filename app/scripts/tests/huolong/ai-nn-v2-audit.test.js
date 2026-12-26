@@ -28,7 +28,7 @@ function realGames() {
     }
     return d;
   };
-  const onFlags = sim.buildProductionEvalFlags({ nnAdvisorV2: true, nnAdvisorV3: false });
+  const onFlags = sim.buildProductionEvalFlags({ nnAdvisorV2: true, nnAdvisorV3: false, deepSearchEngine: false });
   const opts = { isVip: true, algoVersion: 'v5', worldCount: 1, maxThinkMs: 8 };
   try {
     for (let pair = 0; pair < 15; pair++) {
@@ -76,7 +76,7 @@ function baselineAudit() {
     for (let pair = 0; pair < 2; pair++) {
       m.trace = [];
       const r = isolated.runDuplexPair(pair, isolated.generateDuplexDeal(pair, 20261224), {
-        newAlgo: 'v5', baseAlgo: 'v4', newFlags: isolated.buildProductionEvalFlags({ nnAdvisor: true, nnAdvisorV2: false, nnAdvisorV3: false })
+        newAlgo: 'v5', baseAlgo: 'v4', newFlags: isolated.buildProductionEvalFlags({ nnAdvisor: true, nnAdvisorV2: false, nnAdvisorV3: false, deepSearchEngine: false })
       }, { worldCount: 1, maxThinkMs: 8 });
       assert.deepStrictEqual([r.pairDiff, r.legA.finalIdleScore, r.legB.finalIdleScore, m.trace.length, sha(JSON.stringify(m.trace))], expected[pair]);
     }

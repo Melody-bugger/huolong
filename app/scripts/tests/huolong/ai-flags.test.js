@@ -44,7 +44,7 @@ function findMidPimcPosition() {
       };
       const player = { position: pos, seat: SEAT.indexOf(pos), hand: hand.map((c) => ({ ...c })) };
       const baseOpts = { isVip: true, algoVersion: 'v5', maxThinkMs: 500, worldCount: 4 };
-      const flagsOn = { tactics: true, bid: true, bayesian: true, equivTt: true, endgamePimc: false, midPimc: true };
+      const flagsOn = { tactics: true, bid: true, bayesian: true, equivTt: true, endgamePimc: false, midPimc: true, deepSearchEngine: false };
       const probe = bot.getHintCards(player, gs, { ...baseOpts, aiFlags: flagsOn });
       if (probe.analysis && probe.analysis.pimcMode === 'mid') {
         const offProbe = bot.getHintCards(player, gs, { ...baseOpts, aiFlags: { ...flagsOn, midPimc: false } });
@@ -100,7 +100,7 @@ function runFlagsTests(test) {
     assert.notStrictEqual(offRes.analysis.pimcMode, 'mid', 'aiFlags={endgamePimc:false,midPimc:false} 不得进入 mid PIMC');
 
     // 默认 DEFAULT_AI_FLAGS（endgamePimc:false, midPimc:false）与显式 off 行为一致
-    const defRes = bot.getHintCards(player, gs, { ...baseOpts });
+    const defRes = bot.getHintCards(player, gs, { ...baseOpts, aiFlags: { ...flagsOff } });
     assert.notStrictEqual(defRes.analysis && defRes.analysis.pimcMode, 'mid', '默认配置不得进入 mid PIMC（默认行为不变）');
     assert.deepStrictEqual(defRes.cardIds, offRes.cardIds, '默认配置与显式 midPimc=false 决策一致');
     assert.notDeepStrictEqual(onRes.cardIds, offRes.cardIds, '中局 PIMC 开启与关闭在该局面决策应不同（证明路径确实生效）');

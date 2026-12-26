@@ -65,7 +65,7 @@ function baselineAudit(){
     Date.now=()=>0;
     for(let pair=0;pair<2;pair++){
       m.trace=[];
-      const r=iso.runDuplexPair(pair,iso.generateDuplexDeal(pair,20261224),{newAlgo:'v5',baseAlgo:'v4',newFlags:iso.buildProductionEvalFlags({nnAdvisor:true,nnAdvisorV2:true,nnAdvisorV3:false,deepNnAdvisor:false})},{worldCount:1,maxThinkMs:8});
+      const r=iso.runDuplexPair(pair,iso.generateDuplexDeal(pair,20261224),{newAlgo:'v5',baseAlgo:'v4',newFlags:iso.buildProductionEvalFlags({nnAdvisor:true,nnAdvisorV2:true,nnAdvisorV3:false,deepNnAdvisor:false,deepSearchEngine:false})},{worldCount:1,maxThinkMs:8});
       assert.deepStrictEqual([r.pairDiff,r.legA.finalIdleScore,r.legB.finalIdleScore,m.trace.length,sha(JSON.stringify(m.trace))],expected[pair]);
     }
   }finally{Date.now=clock;}
@@ -98,9 +98,9 @@ function run(test){
     const s=getReal();assert.strictEqual(s.cheat,0);assert.ok(s.leadNonzero>0,'lead nonzero '+s.leadNonzero);assert.ok(s.followNonzero>0,'follow nonzero '+s.followNonzero);
     console.log('    E2E '+JSON.stringify(s));
   });
-  test('nn-deep audit >=100 authoritative legal real on decisions',()=>{assert.ok(getReal().decisions>=100);assert.strictEqual(getReal().illegal,0);});
-  test('nn-deep audit deep:false matches Stage124 NN_v2 duplex traces',baselineAudit);
-  test('nn-deep audit static scratch/random/LF/bytes/old SHA',staticAudit);
+  test('nn-deep audit >=100 legal real decisions',()=>{assert.ok(getReal().decisions>=100);assert.strictEqual(getReal().illegal,0);});
+  test('nn-deep audit deep:false matches NN_v2 duplex',baselineAudit);
+  test('nn-deep audit static LF/bytes/SHA',staticAudit);
   test('nn-deep audit metadata isolation and dev deals change plays',()=>{
     const {ALL_RESERVED_HOLDOUT_SEEDS:h}=require('../../tune-huolong-weights');
     assert.ok(h.length>=40);assert.strictEqual(new Set(h).size,h.length);
