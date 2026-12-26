@@ -74,6 +74,8 @@ const STAGE122_HOLDOUT_SEEDS = Object.freeze([20270129, 20270130]);
 const STAGE123_HOLDOUT_SEEDS = Object.freeze([20270131, 20270201]);
 // Stage124 opened once; permanently sealed. Never re-evaluate or tune on these seeds.
 const STAGE124_HOLDOUT_SEEDS = Object.freeze([20270202, 20270203, 20270204, 20270205]);
+// Stage125 opened once; permanently sealed against training and re-evaluation.
+const STAGE125_HOLDOUT_SEEDS = Object.freeze([20270206, 20270207, 20270208, 20270209]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
@@ -93,7 +95,8 @@ const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...STAGE121_HOLDOUT_SEEDS,
   ...STAGE122_HOLDOUT_SEEDS,
   ...STAGE123_HOLDOUT_SEEDS,
-  ...STAGE124_HOLDOUT_SEEDS
+  ...STAGE124_HOLDOUT_SEEDS,
+  ...STAGE125_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -1096,6 +1099,7 @@ if (!isMainThread) {
     if (seeds.some(seed => STAGE111_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage111 holdout sealed: no re-evaluation permitted');
     if (seeds.some(seed => STAGE112_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage112 holdout sealed: no re-evaluation permitted');
     if (seeds.some(seed => STAGE124_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage124 holdout sealed: no re-evaluation permitted');
+    if (seeds.some(seed => STAGE125_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage125 holdout sealed: no re-evaluation permitted');
     const quota = opts.stage112Phase ? reserveStage112Evaluation(opts, seeds) : reserveStage111Evaluation(opts, seeds);
     const hitReserved = findReservedHoldoutSeeds(seeds);
     const isRecordOnly = hitReserved.length > 0;

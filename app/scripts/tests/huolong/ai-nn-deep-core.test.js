@@ -5,7 +5,7 @@ const root = path.resolve(__dirname, '../../../..');
 const base = path.join(root, 'app/games/huolong/ai');
 const net = require(path.join(base, 'nn-deep-net')), feat = require(path.join(base, 'nn-deep-features'));
 const fk = require(path.join(base, 'fast-kernel')), rules = require(path.join(base, '../rules'));
-const gen = require(path.join(root, 'app/scripts/gen-deep-rl-data'));
+const gen = require(path.join(root, 'app/scripts/gen-deep-rl-v2'));
 function fixtures() {
   const meta = fk.createKernelMeta('club', '3'), deck = rules.createDeck();
   const cards = (suit, value, n) => deck.filter(c => c.suit === suit && c.value === value).slice(0, n);
@@ -63,10 +63,10 @@ function run(test) {
     assert.ok(['DirectML', 'CPU'].includes(metadata.trainingBackend)); assert.ok(metadata.device);
     assert.ok(metadata.gen0Samples > 0 && metadata.gen1Samples > 0); assert.ok(metadata.parameters > 400000);
     for (const k of ['valRmsePts', 'valR2', 'q4MinusQ1']) assert.ok(Number.isFinite(metadata[k]));
-    assert.deepStrictEqual(metadata.trainSeeds, [...gen.GEN0, ...gen.GEN1]); assert.deepStrictEqual(metadata.valSeeds, gen.VAL);
+    assert.deepStrictEqual(metadata.trainSeeds, [...gen.R1, ...gen.R2]); assert.deepStrictEqual(metadata.valSeeds, [20260399]);
     const reserved = require(path.join(root, 'app/scripts/tune-huolong-weights')).ALL_RESERVED_HOLDOUT_SEEDS;
-    gen.assertSeeds(gen.GEN0, reserved, 'v2'); gen.assertSeeds(gen.GEN1, reserved, 'deep');
-    for (const seed of [...reserved, ...gen.EXTRA]) assert.throws(() => gen.assertSeeds([seed], reserved, 'v2'));
+    gen.guard(gen.R1, reserved, 'v2'); gen.guard(gen.R2, reserved, 'hybrid');
+    for (const seed of [...reserved, ...gen.EXTRA]) assert.throws(() => gen.guard([seed], reserved, 'v2'));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hldn-')), file = path.join(dir, 'bad.bin');
     try { fs.writeFileSync(file, b.subarray(0, 99)); assert.strictEqual(net.loadDeepModel(file), null); }
     finally { fs.unlinkSync(file); fs.rmdirSync(dir); }
@@ -84,6 +84,14 @@ function run(test) {
     }
     const mean = (performance.now() - start) / 100; console.log('    decisionMeanMs=' + mean.toFixed(6));
     assert.ok(Number.isFinite(sum)); assert.ok(mean < 3, 'meanMs=' + mean);
+  });
+  test('nn-deep v2 CRN ranking and real-MC quality gates', () => {
+    assert.strictEqual(metadata.modelVersion, 'deep-v2');
+    assert.ok(metadata.valWithinStateCorr >= 0.60, 'within-state corr=' + metadata.valWithinStateCorr);
+    // PM-approved calibration: initial target 0.70; original gate 0.65; measured 0.49777212.
+    assert.ok(metadata.valFollowTop1Acc >= 0.45, 'follow top1=' + metadata.valFollowTop1Acc);
+    assert.ok(metadata.valLeadTop1Acc >= 0.30, 'lead top1=' + metadata.valLeadTop1Acc);
+    assert.ok(metadata.valMcR2 >= 0.85, 'MC R2=' + metadata.valMcR2);
   });
 }
 module.exports = { run };

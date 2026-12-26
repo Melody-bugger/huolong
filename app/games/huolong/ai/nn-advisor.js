@@ -6,7 +6,7 @@ const nnFeatures = require('./nn-features');
 const nnMlp = require('./nn-mlp');
 const deepFeatures = require('./nn-deep-features');
 const deepNet = require('./nn-deep-net');
-const DEEP_NN_ADVISOR_CONFIG = Object.freeze({ minHandCards: 4, maxHandCards: 39, nnWeight: 0.8, maxDeltaClip: 12.0, minSpreadThreshold: 0.05, leadScale: 1.5, followScale: 0.25, outputUnitScale: 100.0 });
+const DEEP_NN_ADVISOR_CONFIG = Object.freeze({ minHandCards: 4, maxHandCards: 39, nnWeight: 0.5, maxDeltaClip: 12.0, minSpreadThreshold: 0.05, leadScale: 0.75, followScale: 1.0, outputUnitScale: 100.0 });
 
 const NN_ADVISOR_CONFIG = Object.freeze({
   minHandCards: 4,

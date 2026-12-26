@@ -72,7 +72,7 @@ function baselineAudit(){
 }
 function staticAudit(){
   assert.ok(Object.isFrozen(advisor.DEEP_NN_ADVISOR_CONFIG));
-  assert.deepStrictEqual(advisor.DEEP_NN_ADVISOR_CONFIG,{minHandCards:4,maxHandCards:39,nnWeight:0.8,maxDeltaClip:12,minSpreadThreshold:0.05,leadScale:1.5,followScale:0.25,outputUnitScale:100});
+  assert.deepStrictEqual(advisor.DEEP_NN_ADVISOR_CONFIG,{minHandCards:4,maxHandCards:39,nnWeight:0.5,maxDeltaClip:12,minSpreadThreshold:0.05,leadScale:0.75,followScale:1,outputUnitScale:100});
   for(const [name,max] of [['ai-flags',6144],['nn-advisor',8192],['nn-deep-features',10240],['nn-deep-net',8192]]){
     const b=fs.readFileSync(path.join(root,'app/games/huolong/ai',name+'.js')),src=b.toString();
     assert.ok(b.length<=max&&!b.includes(13),name+' size/LF');
@@ -94,19 +94,20 @@ function staticAudit(){
 }
 function run(test){
   let real;const getReal=()=>real||(real=realGames());
-  test('nn-deep audit E2E CHEAT Proxy lead+follow nonzero',()=>{
+  test('nn-deep audit CHEAT Proxy lead+follow nonzero',()=>{
     const s=getReal();assert.strictEqual(s.cheat,0);assert.ok(s.leadNonzero>0,'lead nonzero '+s.leadNonzero);assert.ok(s.followNonzero>0,'follow nonzero '+s.followNonzero);
     console.log('    E2E '+JSON.stringify(s));
   });
   test('nn-deep audit >=100 authoritative legal real on decisions',()=>{assert.ok(getReal().decisions>=100);assert.strictEqual(getReal().illegal,0);});
-  test('nn-deep audit deep:false matches Stage123.5 champion duplex traces',baselineAudit);
-  test('nn-deep audit static scratch/random/LF/bytes and v1/v2/card-utils SHA',staticAudit);
+  test('nn-deep audit deep:false matches Stage124 NN_v2 duplex traces',baselineAudit);
+  test('nn-deep audit static scratch/random/LF/bytes/old SHA',staticAudit);
   test('nn-deep audit metadata isolation and dev deals change plays',()=>{
     const {ALL_RESERVED_HOLDOUT_SEEDS:h}=require('../../tune-huolong-weights');
-    assert.strictEqual(h.length,40);assert.strictEqual(new Set(h).size,h.length);
-    const forbidden=new Set([...h,20261224,20261225,20280101,20280102,20280103,20280104,20270202,20270203,20270204,20270205]);
+    assert.ok(h.length>=40);assert.strictEqual(new Set(h).size,h.length);
+    const forbidden=new Set([...h,20261224,20261225,20280101,20280102,20280103,20280104,20270206,20270207,20270208,20270209]);
     const meta=JSON.parse(fs.readFileSync(path.join(root,'app/games/huolong/ai/nn-deep-v1.meta.json')));
-    assert.ok(meta.trainSeeds.length>0&&meta.valSeeds.length>0);
+    assert.deepStrictEqual(meta.trainSeeds,[...Array(14)].flatMap((_,i)=>[20260501+i]).concat([...Array(14)].map((_,i)=>20260601+i)));
+    assert.deepStrictEqual(meta.valSeeds,[20260399]);
     const seeds=[...meta.trainSeeds,...meta.valSeeds];assert.strictEqual(new Set(seeds).size,seeds.length);
     seeds.forEach(seed=>assert.ok(Number.isSafeInteger(seed)&&!forbidden.has(seed)));
     assert.ok(getReal().changed>0);
