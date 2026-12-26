@@ -704,7 +704,8 @@ test('splitPenalty 主副牌区分：垫牌时优先拆小主对而非拆副牌 
       { position: 'right', cards: [{ id: '0diamondA', suit: 'diamond', value: 'A', isJoker: false }] }
     ]
   };
-  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true });
+  // 本用例只验证静态 splitPenalty 排序；隔离 Stage121 NN 融合，避免学习修正改变规则单测口径。
+  const hint = bot.getHintCards({ hand, position: 'bottom' }, gs, { isVip: true, aiFlags: { nnAdvisor: false } });
   assertLegalPlay(hand, hint.cardIds, gs);
   assert.ok(hint.cardIds[0].endsWith('spade4'), '小主牌4拆对惩罚低于副牌A对，优先垫出小主4保留AA');
 });

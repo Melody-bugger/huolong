@@ -39,6 +39,7 @@ const VALID_BID_ACTIONS = new Set(['bid', 'counter', 'strengthen']);
 const VALID_TRUMP_SUITS = new Set(['spade', 'heart', 'diamond', 'club']);
 
 const ALL_OFF_AI_FLAGS = Object.freeze({
+  nnAdvisor: false,
   enableTactics: false,
   tacticsBottom: false,
   tacticsBottomOptimizer: false,
@@ -70,6 +71,7 @@ const ALL_OFF_AI_FLAGS = Object.freeze({
 
 function buildProductionEvalFlags(overrides = {}) {
   return {
+    nnAdvisor: DEFAULT_AI_FLAGS.nnAdvisor === true,
     fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
     fastRolloutEngine: DEFAULT_AI_FLAGS.fastRolloutEngine === true,
     fastRolloutLeafValue: DEFAULT_AI_FLAGS.fastRolloutLeafValue === true,
@@ -326,6 +328,8 @@ function callAlgoHint(algo, player, gs, hintOpts) {
     weights: algo === 'v5-custom' ? (hintOpts.weights || null) : null
   };
   if (hintOpts.enableTactics !== undefined) opts.enableTactics = hintOpts.enableTactics;
+  if (hintOpts.nnAdvisor !== undefined) opts.nnAdvisor = hintOpts.nnAdvisor;
+  if (hintOpts.aiFlags !== undefined) opts.aiFlags = hintOpts.aiFlags;
   if (hintOpts.enablePimc !== undefined) opts.enablePimc = hintOpts.enablePimc;
   if (hintOpts.enableBayesian !== undefined) opts.enableBayesian = hintOpts.enableBayesian;
   if (hintOpts.enableEquivTt !== undefined) opts.enableEquivTt = hintOpts.enableEquivTt;
@@ -682,6 +686,7 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
     pointDefense: flags.enablePointDefense !== undefined ? !!flags.enablePointDefense : (flags.pointDefense !== undefined ? !!flags.pointDefense : false),
     legacyLeadBonus: flags.legacyLeadBonus !== false,
     aiFlags: {
+      nnAdvisor: flags.nnAdvisor === true,
       fastEndgameSolver: flags.fastEndgameSolver === true,
       fastRolloutEngine: flags.fastRolloutEngine === true,
       fastRolloutLeafValue: flags.fastRolloutLeafValue === true,
@@ -900,6 +905,8 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
     const res = callAlgoHint(algo, player, gs, {
       ...hintOpts,
       enableTactics: flags.enableTactics,
+      nnAdvisor: flags.nnAdvisor,
+      aiFlags: gs.aiFlags,
       enablePimc: flags.enablePimc,
       enableBayesian: flags.enableBayesian,
       enableEquivTt: flags.enableEquivTt,

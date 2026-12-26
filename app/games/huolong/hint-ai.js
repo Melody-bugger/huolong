@@ -9,6 +9,7 @@ const aiPimc = require('./ai-pimc');
 const aiPointDefense = require('./ai/point-defense');
 const aiMultiFollowFix = require('./ai/multi-follow-fix');
 const aiTempoGuard = require('./ai/tactics-tempo-guard');
+const nnAdvisorMod = require('./ai/nn-advisor');
 const { solveFastEndgame } = require('./ai/fast-endgame-solver');
 const { solveMidEndgame } = require('./ai/mid-endgame-search');
 const { validateLead } = require('./rules');
@@ -74,6 +75,7 @@ function computeVipHint(player, gs, options = {}) {
     }
   }
   const stage90Eval = {
+    nnAdvisor: stage90Switches.nnAdvisor && stage90AlgoActive,
     enableTactics: enableStage90Tactics,
     tacticsBottom: stage90Switches.tacticsBottom && stage90AlgoActive,
     tacticsBottomOptimizer: stage90Switches.tacticsBottomOptimizer && stage90AlgoActive,
@@ -191,6 +193,12 @@ function computeVipHint(player, gs, options = {}) {
       const pc = item.cand && item.cand.cards ? item.cand.cards : [];
       const td = aiTempoGuard.evaluateTempoGuardDelta(pc, tempoCtx);
       if (td !== 0) item.utility += td;
+    }
+  }
+  if (stage90Switches.enableTactics && stage90Switches.nnAdvisor && stage90AlgoActive && hand.length >= 4 && evaluated.length >= 2) {
+    const deltas = nnAdvisorMod.computeNnAdvisorDeltas(gs, stage90Seats.mySeat, hand, evaluated, stage90Belief, null, { tactics: true, nnAdvisor: true });
+    if (deltas) {
+      for (let i = 0; i < evaluated.length; i++) evaluated[i].utility += deltas[i];
     }
   }
   evaluated.sort((a, b) => b.utility - a.utility);

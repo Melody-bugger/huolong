@@ -66,6 +66,8 @@ const STAGE117_HOLDOUT_SEEDS = Object.freeze([20270121, 20270122]);
 const STAGE118_HOLDOUT_SEEDS = Object.freeze([20270123, 20270124]);
 // Stage119 opened once; fastRolloutLeafValue kept false (overallDelta=-0.89) and permanently sealed.
 const STAGE119_HOLDOUT_SEEDS = Object.freeze([20270125, 20270126]);
+// Stage121 opened once; promoted nnAdvisor=true (overallDelta=+1.89, both seeds positive) and permanently sealed.
+const STAGE121_HOLDOUT_SEEDS = Object.freeze([20270127, 20270128]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
@@ -81,7 +83,8 @@ const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...STAGE116_HOLDOUT_SEEDS,
   ...STAGE117_HOLDOUT_SEEDS,
   ...STAGE118_HOLDOUT_SEEDS,
-  ...STAGE119_HOLDOUT_SEEDS
+  ...STAGE119_HOLDOUT_SEEDS,
+  ...STAGE121_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -243,8 +246,10 @@ if (!isMainThread) {
   const { FAST_BOTTOM_CONFIG } = require('../games/huolong/ai/fast-bottom-search');
   const { TEMPO_GUARD_CONFIG } = require('../games/huolong/ai/tactics-tempo-guard');
   const { LEAF_VALUE_CONFIG } = require('../games/huolong/ai/rollout-leaf-value');
+  const { NN_ADVISOR_CONFIG } = require('../games/huolong/ai/nn-advisor');
 
   const EVAL_FLAG_MAP = Object.freeze({
+    nnAdvisor: 'nnAdvisor',
     fastEndgameSolver: 'fastEndgameSolver',
     fastRolloutEngine: 'fastRolloutEngine',
     fastRolloutLeafValue: 'fastRolloutLeafValue',
@@ -273,6 +278,9 @@ if (!isMainThread) {
   });
 
   const KEY_SOURCE_FILES = Object.freeze([
+    'app/games/huolong/ai/nn-advisor.js',
+    'app/games/huolong/ai/nn-features.js',
+    'app/games/huolong/ai/nn-mlp.js',
     'app/games/huolong/ai/fast-endgame-solver.js',
     'app/games/huolong/ai/fast-rollout.js',
     'app/games/huolong/ai/rollout-leaf-value.js',
@@ -334,6 +342,7 @@ if (!isMainThread) {
 
   function buildEvalFlags(overrides = {}) {
     return {
+      nnAdvisor: DEFAULT_AI_FLAGS.nnAdvisor === true,
       fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
       fastRolloutEngine: DEFAULT_AI_FLAGS.fastRolloutEngine === true,
       fastRolloutLeafValue: DEFAULT_AI_FLAGS.fastRolloutLeafValue === true,
@@ -1136,6 +1145,7 @@ if (!isMainThread) {
       worlds: opts.worlds,
       maxMs: opts.maxMs,
       weightsSnapshot: {
+        NN_ADVISOR_CONFIG: { ...NN_ADVISOR_CONFIG },
         FAST_ENDGAME_CONFIG: { ...FAST_ENDGAME_CONFIG, liveMaxTimeMs: 'Infinity' },
         ...(flagName === 'fastRolloutEngine' ? { FAST_ROLLOUT_CONFIG: { ...FAST_ROLLOUT_CONFIG } } : {}),
         ...(flagName === 'midEndgameSearch' ? { MID_ENDGAME_CONFIG: { ...MID_ENDGAME_CONFIG } } : {}),

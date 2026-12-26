@@ -174,7 +174,8 @@ function staticAudit() {
 
 function metadataAudit() {
   const { ALL_RESERVED_HOLDOUT_SEEDS: holdout } = require('../../tune-huolong-weights');
-  assert.strictEqual(holdout.length, 30); assert.strictEqual(new Set(holdout).size, 30);
+  // 封存种子随 Stage 递增，Stage121 当前为 32；下限保护与全量去重分别校验。
+  assert.ok(holdout.length >= 30); assert.strictEqual(new Set(holdout).size, holdout.length);
   const forbidden = new Set([...holdout, 20261224, 20261225]);
   const { meta } = JSON.parse(fs.readFileSync(path.join(ROOT, 'app/games/huolong/ai/nn-weights-v1.json'), 'utf8'));
   for (const seeds of [meta.trainSeeds, meta.valSeeds]) {
@@ -195,6 +196,6 @@ function run(test) {
   test('NN independent audit 2: all finite slots and literal relative void oracle for four seats', relativeAudit);
   test('NN independent audit 3: three bit-identical inferences and zero input pollution', purityAudit);
   test('NN independent audit 4: LF size random and AST module-state inspection', staticAudit);
-  test('NN independent audit 5: weight metadata quality and 30 reserved seeds isolation', metadataAudit);
+  test('NN independent audit 5: weight metadata quality and all current reserved seeds isolation', metadataAudit);
 }
 module.exports = { run };

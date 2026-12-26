@@ -1,0 +1,88 @@
+// Stage 121 Wave 1A: Zero-GC DouZero Q-value fusion advisor (mean-centered, clipped delta)
+'use strict';
+
+const fk = require('./fast-kernel');
+const nnFeatures = require('./nn-features');
+const nnMlp = require('./nn-mlp');
+
+const NN_ADVISOR_CONFIG = Object.freeze({
+  minHandCards: 4,
+  maxHandCards: 39,
+  nnWeight: 0.35,
+  maxDeltaClip: 10.0,
+  minSpreadThreshold: 0.05,
+  leadScale: 1.0,
+  followScale: 1.0
+});
+
+function extractCards(item) {
+  if (Array.isArray(item)) return item;
+  if (item && Array.isArray(item.cards)) return item.cards;
+  if (item && item.cand && Array.isArray(item.cand.cards)) return item.cand.cards;
+  return null;
+}
+
+function scoreCandidatesRawQ(gs, mySeat, hand, candidates, belief, meta) {
+  if (!gs || !Array.isArray(hand) || !Array.isArray(candidates) || !candidates.length) return null;
+  const m = meta || fk.createKernelMeta(gs.trumpSuit, gs.currentLevel != null ? gs.currentLevel : gs.trumpRank);
+  const model = nnMlp.loadFrozenModel();
+  const stateVec = new Float32Array(nnFeatures.NN_STATE_DIM);
+  const actionVec = new Float32Array(nnFeatures.NN_ACTION_DIM);
+  const stateHidden = new Float32Array(nnMlp.H1_DIM);
+  const h1 = new Float32Array(nnMlp.H1_DIM);
+  const h2 = new Float32Array(nnMlp.H2_DIM);
+  const ctx = nnFeatures.encodeStateFeatures(gs, mySeat, hand, belief, m, stateVec);
+  nnMlp.precomputeStateHidden(model, stateVec, stateHidden);
+  const rawQ = new Float64Array(candidates.length);
+  for (let i = 0; i < candidates.length; i++) {
+    const cards = extractCards(candidates[i]);
+    if (!cards || !cards.length) return null;
+    nnFeatures.encodeActionFeatures(cards, ctx, m, actionVec);
+    const q = nnMlp.scoreActionWithCache(model, stateHidden, actionVec, h1, h2) * 100.0;
+    if (!Number.isFinite(q)) return null;
+    rawQ[i] = q;
+  }
+  return rawQ;
+}
+
+function computeNnAdvisorDeltas(gs, mySeat, hand, candidates, belief, meta, flags) {
+  const C = NN_ADVISOR_CONFIG;
+  if (!flags || !flags.tactics || !flags.nnAdvisor) return null;
+  if (!gs || !Array.isArray(hand) || !Array.isArray(candidates) || candidates.length < 2) return null;
+  if (hand.length < C.minHandCards || hand.length > C.maxHandCards) return null;
+  try {
+    const rawQ = scoreCandidatesRawQ(gs, mySeat, hand, candidates, belief, meta);
+    if (!rawQ) return null;
+    const n = rawQ.length;
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += rawQ[i];
+    const meanQ = sum / n;
+    let sq = 0;
+    for (let i = 0; i < n; i++) { const d = rawQ[i] - meanQ; sq += d * d; }
+    const stdQ = Math.sqrt(sq / n);
+    if (!Number.isFinite(stdQ) || stdQ < C.minSpreadThreshold) return null;
+
+    const cur = Array.isArray(gs.currentTrick) ? gs.currentTrick
+      : (Array.isArray(gs.roundPlays) ? gs.roundPlays : []);
+    const phaseScale = cur.length === 0 ? C.leadScale : C.followScale;
+    const mult = C.nnWeight * phaseScale;
+    const clip = C.maxDeltaClip;
+    const out = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      let d = (rawQ[i] - meanQ) * mult;
+      if (!Number.isFinite(d)) return null;
+      if (d > clip) d = clip;
+      else if (d < -clip) d = -clip;
+      out[i] = d;
+    }
+    return out;
+  } catch (_err) {
+    return null;
+  }
+}
+
+module.exports = {
+  NN_ADVISOR_CONFIG,
+  scoreCandidatesRawQ,
+  computeNnAdvisorDeltas
+};

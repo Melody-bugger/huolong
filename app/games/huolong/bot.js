@@ -433,6 +433,7 @@ function buildPureHeuristicFlags(gs, options) {
   const base = (options && options.aiFlags) || (gs && gs.aiFlags) || {};
   const pick = (key) => base[key] !== undefined ? !!base[key] : DEFAULT_AI_FLAGS[key];
   return {
+    nnAdvisor: false,
     tactics: pick('tactics'),
     tacticsBottom: pick('tacticsBottom'),
     tacticsBottomOptimizer: (base.tacticsBottomOptimizer !== undefined || base.tacticsBottomCombo !== undefined)
