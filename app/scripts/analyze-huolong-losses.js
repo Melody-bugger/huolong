@@ -322,7 +322,9 @@ if (!isMainThread) {
   }
 } else {
   const { ALL_OFF_AI_FLAGS, buildProductionEvalFlags, validateAndSortPairResults } = require('./benchmark-sim');
-  const { ALL_RESERVED_HOLDOUT_SEEDS } = require('./tune-huolong-weights');
+  const { ALL_RESERVED_HOLDOUT_SEEDS: TUNER_RESERVED_HOLDOUT_SEEDS } = require('./tune-huolong-weights');
+  const STAGE124_HOLDOUT_SEEDS = Object.freeze([20270202, 20270203, 20270204, 20270205]);
+  const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([...new Set([...TUNER_RESERVED_HOLDOUT_SEEDS, ...STAGE124_HOLDOUT_SEEDS])]);
 
   function parseArgs(argv = process.argv.slice(2)) {
     const cfg = {

@@ -436,6 +436,7 @@ function buildPureHeuristicFlags(gs, options) {
     nnAdvisor: false,
     nnAdvisorV2: false,
     nnAdvisorV3: false,
+    deepNnAdvisor: false,
     tactics: pick('tactics'),
     tacticsBottom: pick('tacticsBottom'),
     tacticsBottomOptimizer: (base.tacticsBottomOptimizer !== undefined || base.tacticsBottomCombo !== undefined)

@@ -1,9 +1,9 @@
 'use strict';
-
-const DEFAULT_AI_FLAGS = Object.freeze({
+const DEFAULT_AI_FLAGS=Object.freeze({
   nnAdvisor: true,
   nnAdvisorV2: true,
   nnAdvisorV3: false,
+deepNnAdvisor:false,
   tactics: true,
   tacticsBottom: true,
   tacticsBottomOptimizer: false,
@@ -29,11 +29,11 @@ fastRolloutLeafValue:false,
   midPimc: false,
   pointDefense: false
 });
-
-const ALL_OFF_AI_FLAGS = Object.freeze({
+const ALL_OFF_AI_FLAGS=Object.freeze({
   nnAdvisor: false,
   nnAdvisorV2: false,
   nnAdvisorV3: false,
+deepNnAdvisor:false,
   enableTactics: false,
   tacticsBottom: false,
   tacticsBottomOptimizer: false,
@@ -61,7 +61,6 @@ const ALL_OFF_AI_FLAGS = Object.freeze({
   pointDefense: false,
   legacyLeadBonus: true
 });
-
 function resolveStage90Flags(gs, options) {
   const aiFlags = (options && options.aiFlags) || (gs && gs.aiFlags) || null;
   const optL = options && options.legacyLeadBonus !== undefined ? options.legacyLeadBonus : undefined;
@@ -105,6 +104,7 @@ function resolveStage90Flags(gs, options) {
     nnAdvisor: pick('nnAdvisor', 'nnAdvisor'),
     nnAdvisorV2: pick('nnAdvisorV2', 'nnAdvisorV2'),
     nnAdvisorV3: pick('nnAdvisorV3', 'nnAdvisorV3'),
+deepNnAdvisor:pick('deepNnAdvisor','deepNnAdvisor'),
     enableTactics,
     tacticsBottom: pickTacticsSub('tacticsBottom'),
     tacticsBottomOptimizer,
@@ -142,5 +142,4 @@ function resolveStage90Flags(gs, options) {
     enableBid
   };
 }
-
 module.exports = { DEFAULT_AI_FLAGS, ALL_OFF_AI_FLAGS, resolveStage90Flags };

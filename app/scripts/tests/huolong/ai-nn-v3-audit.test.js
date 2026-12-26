@@ -110,7 +110,7 @@ function run(test){
   test('nn-v3 audit static scratch/random/LF/bytes and v1/v2/card-utils SHA',staticAudit);
   test('nn-v3 audit metadata isolation and dev deals change plays',()=>{
     const {ALL_RESERVED_HOLDOUT_SEEDS:h}=require('../../tune-huolong-weights');
-    assert.strictEqual(h.length,36);assert.strictEqual(new Set(h).size,36);assert.ok(h.includes(20270131)&&h.includes(20270201));
+    assert.ok(h.length>=36);assert.strictEqual(new Set(h).size,h.length);assert.ok(h.includes(20270131)&&h.includes(20270201));
     const forbidden=new Set([...h,20261224,20261225]);
     for(const file of ['nn-weights-v3-lead.json','nn-weights-v3-follow.json']){
       const {meta}=require('../../../games/huolong/ai/'+file);
@@ -119,7 +119,7 @@ function run(test){
       both.forEach(seed=>assert.ok(Number.isSafeInteger(seed)&&!forbidden.has(seed)));
     }
     assert.ok(getReal().changed>0);
-    console.log('    meta ok unique=15/model sealed=36 changes='+getReal().changed);
+    console.log(`    meta ok unique=15/model sealed=${h.length} changes=`+getReal().changed);
   });
 }
 module.exports={run};

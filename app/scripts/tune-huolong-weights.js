@@ -72,6 +72,8 @@ const STAGE121_HOLDOUT_SEEDS = Object.freeze([20270127, 20270128]);
 const STAGE122_HOLDOUT_SEEDS = Object.freeze([20270129, 20270130]);
 // Stage123 opened once; promoted nnAdvisorV3=true (overallDelta=+0.91 vs v2) and permanently sealed.
 const STAGE123_HOLDOUT_SEEDS = Object.freeze([20270131, 20270201]);
+// Stage124 opened once; permanently sealed. Never re-evaluate or tune on these seeds.
+const STAGE124_HOLDOUT_SEEDS = Object.freeze([20270202, 20270203, 20270204, 20270205]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
@@ -90,7 +92,8 @@ const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...STAGE119_HOLDOUT_SEEDS,
   ...STAGE121_HOLDOUT_SEEDS,
   ...STAGE122_HOLDOUT_SEEDS,
-  ...STAGE123_HOLDOUT_SEEDS
+  ...STAGE123_HOLDOUT_SEEDS,
+  ...STAGE124_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -252,12 +255,13 @@ if (!isMainThread) {
   const { FAST_BOTTOM_CONFIG } = require('../games/huolong/ai/fast-bottom-search');
   const { TEMPO_GUARD_CONFIG } = require('../games/huolong/ai/tactics-tempo-guard');
   const { LEAF_VALUE_CONFIG } = require('../games/huolong/ai/rollout-leaf-value');
-  const { NN_ADVISOR_CONFIG, NN_ADVISOR_V2_CONFIG, NN_ADVISOR_V3_CONFIG } = require('../games/huolong/ai/nn-advisor');
+  const { NN_ADVISOR_CONFIG, NN_ADVISOR_V2_CONFIG, NN_ADVISOR_V3_CONFIG, DEEP_NN_ADVISOR_CONFIG } = require('../games/huolong/ai/nn-advisor');
 
   const EVAL_FLAG_MAP = Object.freeze({
     nnAdvisor: 'nnAdvisor',
     nnAdvisorV2: 'nnAdvisorV2',
     nnAdvisorV3: 'nnAdvisorV3',
+    deepNnAdvisor: 'deepNnAdvisor',
     fastEndgameSolver: 'fastEndgameSolver',
     fastRolloutEngine: 'fastRolloutEngine',
     fastRolloutLeafValue: 'fastRolloutLeafValue',
@@ -287,6 +291,9 @@ if (!isMainThread) {
 
   const KEY_SOURCE_FILES = Object.freeze([
     'app/games/huolong/ai/nn-advisor.js',
+    'app/games/huolong/ai/nn-deep-features.js',
+    'app/games/huolong/ai/nn-deep-net.js',
+    'app/games/huolong/ai/nn-deep-v1.bin',
     'app/games/huolong/ai/nn-features.js',
     'app/games/huolong/ai/nn-mlp.js',
     'app/games/huolong/ai/nn-weights-v2.json',
@@ -356,6 +363,7 @@ if (!isMainThread) {
       nnAdvisor: DEFAULT_AI_FLAGS.nnAdvisor === true,
       nnAdvisorV2: DEFAULT_AI_FLAGS.nnAdvisorV2 === true,
       nnAdvisorV3: DEFAULT_AI_FLAGS.nnAdvisorV3 === true,
+      deepNnAdvisor: DEFAULT_AI_FLAGS.deepNnAdvisor === true,
       fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
       fastRolloutEngine: DEFAULT_AI_FLAGS.fastRolloutEngine === true,
       fastRolloutLeafValue: DEFAULT_AI_FLAGS.fastRolloutLeafValue === true,
@@ -1087,6 +1095,7 @@ if (!isMainThread) {
     const seeds = Array.isArray(opts.evalSeeds) && opts.evalSeeds.length > 0 ? opts.evalSeeds : [...STAGE101_DEV_SEEDS];
     if (seeds.some(seed => STAGE111_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage111 holdout sealed: no re-evaluation permitted');
     if (seeds.some(seed => STAGE112_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage112 holdout sealed: no re-evaluation permitted');
+    if (seeds.some(seed => STAGE124_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage124 holdout sealed: no re-evaluation permitted');
     const quota = opts.stage112Phase ? reserveStage112Evaluation(opts, seeds) : reserveStage111Evaluation(opts, seeds);
     const hitReserved = findReservedHoldoutSeeds(seeds);
     const isRecordOnly = hitReserved.length > 0;
@@ -1161,6 +1170,7 @@ if (!isMainThread) {
         NN_ADVISOR_CONFIG: { ...NN_ADVISOR_CONFIG },
         NN_ADVISOR_V2_CONFIG: { ...NN_ADVISOR_V2_CONFIG },
         NN_ADVISOR_V3_CONFIG: { ...NN_ADVISOR_V3_CONFIG },
+        DEEP_NN_ADVISOR_CONFIG: { ...DEEP_NN_ADVISOR_CONFIG },
         FAST_ENDGAME_CONFIG: { ...FAST_ENDGAME_CONFIG, liveMaxTimeMs: 'Infinity' },
         ...(flagName === 'fastRolloutEngine' ? { FAST_ROLLOUT_CONFIG: { ...FAST_ROLLOUT_CONFIG } } : {}),
         ...(flagName === 'midEndgameSearch' ? { MID_ENDGAME_CONFIG: { ...MID_ENDGAME_CONFIG } } : {}),
