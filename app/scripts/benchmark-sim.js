@@ -52,6 +52,7 @@ const ALL_OFF_AI_FLAGS = Object.freeze({
   tacticsThreshold: false,
   tacticsEndgameHeur: false,
   enablePimc: false,
+  fastEndgameSolver: false,
   enableBayesian: false,
   enableEquivTt: false,
   enableMidPimc: false,
@@ -64,6 +65,7 @@ const ALL_OFF_AI_FLAGS = Object.freeze({
 
 function buildProductionEvalFlags(overrides = {}) {
   return {
+    fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
     enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
     tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
     tacticsBottomOptimizer: DEFAULT_AI_FLAGS.tacticsBottomOptimizer !== false,
@@ -670,6 +672,7 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
     pointDefense: flags.enablePointDefense !== undefined ? !!flags.enablePointDefense : (flags.pointDefense !== undefined ? !!flags.pointDefense : false),
     legacyLeadBonus: flags.legacyLeadBonus !== false,
     aiFlags: {
+      fastEndgameSolver: flags.fastEndgameSolver === true,
       tactics: flags.enableTactics !== false,
       tacticsBottom: flags.tacticsBottom !== undefined ? !!flags.tacticsBottom : (flags.enableTactics !== false),
       tacticsBottomOptimizer: (flags.tacticsBottomOptimizer !== undefined || flags.tacticsBottomCombo !== undefined)
@@ -1067,6 +1070,9 @@ function computeTimingStats(timesMs) {
 
 function createTelemetry() {
   return {
+    fastEndgameAttempts: 0, fastEndgameInvalid: 0, fastEndgameSolved: 0,
+    fastEndgameWorlds: 0, fastEndgameNodes: 0, fastEndgameCutoffs: 0,
+    fastEndgameRelaxed: 0, fastEndgameSampleFailures: 0, fastEndgameReplacements: 0,
     pimcAttempts: 0,
     pimcSkipped: 0,
     pimcTimeouts: 0,
@@ -1083,7 +1089,7 @@ function createTelemetry() {
 
 function mergeTelemetry(target, src) {
   if (!src) return target;
-  for (const k of ['pimcAttempts', 'pimcSkipped', 'pimcTimeouts', 'pimcFallbackNull', 'pimcWorldsSum', 'ttProbes', 'ttHits', 'actualBottomCalls', 'actualBottomDiffs', 'actualBidCalls', 'actualBidDiffs']) {
+  for (const k of Object.keys(createTelemetry())) {
     const v = Number(src[k]);
     if (Number.isFinite(v)) target[k] += v;
   }

@@ -50,6 +50,8 @@ const STAGE103_HOLDOUT_SEEDS = Object.freeze([20270103, 20270104]);
 const STAGE104_HOLDOUT_SEEDS = Object.freeze([20270105, 20270106]);
 const STAGE106_HOLDOUT_SEEDS = Object.freeze([20270107, 20270108]);
 const STAGE108_HOLDOUT_SEEDS = Object.freeze([20270109, 20270110]);
+// Stage 111 opened exactly once; permanently sealed after its failed verdict.
+const STAGE111_HOLDOUT_SEEDS = Object.freeze([20270111, 20270112]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
@@ -57,7 +59,8 @@ const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...STAGE103_HOLDOUT_SEEDS,
   ...STAGE104_HOLDOUT_SEEDS,
   ...STAGE106_HOLDOUT_SEEDS,
-  ...STAGE108_HOLDOUT_SEEDS
+  ...STAGE108_HOLDOUT_SEEDS,
+  ...STAGE111_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -165,7 +168,12 @@ if (!isMainThread) {
   mod._compile(src, aiTacticsPath);
   mod.loaded = true;
 
-  require('./benchmark-worker');
+  // Stage 111 evaluation: old baseline rollouts must finish their fixed worlds.
+  // Only this worker's legacy Date.now is fixed; hrtime still measures real cost.
+  const originalNow = Date.now;
+  if (workerData.hintOpts && workerData.hintOpts.deterministicEval) Date.now = () => 0;
+  try { require('./benchmark-worker'); }
+  finally { Date.now = originalNow; }
 } else {
   const {
     computePairedTStat,
@@ -182,8 +190,10 @@ if (!isMainThread) {
   const { BOTTOM_OPTIMIZER_WEIGHTS } = require('../games/huolong/ai/bottom-optimizer');
   const { BOTTOM_GUARD_WEIGHTS } = require('../games/huolong/ai/bottom-guard');
   const { MULTI_FOLLOW_FIX_WEIGHTS } = require('../games/huolong/ai/multi-follow-fix');
+  const { FAST_ENDGAME_CONFIG } = require('../games/huolong/ai/fast-endgame-solver');
 
   const EVAL_FLAG_MAP = Object.freeze({
+    fastEndgameSolver: 'fastEndgameSolver',
     tacticsBottomOptimizer: 'tacticsBottomOptimizer',
     tacticsBottomCombo: 'tacticsBottomOptimizer',
     tacticsBottomSafeGuard: 'tacticsBottomSafeGuard',
@@ -206,6 +216,8 @@ if (!isMainThread) {
   });
 
   const KEY_SOURCE_FILES = Object.freeze([
+    'app/games/huolong/ai/fast-endgame-solver.js',
+    'app/games/huolong/ai/fast-kernel.js',
     'app/games/huolong/ai/multi-follow-fix.js',
     'app/games/huolong/ai/bottom-guard.js',
     'app/games/huolong/ai/bottom-optimizer.js',
@@ -259,6 +271,7 @@ if (!isMainThread) {
 
   function buildEvalFlags(overrides = {}) {
     return {
+      fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
       enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
       tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
       tacticsBottomOptimizer: DEFAULT_AI_FLAGS.tacticsBottomOptimizer !== false,
@@ -452,7 +465,7 @@ if (!isMainThread) {
           baseAlgo: 'v5',
           newFlags: evalFlags,
           baseFlags,
-          hintOpts: { worldCount: opts.worlds, maxThinkMs: opts.maxMs },
+          hintOpts: { worldCount: opts.worlds, maxThinkMs: opts.maxMs, deterministicEval: opts.evaluateFlag === 'fastEndgameSolver' },
           tuneParams: { ...params }
         },
         env: workerEnv
@@ -503,7 +516,8 @@ if (!isMainThread) {
       actualBottomCalls: telemetry.actualBottomCalls,
       actualBottomDiffs: telemetry.actualBottomDiffs,
       actualBidCalls: telemetry.actualBidCalls,
-      actualBidDiffs: telemetry.actualBidDiffs
+      actualBidDiffs: telemetry.actualBidDiffs,
+      fastEndgameTelemetry: Object.fromEntries(Object.entries(telemetry).filter(([key]) => key.startsWith('fastEndgame')))
     };
   }
 
@@ -520,6 +534,7 @@ if (!isMainThread) {
     for (const seed of seeds) {
       const seedDiffs = [];
       const seedTimes = [];
+      const seedTelemetry = createTelemetry();
       const chunkSize = Math.ceil(opts.pairs / workerCount);
       const childResults = [];
       const childPromises = [];
@@ -533,6 +548,7 @@ if (!isMainThread) {
           runTunedWorkerChunk(indices, seed, params, evalFlags, opts, baseFlags).then(({ results, telemetry: wt }) => {
             childResults.push(...results);
             mergeTelemetry(telemetry, wt);
+            mergeTelemetry(seedTelemetry, wt);
           })
         );
       }
@@ -557,7 +573,7 @@ if (!isMainThread) {
           timingMs: Array.isArray(wr.timing) ? wr.timing.map(v => Number(v.toFixed(4))) : []
         });
       }
-      const seedSummary = buildEvalSummary(params, seedDiffs, seedTimes, 0, createTelemetry());
+      const seedSummary = buildEvalSummary(params, seedDiffs, seedTimes, 0, seedTelemetry);
       perSeed.push({
         seed,
         pairs: seedSummary.pairs,
@@ -567,6 +583,7 @@ if (!isMainThread) {
         t: seedSummary.t,
         meanMs: seedSummary.meanMs,
         p99Ms: seedSummary.p99Ms,
+        fastEndgameTelemetry: seedSummary.fastEndgameTelemetry,
         decisions: seedSummary.decisions
       });
       diffsBySeed.push({ seed, diffs: seedDiffs });
@@ -832,7 +849,7 @@ if (!isMainThread) {
     };
   }
 
-  function computeGenericFlagVerdict(resultSet, seeds = null) {
+  function computeGenericFlagVerdict(resultSet, seeds = null, thresholds = GENERIC_FLAG_THRESHOLDS) {
     if (!resultSet || !Array.isArray(resultSet.perSeed) || resultSet.perSeed.length === 0) {
       throw new Error('通用 flag 裁决缺少 perSeed 结果');
     }
@@ -850,11 +867,11 @@ if (!isMainThread) {
         perSeedDeltas: resultSet.perSeed.map(s => ({ seed: s.seed, delta: s.delta, treatmentP99Ms: s.treatmentP99Ms }))
       };
     }
-    const overallPass = overallDelta >= GENERIC_FLAG_THRESHOLDS.overallDeltaMin;
-    const perSeedPass = resultSet.perSeed.every(s => s.delta > GENERIC_FLAG_THRESHOLDS.perSeedDeltaMin);
-    const p99Pass = maxTreatmentP99Ms <= GENERIC_FLAG_THRESHOLDS.p99MsMax;
+    const overallPass = overallDelta >= thresholds.overallDeltaMin;
+    const perSeedPass = resultSet.perSeed.every(s => s.delta > thresholds.perSeedDeltaMin);
+    const p99Pass = maxTreatmentP99Ms <= thresholds.p99MsMax;
     return {
-      thresholds: GENERIC_FLAG_THRESHOLDS,
+      thresholds,
       overallDelta,
       maxTreatmentP99Ms,
       perSeedDeltas: resultSet.perSeed.map(s => ({ seed: s.seed, delta: s.delta, treatmentP99Ms: s.treatmentP99Ms })),
@@ -865,11 +882,47 @@ if (!isMainThread) {
     };
   }
 
+  // Persist BEFORE starting workers: a crash never silently refunds holdout.
+  function reserveStage111Evaluation(opts, seeds) {
+    if (opts.evaluateFlag !== 'fastEndgameSolver') return null;
+    const repoKey = crypto.createHash('sha256').update(path.resolve(__dirname, '../..')).digest('hex').slice(0, 12);
+    const ledgerPath = path.join(os.tmpdir(), `stage111-quota-${repoKey}.json`);
+    const ledger = fs.existsSync(ledgerPath) ? JSON.parse(fs.readFileSync(ledgerPath, 'utf8')) : { records: [] };
+    const sameSeeds = expected => JSON.stringify(seeds) === JSON.stringify(expected);
+    const isCheck = opts.pairs === 16 && sameSeeds([20261224]);
+    const isDev = opts.pairs === 60 && sameSeeds([20261224, 20261225]) && opts.workers === 8;
+    const isHoldout = opts.pairs === 200 && sameSeeds([20270111, 20270112]) && opts.workers === 8;
+    const type = isCheck ? `consistency-workers${opts.workers}` : isDev ? 'dev' : isHoldout ? 'holdout' : null;
+    if (!type || (isCheck && ![1, 8].includes(opts.workers))) throw new Error('Stage111: evaluation outside approved quota');
+    if (ledger.records.some(r => r.type === 'holdout')) throw new Error('Stage111 holdout opened; all further evaluation sealed');
+    if (ledger.records.filter(r => r.type === type).length >= (isDev ? 2 : 1)) throw new Error(`Stage111 ${type} quota exhausted`);
+    const relativeOut = opts.outPath && path.relative(os.tmpdir(), path.resolve(opts.outPath));
+    if (!relativeOut || relativeOut.startsWith('..') || path.isAbsolute(relativeOut)) throw new Error('Stage111 JSON output must be inside system temp');
+    if (isHoldout) {
+      if (!ledger.records.some(r => r.type === 'dev' && r.status === 'completed')) throw new Error('Stage111 dev must finish first');
+      const checks = [1, 8].map(w => ledger.records.find(r => r.type === `consistency-workers${w}` && r.status === 'completed'));
+      if (checks.some(r => !r)) throw new Error('Stage111 workers1/8 checks must finish first');
+      const canonical = r => JSON.stringify(JSON.parse(fs.readFileSync(r.outPath, 'utf8')).rawBySeed.map(s => ({
+        seed: s.seed, samples: s.samples.map(({ timingMs: _timingMs, ...sample }) => sample)
+      })));
+      if (canonical(checks[0]) !== canonical(checks[1])) throw new Error('Stage111 workers1/8 per-pair results differ; holdout blocked');
+    }
+    const record = { type, status: 'started', seeds, pairs: opts.pairs, workers: opts.workers,
+      startedAt: new Date().toISOString(), outPath: path.resolve(opts.outPath),
+      config: { ...FAST_ENDGAME_CONFIG, liveMaxTimeMs: 'Infinity' }, sourceHashes: collectKeySourceHashes() };
+    ledger.records.push(record);
+    fs.writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2));
+    console.log(`[STAGE111_QUOTA] ${type} attempt=${ledger.records.filter(r => r.type === type).length} ledger=${ledgerPath}`);
+    return { ledgerPath, ledger, record };
+  }
+
   async function runEvaluateFlag(opts) {
     assertWorkerCount(opts.workers);
     const flagName = opts.evaluateFlag;
     const evalKey = EVAL_FLAG_MAP[flagName];
     const seeds = Array.isArray(opts.evalSeeds) && opts.evalSeeds.length > 0 ? opts.evalSeeds : [...STAGE101_DEV_SEEDS];
+    if (seeds.some(seed => STAGE111_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage111 holdout sealed: no re-evaluation permitted');
+    const quota = reserveStage111Evaluation(opts, seeds);
     const hitReserved = findReservedHoldoutSeeds(seeds);
     const isRecordOnly = hitReserved.length > 0;
     const startedAt = new Date().toISOString();
@@ -902,10 +955,12 @@ if (!isMainThread) {
         meanMs: s.meanMs,
         p95Ms: Number(quantileSorted(sortedSeed, 0.95).toFixed(4)),
         treatmentP99Ms: p99,
+        fastEndgameTelemetry: s.fastEndgameTelemetry,
         decisions: s.decisions
       };
     });
-    const evalOutcome = computeGenericFlagVerdict({ overallDelta: direct.summary.d, perSeed }, seeds);
+    const evalOutcome = computeGenericFlagVerdict({ overallDelta: direct.summary.d, perSeed }, seeds,
+      flagName === 'fastEndgameSolver' ? { overallDeltaMin: 0.20, perSeedDeltaMin: -0.50, p99MsMax: 5.5 } : GENERIC_FLAG_THRESHOLDS);
     const finishedAt = new Date().toISOString();
     const totalWallSec = Number(((Date.now() - t0) / 1000).toFixed(3));
     const output = {
@@ -933,6 +988,8 @@ if (!isMainThread) {
       worlds: opts.worlds,
       maxMs: opts.maxMs,
       weightsSnapshot: {
+        FAST_ENDGAME_CONFIG: { ...FAST_ENDGAME_CONFIG, liveMaxTimeMs: 'Infinity' },
+        evaluationClock: opts.evaluateFlag === 'fastEndgameSolver' ? 'fixed legacy Date.now; real hrtime timing; solver node budgets' : 'wall',
         lockedParams: { ...params },
         MULTI_FOLLOW_FIX_WEIGHTS: { ...MULTI_FOLLOW_FIX_WEIGHTS },
         BOTTOM_GUARD_WEIGHTS: { ...BOTTOM_GUARD_WEIGHTS },
@@ -950,6 +1007,10 @@ if (!isMainThread) {
         : { verdict: evalOutcome, recommendedDefaultValue: evalOutcome.passed })
     };
     const savedTo = opts.outPath ? writeJsonFileSafe(opts.outPath, output) : null;
+    if (quota) {
+      Object.assign(quota.record, { status: 'completed', finishedAt, summary: direct.summary, perSeed, verdict: evalOutcome });
+      fs.writeFileSync(quota.ledgerPath, JSON.stringify(quota.ledger, null, 2));
+    }
     const tag = isRecordOnly ? '[EVAL_FLAG][RECORD_ONLY]' : '[EVAL_FLAG]';
     console.log(`${tag} flag=${flagName} overallDelta=${direct.summary.d} SE=${direct.summary.SE} t=${direct.summary.t} maxTreatP99=${evalOutcome.maxTreatmentP99Ms} wallSec=${totalWallSec}s node=${output.nodeVersion} gitHead=${output.gitHead}`);
     for (const s of perSeed) {
@@ -1082,6 +1143,7 @@ if (!isMainThread) {
     STAGE102_SEEDS,
     STAGE103_HOLDOUT_SEEDS,
     STAGE104_HOLDOUT_SEEDS,
+    STAGE111_HOLDOUT_SEEDS,
     ALL_RESERVED_HOLDOUT_SEEDS,
     STAGE102_THRESHOLDS,
     STAGE101_LOCKED_PARAMS,

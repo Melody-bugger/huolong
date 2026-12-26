@@ -449,6 +449,7 @@ function buildPureHeuristicFlags(gs, options) {
     bayesian: pick('bayesian'),
     equivTt: pick('equivTt'),
     endgamePimc: false,
+    fastEndgameSolver: false,
     midPimc: false,
     pointDefense: pick('pointDefense')
   };

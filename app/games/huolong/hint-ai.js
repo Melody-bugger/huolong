@@ -8,6 +8,7 @@ const aiTactics = require('./ai-tactics');
 const aiPimc = require('./ai-pimc');
 const aiPointDefense = require('./ai/point-defense');
 const aiMultiFollowFix = require('./ai/multi-follow-fix');
+const { solveFastEndgame } = require('./ai/fast-endgame-solver');
 const { validateLead } = require('./rules');
 const { ALGO_REGISTRY, DEFAULT_AI_FLAGS, DEFAULT_V5_WEIGHTS, MAX_ROLLOUT_CANDIDATES, MAX_THINK_MS, SEAT_TURN_ORDER, buildRemainingCardTracker, buildStage90Belief, canBeatWinner, canonicalCurrentTrick, clamp, comparePlay, compareSingleCard, countGuaranteedTricks, createSeededRng, estimateBeatProbability, evaluateTerminalPayoff, findCurrentRoundWinner, getAlgoFlags, getEffectiveSuit, getRemainingActors, getStage90Seats, groupIdenticalCards, hashPublicState, inferVoidSuits, isPartnerPlay, listSameTypeCandidates, mergeBeliefIntoMemory, pickWeightedIndex, resolveStage90Flags, resolveWeights, strictlyBeats } = require('./ai/card-utils');
 const { analyzeScoreSituation, buildPublicMemory, computeBottomVsScoreTradeoff, runPimcRollout, selectRolloutCandidates } = require('./ai/follow-strategy');
@@ -403,7 +404,17 @@ function computeVipHint(player, gs, options = {}) {
 
   const finalCards = best.cand && Array.isArray(best.cand.cards) ? best.cand.cards : [hand[0]];
   const isLeadPlay = !Array.isArray(gs.roundPlays) || gs.roundPlays.length === 0;
-  const finalCardIds = (isLeadPlay && !validateLead(finalCards).ok) ? [hand[0].id] : finalCards.map(c => c.id);
+  let finalCardIds = (isLeadPlay && !validateLead(finalCards).ok) ? [hand[0].id] : finalCards.map(c => c.id);
+  if (enableStage90Tactics && stage90Switches.fastEndgameSolver && hand.length >= 2 && hand.length <= 6) {
+    const diagnostics = options.fastEndgameDiagnostics;
+    const solved = solveFastEndgame(player, gs, finalCardIds, {
+      enabled: true, belief: stage90Belief, _telemetry: telemetry, diagnostics
+    });
+    if (solved) {
+      finalCardIds = solved.cardIds;
+      analysis.fastEndgame = solved.diagnostics;
+    }
+  }
 
   return {
     cardIds: finalCardIds,

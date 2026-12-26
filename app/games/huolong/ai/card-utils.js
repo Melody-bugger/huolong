@@ -44,6 +44,7 @@ const DEFAULT_AI_FLAGS = Object.freeze({
   bayesian: true,
   equivTt: true,
   endgamePimc: false,
+  fastEndgameSolver: false,
   midPimc: false,
   pointDefense: false
 });
@@ -524,6 +525,7 @@ function resolveStage90Flags(gs, options) {
     tacticsThreshold: pickTacticsSub('tacticsThreshold'),
     tacticsEndgameHeur: pickTacticsSub('tacticsEndgameHeur'),
     enablePimc: pick('endgamePimc', 'enablePimc'),
+    fastEndgameSolver: pick('fastEndgameSolver', 'enableFastEndgameSolver'),
     legacyLeadBonus: optL !== undefined ? !!optL : (gsL !== undefined ? !!gsL : true),
     enableBayesian: pick('bayesian', 'enableBayesian'),
     enableEquivTt: pick('equivTt', 'enableEquivTt'),
