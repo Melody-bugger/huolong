@@ -67,6 +67,7 @@ const DEFAULT_AI_FLAGS = Object.freeze({
   endgamePimc: false,
   fastEndgameSolver: true,
   fastRolloutEngine: true,
+  fastBottomSearch: false,
   midEndgameSearch: false,
   midPimc: false,
   pointDefense: false
@@ -584,6 +585,7 @@ function resolveStage90Flags(gs, options) {
     enablePimc: pick('endgamePimc', 'enablePimc'),
     fastEndgameSolver: pick('fastEndgameSolver', 'enableFastEndgameSolver'),
     fastRolloutEngine: pick('fastRolloutEngine', 'enableFastRolloutEngine'),
+    fastBottomSearch: pick('fastBottomSearch'),
     midEndgameSearch: pick('midEndgameSearch'),
     legacyLeadBonus: optL !== undefined ? !!optL : (gsL !== undefined ? !!gsL : true),
     enableBayesian: pick('bayesian', 'enableBayesian'),

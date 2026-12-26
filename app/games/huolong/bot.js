@@ -39,7 +39,9 @@ function getAutoBuryCards(player, gs) {
         trumpRank: gs.trumpRank !== undefined && gs.trumpRank !== null ? gs.trumpRank : gs.currentLevel,
         bottomCount: 6,
         tacticsBottomOptimizer: bottomOptOn,
-        tacticsBottomSafeGuard: bottomSafeGuardOn
+        tacticsBottomSafeGuard: bottomSafeGuardOn,
+        fastBottomSearch: !!(aiFlags && aiFlags.fastBottomSearch !== undefined ? aiFlags.fastBottomSearch : (gs && gs.fastBottomSearch !== undefined ? gs.fastBottomSearch : DEFAULT_AI_FLAGS.fastBottomSearch)),
+        disableBottomSearch: !!(gs && gs.disableBottomSearch)
       });
       if (res && Array.isArray(res.cards) && res.cards.length === 6) {
         const ids = res.cards.map(c => c && c.id).filter(Boolean);
@@ -451,6 +453,7 @@ function buildPureHeuristicFlags(gs, options) {
     endgamePimc: false,
     fastEndgameSolver: false,
     fastRolloutEngine: false,
+    fastBottomSearch: false,
     midEndgameSearch: false,
     midPimc: false,
     pointDefense: pick('pointDefense')

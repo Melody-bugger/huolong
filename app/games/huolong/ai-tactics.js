@@ -368,6 +368,12 @@ function chooseOptimalBottom(hand, options = {}) {
     candidatesGenerated: combos.length * MODES.length,
     bottomCount
   };
+  if (options.tactics !== false && options.tacticsBottom !== false && options.fastBottomSearch === true && !options.disableBottomSearch) {
+    const sc = require('./ai/fast-bottom-search').searchBestBottom(handArr, greedyResult.cards, trumpSuit, trumpRank, { bottomCount, dealerSeat: options.dealerSeat || 0, flags: options });
+    if (Array.isArray(sc) && sc.length === bottomCount && sc !== greedyResult.cards) {
+      return { ...greedyResult, cards: sc, cardIds: sc.map(c => c && c.id).filter(Boolean) };
+    }
+  }
   if (options.tacticsBottomOptimizer || options.tacticsBottomCombo || options.useBottomOptimizer) {
     const opt = bottomOptimizer.optimizeBottom(handArr, {
       trumpSuit,

@@ -54,6 +54,7 @@ const ALL_OFF_AI_FLAGS = Object.freeze({
   enablePimc: false,
   fastEndgameSolver: false,
   fastRolloutEngine: false,
+  fastBottomSearch: false,
   midEndgameSearch: false,
   enableBayesian: false,
   enableEquivTt: false,
@@ -69,6 +70,7 @@ function buildProductionEvalFlags(overrides = {}) {
   return {
     fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
     fastRolloutEngine: DEFAULT_AI_FLAGS.fastRolloutEngine === true,
+    fastBottomSearch: DEFAULT_AI_FLAGS.fastBottomSearch === true,
     midEndgameSearch: DEFAULT_AI_FLAGS.midEndgameSearch === true,
     enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
     tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
@@ -678,6 +680,7 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
     aiFlags: {
       fastEndgameSolver: flags.fastEndgameSolver === true,
       fastRolloutEngine: flags.fastRolloutEngine === true,
+      fastBottomSearch: flags.fastBottomSearch === true,
       midEndgameSearch: flags.midEndgameSearch === true,
       tactics: flags.enableTactics !== false,
       tacticsBottom: flags.tacticsBottom !== undefined ? !!flags.tacticsBottom : (flags.enableTactics !== false),
@@ -850,6 +853,7 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
       tacticsBottomOptimizer: false,
       tacticsBottomCombo: false,
       tacticsBottomSafeGuard: false,
+      fastBottomSearch: false,
       enableBid: true,
       tacticsBid: true
     });
@@ -860,6 +864,7 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
       tacticsBottomOptimizer: false,
       tacticsBottomCombo: false,
       tacticsBottomSafeGuard: false,
+      fastBottomSearch: false,
       enableBid: false,
       tacticsBid: false
     });
