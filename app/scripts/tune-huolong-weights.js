@@ -52,6 +52,8 @@ const STAGE106_HOLDOUT_SEEDS = Object.freeze([20270107, 20270108]);
 const STAGE108_HOLDOUT_SEEDS = Object.freeze([20270109, 20270110]);
 // Stage 111 opened exactly once; permanently sealed after its failed verdict.
 const STAGE111_HOLDOUT_SEEDS = Object.freeze([20270111, 20270112]);
+// Stage112 completed once; never reopen these evaluation seeds.
+const STAGE112_HOLDOUT_SEEDS = Object.freeze([20270113, 20270114]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
@@ -60,7 +62,8 @@ const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...STAGE104_HOLDOUT_SEEDS,
   ...STAGE106_HOLDOUT_SEEDS,
   ...STAGE108_HOLDOUT_SEEDS,
-  ...STAGE111_HOLDOUT_SEEDS
+  ...STAGE111_HOLDOUT_SEEDS,
+  ...STAGE112_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -167,6 +170,32 @@ if (!isMainThread) {
   require.cache[aiTacticsPath] = mod;
   mod._compile(src, aiTacticsPath);
   mod.loaded = true;
+
+  if (workerData.stage112Forensic) {
+    // Instrument the UNCHANGED Stage111 solver in this evaluation worker only.
+    const solver = require('../games/huolong/ai/fast-endgame-solver');
+    const { getStage90Seats } = require('../games/huolong/ai/card-utils');
+    const originalSolve = solver.solveFastEndgame;
+    solver.solveFastEndgame = (player, gs, ids, options = {}) => {
+      const diagnostics = {};
+      const result = originalSolve(player, gs, ids, { ...options, diagnostics });
+      const t = options._telemetry;
+      if (t) {
+        const key = `stage112_h${player.hand.length}_`;
+        const add = (suffix, n = 1) => { t[key + suffix] = (t[key + suffix] || 0) + n; };
+        add('calls'); add('nodes', diagnostics.nodes || 0); add('cutoffs', diagnostics.cutoffs || 0);
+        add('cutoffCalls', diagnostics.cutoffs > 0 ? 1 : 0); add('changed', result ? 1 : 0);
+        const { mySeat, bankerSeat } = getStage90Seats(player, gs);
+        if (mySeat === bankerSeat) {
+          add('bankerCalls');
+          const bottom = gs.visibleBottomCards || gs.bottomCards;
+          if (Array.isArray(bottom) && bottom.length === 6) add('bankerWithBottom');
+        }
+      }
+      if (options.diagnostics) Object.assign(options.diagnostics, diagnostics);
+      return result;
+    };
+  }
 
   // Stage 111 evaluation: old baseline rollouts must finish their fixed worlds.
   // Only this worker's legacy Date.now is fixed; hrtime still measures real cost.
@@ -346,6 +375,11 @@ if (!isMainThread) {
         opts.evaluateFlag = flagName;
         continue;
       }
+      if (key === 'stage112-phase') {
+        if (!['forensic', 'dev', 'consistency', 'holdout'].includes(raw)) throw new Error('Invalid Stage112 phase');
+        opts.stage112Phase = raw;
+        continue;
+      }
       if (key === 'seeds') {
         const seeds = String(raw).split(',').map(s => s.trim()).filter(Boolean).map(Number);
         if (seeds.length === 0 || !seeds.every(Number.isInteger)) {
@@ -465,6 +499,7 @@ if (!isMainThread) {
           baseAlgo: 'v5',
           newFlags: evalFlags,
           baseFlags,
+          stage112Forensic: opts.stage112Phase === 'forensic',
           hintOpts: { worldCount: opts.worlds, maxThinkMs: opts.maxMs, deterministicEval: opts.evaluateFlag === 'fastEndgameSolver' },
           tuneParams: { ...params }
         },
@@ -517,7 +552,8 @@ if (!isMainThread) {
       actualBottomDiffs: telemetry.actualBottomDiffs,
       actualBidCalls: telemetry.actualBidCalls,
       actualBidDiffs: telemetry.actualBidDiffs,
-      fastEndgameTelemetry: Object.fromEntries(Object.entries(telemetry).filter(([key]) => key.startsWith('fastEndgame')))
+      fastEndgameTelemetry: Object.fromEntries(Object.entries(telemetry).filter(([key]) => key.startsWith('fastEndgame'))),
+      stage112Telemetry: Object.fromEntries(Object.entries(telemetry).filter(([key]) => key.startsWith('stage112_')))
     };
   }
 
@@ -549,6 +585,10 @@ if (!isMainThread) {
             childResults.push(...results);
             mergeTelemetry(telemetry, wt);
             mergeTelemetry(seedTelemetry, wt);
+            for (const [key, value] of Object.entries(wt)) if (key.startsWith('stage112_')) {
+              telemetry[key] = (telemetry[key] || 0) + value;
+              seedTelemetry[key] = (seedTelemetry[key] || 0) + value;
+            }
           })
         );
       }
@@ -584,6 +624,7 @@ if (!isMainThread) {
         meanMs: seedSummary.meanMs,
         p99Ms: seedSummary.p99Ms,
         fastEndgameTelemetry: seedSummary.fastEndgameTelemetry,
+        stage112Telemetry: seedSummary.stage112Telemetry,
         decisions: seedSummary.decisions
       });
       diffsBySeed.push({ seed, diffs: seedDiffs });
@@ -916,13 +957,70 @@ if (!isMainThread) {
     return { ledgerPath, ledger, record };
   }
 
+  function reserveStage112Evaluation(opts, seeds) {
+    const phase = opts.stage112Phase;
+    const repoKey = crypto.createHash('sha256').update(path.resolve(__dirname, '../..')).digest('hex').slice(0, 12);
+    const ledgerPath = path.join(os.tmpdir(), `stage112-quota-${repoKey}.json`);
+    const ledger = fs.existsSync(ledgerPath) ? JSON.parse(fs.readFileSync(ledgerPath, 'utf8')) : { records: [] };
+    const same = expected => JSON.stringify(seeds) === JSON.stringify(expected);
+    const type = phase === 'consistency' ? `consistency-workers${opts.workers}` : phase;
+    const valid = opts.evaluateFlag === 'fastEndgameSolver' && (
+      (phase === 'forensic' && same([20261224]) && opts.pairs === 20 && opts.workers === 8) ||
+      (phase === 'dev' && same([20261224, 20261225]) && opts.pairs === 60 && opts.workers === 8) ||
+      (phase === 'consistency' && same([20261224]) && opts.pairs === 16 && [1, 8].includes(opts.workers)) ||
+      (phase === 'holdout' && same([20270113, 20270114]) && opts.pairs === 200 && opts.workers === 8));
+    if (!valid) throw new Error('Stage112 evaluation outside approved quota');
+    if (ledger.records.some(r => r.type === 'holdout')) throw new Error('Stage112 holdout opened; evaluation sealed');
+    const attempts = ledger.records.filter(r => r.type === type);
+    if (attempts.length >= (phase === 'dev' ? 2 : 1)) throw new Error(`Stage112 ${type} quota exhausted`);
+    const relative = opts.outPath && path.relative(os.tmpdir(), path.resolve(opts.outPath));
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Stage112 JSON must be in system temp');
+    const sourceHashes = collectKeySourceHashes();
+    const solverKey = 'app/games/huolong/ai/fast-endgame-solver.js';
+    if (phase === 'forensic') {
+      const source = fs.readFileSync(path.resolve(__dirname, '../..', solverKey), 'utf8').replace(/\r\n/g, '\n');
+      const normalizedHash = crypto.createHash('sha256').update(source).digest('hex');
+      if (ledger.records.length || normalizedHash !== 'ad79cd902493131b7069b7b47c8c5e602daf2ee055c653f06e1ca43f1f8b4739') throw new Error('Stage112 forensic requires unmodified Stage111 solver first');
+    } else if (!ledger.records.some(r => r.type === 'forensic' && r.status === 'completed')) throw new Error('Stage112 forensic must finish first');
+    if (phase === 'dev') {
+      if (!attempts.length && FAST_ENDGAME_CONFIG.rolloutMaxCards !== 5) throw new Error('Stage112 R1 rolloutMaxCards must be 5');
+      if (attempts.length) {
+        const r1 = attempts[0];
+        if (r1.status !== 'completed' || !(r1.summary.d < 0 || Math.max(...r1.perSeed.map(s => s.treatmentP99Ms)) > 5)) throw new Error('Stage112 R2 condition not met');
+        const config = { ...FAST_ENDGAME_CONFIG, liveMaxTimeMs: 'Infinity', rolloutMaxCards: 5 };
+        if (FAST_ENDGAME_CONFIG.rolloutMaxCards !== 3 || JSON.stringify(config) !== JSON.stringify(r1.config)) throw new Error('Stage112 R2 may change ONLY rolloutMaxCards to 3');
+      }
+    }
+    if (phase === 'consistency' || phase === 'holdout') {
+      const dev = ledger.records.filter(r => r.type === 'dev').at(-1);
+      if (!dev || dev.status !== 'completed' || dev.sourceHashes[solverKey] !== sourceHashes[solverKey]) throw new Error('Stage112 frozen dev config required');
+      if ((dev.summary.d < 0 || Math.max(...dev.perSeed.map(s => s.treatmentP99Ms)) > 5) && ledger.records.filter(r => r.type === 'dev').length < 2) throw new Error('Stage112 required R2 missing');
+    }
+    if (phase === 'holdout') {
+      const checks = [1, 8].map(w => ledger.records.find(r => r.type === `consistency-workers${w}` && r.status === 'completed'));
+      if (checks.some(r => !r)) throw new Error('Stage112 workers1/8 checks missing');
+      const canonical = r => JSON.stringify(JSON.parse(fs.readFileSync(r.outPath)).rawBySeed.map(s => ({ seed: s.seed,
+        samples: s.samples.map(({ timingMs: _timingMs, ...sample }) => sample) })));
+      if (canonical(checks[0]) !== canonical(checks[1])) throw new Error('Stage112 per-pair consistency failed');
+    }
+    const oldLedger = path.join(os.tmpdir(), `stage111-quota-${repoKey}.json`);
+    const record = { type, status: 'started', seeds, pairs: opts.pairs, workers: opts.workers, outPath: path.resolve(opts.outPath),
+      startedAt: new Date().toISOString(), sourceHashes, config: { ...FAST_ENDGAME_CONFIG, liveMaxTimeMs: 'Infinity' },
+      stage111LedgerSHA256: fs.existsSync(oldLedger) ? crypto.createHash('sha256').update(fs.readFileSync(oldLedger)).digest('hex') : null };
+    ledger.records.push(record);
+    fs.writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2));
+    console.log(`[STAGE112_QUOTA] ${type} attempt=${attempts.length + 1} ledger=${ledgerPath}`);
+    return { ledgerPath, ledger, record };
+  }
+
   async function runEvaluateFlag(opts) {
     assertWorkerCount(opts.workers);
     const flagName = opts.evaluateFlag;
     const evalKey = EVAL_FLAG_MAP[flagName];
     const seeds = Array.isArray(opts.evalSeeds) && opts.evalSeeds.length > 0 ? opts.evalSeeds : [...STAGE101_DEV_SEEDS];
     if (seeds.some(seed => STAGE111_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage111 holdout sealed: no re-evaluation permitted');
-    const quota = reserveStage111Evaluation(opts, seeds);
+    if (seeds.some(seed => STAGE112_HOLDOUT_SEEDS.includes(seed))) throw new Error('Stage112 holdout sealed: no re-evaluation permitted');
+    const quota = opts.stage112Phase ? reserveStage112Evaluation(opts, seeds) : reserveStage111Evaluation(opts, seeds);
     const hitReserved = findReservedHoldoutSeeds(seeds);
     const isRecordOnly = hitReserved.length > 0;
     const startedAt = new Date().toISOString();
@@ -966,6 +1064,7 @@ if (!isMainThread) {
     const output = {
       mode: 'direct-on-vs-off',
       flag: flagName,
+      stage112Phase: opts.stage112Phase || null,
       evalFlagKey: evalKey,
       runStatus: 'completed',
       nodeVersion: process.version,
@@ -1144,6 +1243,7 @@ if (!isMainThread) {
     STAGE103_HOLDOUT_SEEDS,
     STAGE104_HOLDOUT_SEEDS,
     STAGE111_HOLDOUT_SEEDS,
+    STAGE112_HOLDOUT_SEEDS,
     ALL_RESERVED_HOLDOUT_SEEDS,
     STAGE102_THRESHOLDS,
     STAGE101_LOCKED_PARAMS,

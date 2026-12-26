@@ -44,7 +44,7 @@ const DEFAULT_AI_FLAGS = Object.freeze({
   bayesian: true,
   equivTt: true,
   endgamePimc: false,
-  fastEndgameSolver: false,
+  fastEndgameSolver: true,
   midPimc: false,
   pointDefense: false
 });
