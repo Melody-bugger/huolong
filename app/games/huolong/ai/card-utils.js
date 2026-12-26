@@ -8,9 +8,30 @@ const {
   getCardScore,
   getCardPower,
   getPlayType,
-  getPlayPower
+  getPlayPower: referencePlayPower
 } = require('../rules');
 const aiBelief = require('../ai-belief');
+
+const GROUP_SUITS = Object.freeze({ spade: 0, heart: 1, diamond: 2, club: 3, joker: 4 });
+const GROUP_VALUES = Object.freeze({ '2': 0, '3': 1, '4': 2, '5': 3, '6': 4, '7': 5, '8': 6, '9': 7, '10': 8, J: 9, Q: 10, K: 11, A: 12, SJ: 13, BJ: 14 });
+function groupKey(card) {
+  const suit = card.suit, value = card.value;
+  if (typeof suit === 'string' && (typeof value === 'string' || typeof value === 'number')) {
+    const s = GROUP_SUITS[suit], v = GROUP_VALUES[value];
+    if (Number.isInteger(s) && Number.isInteger(v)) return s * 16 + v;
+  }
+  return `${suit}|${value}`;
+}
+function getPlayPower(cards, trumpSuit, currentLevel) {
+  if (!Array.isArray(cards)) return referencePlayPower(cards, trumpSuit, currentLevel);
+  if (cards.length === 1 && 0 in cards) return getCardPower(cards[0], trumpSuit, currentLevel);
+  let power = -Infinity;
+  for (let i = 0; i < cards.length; i++) {
+    if (!(i in cards)) return referencePlayPower(cards, trumpSuit, currentLevel);
+    power = Math.max(power, getCardPower(cards[i], trumpSuit, currentLevel));
+  }
+  return power;
+}
 
 const SEAT_TURN_ORDER = ['top', 'left', 'bottom', 'right'];
 
@@ -98,29 +119,62 @@ function getBucket(card, trumpSuit, currentLevel) {
 
 
 function groupIdenticalCards(cards) {
-  const groups = new Map();
+  const slots = [], groups = [];
+  let unusual;
   for (const c of cards) {
     if (!c) continue;
-    const key = `${c.suit}|${c.value}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(c);
+    const key = groupKey(c);
+    const numeric = typeof key === 'number';
+    if (!numeric && !unusual) unusual = new Map();
+    const group = numeric ? slots[key] : unusual.get(key);
+    if (group) group.push(c);
+    else {
+      const next = [c];
+      if (numeric) slots[key] = next; else unusual.set(key, next);
+      groups.push(next);
+    }
   }
-  return Array.from(groups.values());
+  return groups;
 }
 
 
 function listSameTypeCandidates(cards, count) {
   if (count <= 0 || cards.length < count) return [];
   if (count === 1) {
-    const seen = new Set();
+    let low = 0, mid = 0, high = 0, unusual;
     const out = [];
     for (const c of cards) {
-      const k = `${c.suit}|${c.value}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
+      const k = groupKey(c);
+      if (typeof k === 'number') {
+        const bit = 1 << (k & 31);
+        if (k < 32) { if (low & bit) continue; low |= bit; }
+        else if (k < 64) { if (mid & bit) continue; mid |= bit; }
+        else { if (high & bit) continue; high |= bit; }
+      } else {
+        if (!unusual) unusual = new Set();
+        if (unusual.has(k)) continue;
+        unusual.add(k);
+      }
       out.push([c]);
     }
     return out;
+  }
+  if (count === 2 || count === 3) {
+    const slots = [], groups = [];
+    let unusual;
+    for (const card of cards) {
+      if (!card) continue;
+      const key = groupKey(card), numeric = typeof key === 'number';
+      if (!numeric && !unusual) unusual = new Map();
+      let group = numeric ? slots[key] : unusual.get(key);
+      if (!group) {
+        group = [];
+        if (numeric) slots[key] = group; else unusual.set(key, group);
+        groups.push(group);
+      }
+      if (group.length < count) group.push(card);
+    }
+    return groups.filter(group => group.length === count);
   }
   const out = [];
   for (const grp of groupIdenticalCards(cards)) {
@@ -158,13 +212,14 @@ function findCurrentRoundWinner(roundPlays, trumpSuit, currentLevel) {
     const c = play.cards[0];
     const cIsMain = isMainCard(c, trumpSuit, currentLevel);
     const cType = getPlayType(play.cards);
-    const cPower = getPlayPower(play.cards, trumpSuit, currentLevel);
-    if (cType === 0) continue;
+    if (cType === 0) { getPlayPower(play.cards, trumpSuit, currentLevel); continue; }
 
     let canCompete = false;
     if (cIsMain) canCompete = true;
     else if (!winnerIsMain && c.suit === leadCard.suit) canCompete = true;
     if (!canCompete) continue;
+
+    const cPower = getPlayPower(play.cards, trumpSuit, currentLevel);
 
     let wins = false;
     if (cIsMain && !winnerIsMain) wins = true;
@@ -1093,6 +1148,18 @@ function pickWeightedIndex(weights, rng) {
  */
 
 function removeCardsFromHand(hand, cards) {
+  if (cards.length === 1 && Array.isArray(hand)) {
+    const id = cards[0].id, out = [];
+    for (let i = 0; i < hand.length; i++) if (i in hand) {
+      const card = hand[i], candidate = card.id;
+      if (!(candidate === id || (candidate !== candidate && id !== id))) out.push(card);
+    }
+    return out;
+  }
+  if (cards.length > 0 && cards.length <= 3) {
+    const ids = cards.map(c => c.id);
+    return hand.filter(c => !ids.includes(c.id));
+  }
   const ids = new Set(cards.map(c => c.id));
   return hand.filter(c => !ids.has(c.id));
 }

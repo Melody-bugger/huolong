@@ -7,11 +7,24 @@ const {
   isMainCard,
   getCardScore,
   getCardPower,
-  getPlayPower,
   validateLead
 } = require('../rules');
 const { extractStateFeatures, predictValue, loadValueModel } = require('../value-net');
 const { DEFAULT_V5_WEIGHTS, LOOKAHEAD_TRICKS, MAX_THINK_MS, SEAT_TURN_ORDER, WORLD_COUNT, buildRemainingCardTracker, canBeatWinner, clamp, createSeededRng, evaluateTerminalPayoff, extractHistoryTricks, findCurrentRoundWinner, getAlgoFlags, getBucket, getPartnerPos, getRemainingActors, getStage90Seats, groupIdenticalCards, hashPublicState, inferVoidSuits, isCardHighProtect, isPartnerPos, listSameTypeCandidates, pickWeightedIndex, removeCardsFromHand, resolveAlgoVersion } = require('./card-utils.js');
+
+// Same max and empty-array result as rules; avoid map/spread in rollout comparisons.
+function getPlayPower(cards, trumpSuit, currentLevel) {
+  let power = -Infinity;
+  for (const card of cards) power = Math.max(power, getCardPower(card, trumpSuit, currentLevel));
+  return power;
+}
+
+// Stable first element of a sorted copy; never reorder physical card instances.
+function stableFirst(cards, compare) {
+  let best = cards[0];
+  for (let i = 1; i < cards.length; i++) if (compare(cards[i], best) < 0) best = cards[i];
+  return best;
+}
 
 function buildPublicMemory(player, gs) {
   const { trumpSuit, currentLevel } = gs;
@@ -486,29 +499,33 @@ function sampleWorldHands(unknownCards, player, remainingActors, memory, trumpSu
       }
       voidCountByBucket[b] = vc;
     }
-    pool.sort((a, b) => (voidCountByBucket[getBucket(b, trumpSuit, currentLevel)] || 0) - (voidCountByBucket[getBucket(a, trumpSuit, currentLevel)] || 0));
+    const ordered = [[], [], [], []];
+    for (const card of pool) ordered[voidCountByBucket[getBucket(card, trumpSuit, currentLevel)] || 0].push(card);
+    let cursor = 0;
+    for (let count = 3; count >= 0; count--) for (const card of ordered[count]) pool[cursor++] = card;
   }
 
   const hands = { top: [], left: [], bottom: [], right: [] };
   hands[player.position] = [...(player.hand || [])];
 
   const leftover = [];
+  const eligible = [], seatWeights = [], need = [];
   for (const card of pool) {
     const bucket = getBucket(card, trumpSuit, currentLevel);
-    const eligible = otherSeats.filter(pos =>
-      hands[pos].length < targets[pos] &&
-      !(memory.knownVoids[pos] && memory.knownVoids[pos].has(bucket))
-    );
+    eligible.length = 0;
+    for (const pos of otherSeats) if (hands[pos].length < targets[pos] &&
+      !(memory.knownVoids[pos] && memory.knownVoids[pos].has(bucket))) eligible.push(pos);
     if (eligible.length > 0) {
       const cScore = getCardScore(card.value);
-      const seatWeights = eligible.map(pos => {
+      seatWeights.length = 0;
+      for (const pos of eligible) {
         const remCap = Math.max(1, targets[pos] - hands[pos].length);
         let sig = 1.0;
         if (pos === partnerPos && cScore > 0 && memory.partnerNoScoreBuckets && memory.partnerNoScoreBuckets.has(bucket)) {
           sig = 0.35;
         }
-        return remCap * sig;
-      });
+        seatWeights.push(remCap * sig);
+      }
       const pick = eligible[pickWeightedIndex(seatWeights, rng)];
       hands[pick].push(card);
     } else {
@@ -517,7 +534,8 @@ function sampleWorldHands(unknownCards, player, remainingActors, memory, trumpSu
   }
 
   for (const card of leftover) {
-    const need = otherSeats.filter(pos => hands[pos].length < targets[pos]);
+    need.length = 0;
+    for (const pos of otherSeats) if (hands[pos].length < targets[pos]) need.push(pos);
     if (need.length === 0) break;
     const pick = need[Math.floor(rng() * need.length)];
     hands[pick].push(card);
@@ -529,13 +547,32 @@ function sampleWorldHands(unknownCards, player, remainingActors, memory, trumpSu
 
 function fastFollowPlay(hand, roundPlays, pos, trumpSuit, currentLevel, useCleanBeat = true, rolloutCtx = null) {
   if (!hand || hand.length === 0) return [];
+  const queries = rolloutCtx && rolloutCtx.cardQueries;
+  const cardPower = queries ? queries.power : c => getCardPower(c, trumpSuit, currentLevel);
+  const mainOf = queries ? queries.main : c => isMainCard(c, trumpSuit, currentLevel);
+  const scoreOf = queries ? queries.score : c => getCardScore(c.value);
+  const bucketOf = queries ? queries.bucket : c => getBucket(c, trumpSuit, currentLevel);
   const leadCards = roundPlays[0].cards;
   const needCount = Math.min(leadCards.length, hand.length);
   const leadCard = leadCards[0];
-  const leadIsMain = isMainCard(leadCard, trumpSuit, currentLevel);
+  const leadIsMain = mainOf(leadCard);
   const leadBucket = leadIsMain ? '__main__' : leadCard.suit;
+  const matchCards = hand.filter(c => bucketOf(c) === leadBucket);
+  if (leadCards.length === 1 && matchCards.length === 1) return matchCards;
+  // Invocation-local cache: no card mutation or shared scratch across reentry.
+  const powers = new Map();
+  const powerOf = queries ? cardPower : card => {
+    let power = powers.get(card);
+    if (power === undefined) { power = cardPower(card); powers.set(card, power); }
+    return power;
+  };
+  const playPower = cards => {
+    let power = -Infinity;
+    for (const card of cards) power = Math.max(power, powerOf(card));
+    return power;
+  };
   const enhanced = Boolean(rolloutCtx && rolloutCtx.enhanced);
-  const trickScore = roundPlays.reduce((s, rp) => s + (rp.cards || []).reduce((a, c) => a + getCardScore(c.value), 0), 0);
+  const trickScore = roundPlays.reduce((s, rp) => s + (rp.cards || []).reduce((a, c) => a + scoreOf(c), 0), 0);
   const needKouDiProtect = Boolean(
     rolloutCtx && hand.length <= 4 &&
     (rolloutCtx.simIdleScore >= 120 || rolloutCtx.bottomBigJokers > 0)
@@ -550,7 +587,6 @@ function fastFollowPlay(hand, roundPlays, pos, trumpSuit, currentLevel, useClean
     );
   };
 
-  const matchCards = hand.filter(c => getBucket(c, trumpSuit, currentLevel) === leadBucket);
   const winnerInfo = findCurrentRoundWinner(roundPlays, trumpSuit, currentLevel);
   const partnerWin = winnerInfo && isPartnerPos(pos, winnerInfo.play.position);
 
@@ -561,36 +597,40 @@ function fastFollowPlay(hand, roundPlays, pos, trumpSuit, currentLevel, useClean
         : winnerInfo.power >= VALUE_RANK.Q;
       let safeToFeed = roundPlays.length === 3 || winnerIsBig;
       if (safeToFeed && oppMayRuffAfter()) safeToFeed = false;
-      const feed = [...matchCards].sort((a, b) => (
+      const compareFeed = (a, b) => (
         safeToFeed
-          ? (getCardScore(b.value) - getCardScore(a.value) || getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel))
-          : (getCardScore(a.value) - getCardScore(b.value) || getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel))
-      ));
+          ? (scoreOf(b) - scoreOf(a) || powerOf(a) - powerOf(b))
+          : (scoreOf(a) - scoreOf(b) || powerOf(a) - powerOf(b))
+      );
+      if (needCount === 1) return [stableFirst(matchCards, compareFeed)];
+      const feed = [...matchCards].sort(compareFeed);
       return feed.slice(0, needCount);
     }
     const beating = listSameTypeCandidates(matchCards, needCount)
       .filter(c => canBeatWinner(c, leadCard, winnerInfo, trumpSuit, currentLevel))
-      .sort((a, b) => getPlayPower(a, trumpSuit, currentLevel) - getPlayPower(b, trumpSuit, currentLevel));
+      .sort((a, b) => playPower(a) - playPower(b));
     if (beating.length > 0) {
       if (useCleanBeat) {
-        const minPow = getPlayPower(beating[0], trumpSuit, currentLevel);
+        const minPow = playPower(beating[0]);
         const cleanBeat = beating.find(play =>
-          play.every(c => getCardScore(c.value) === 0 && !isCardHighProtect(c, trumpSuit, currentLevel)) &&
-          getPlayPower(play, trumpSuit, currentLevel) - minPow <= 2
+          play.every(c => scoreOf(c) === 0 && !isCardHighProtect(c, trumpSuit, currentLevel)) &&
+          playPower(play) - minPow <= 2
         );
         if (cleanBeat) return cleanBeat;
       }
       return beating[0];
     }
 
-    const dump = [...matchCards].sort((a, b) => getCardScore(a.value) - getCardScore(b.value) || getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel));
+    const compareDump = (a, b) => scoreOf(a) - scoreOf(b) || powerOf(a) - powerOf(b);
+    if (needCount === 1) return [stableFirst(matchCards, compareDump)];
+    const dump = [...matchCards].sort(compareDump);
     return dump.slice(0, needCount);
   }
 
   const matchIdSet = new Set(matchCards.map(c => c.id));
   const others = hand.filter(c => !matchIdSet.has(c.id));
   if (matchCards.length === 0 && !leadIsMain && !partnerWin) {
-    const mainOthers = others.filter(c => isMainCard(c, trumpSuit, currentLevel));
+    const mainOthers = others.filter(c => mainOf(c));
     const trumpBeat = listSameTypeCandidates(mainOthers, needCount)
       .filter(c => canBeatWinner(c, leadCard, winnerInfo, trumpSuit, currentLevel))
       .sort((a, b) => getPlayPower(a, trumpSuit, currentLevel) - getPlayPower(b, trumpSuit, currentLevel));
@@ -599,17 +639,17 @@ function fastFollowPlay(hand, roundPlays, pos, trumpSuit, currentLevel, useClean
       if (enhanced) {
         // P0（消融正收益）：0 分墩中前盘避免拿 >= 5500 高主超毙，保底/抠底关键期保留大小王
         if (trickScore === 0 && hand.length > 6) {
-          const lowRuff = chosenRuff.filter(play => play.every(c => getCardPower(c, trumpSuit, currentLevel) < 5500));
+          const lowRuff = chosenRuff.filter(play => play.every(c => cardPower(c) < 5500));
           if (lowRuff.length > 0) chosenRuff = lowRuff;
           else chosenRuff = [];
         }
         if (chosenRuff.length > 0 && needKouDiProtect && hand.length > 1) {
-          const nonJoker = chosenRuff.filter(play => play.every(c => getCardPower(c, trumpSuit, currentLevel) < 9000));
+          const nonJoker = chosenRuff.filter(play => play.every(c => cardPower(c) < 9000));
           if (nonJoker.length > 0) chosenRuff = nonJoker;
           else if (trickScore === 0) chosenRuff = [];
         }
       } else if (needKouDiProtect && trickScore === 0) {
-        const nonJoker = chosenRuff.find(play => play.every(c => getCardPower(c, trumpSuit, currentLevel) < 9000));
+        const nonJoker = chosenRuff.find(play => play.every(c => cardPower(c) < 9000));
         if (nonJoker) return nonJoker;
       }
       if (chosenRuff.length > 0) return chosenRuff[0];
@@ -618,14 +658,14 @@ function fastFollowPlay(hand, roundPlays, pos, trumpSuit, currentLevel, useClean
 
   const safeToDumpScore = partnerWin && (!enhanced || !oppMayRuffAfter());
   const pool = [...others].sort((a, b) => {
-    const aMain = isMainCard(a, trumpSuit, currentLevel);
-    const bMain = isMainCard(b, trumpSuit, currentLevel);
+    const aMain = mainOf(a);
+    const bMain = mainOf(b);
     if (aMain !== bMain) return aMain ? 1 : -1;
     const sDiff = safeToDumpScore
-      ? getCardScore(b.value) - getCardScore(a.value)
-      : getCardScore(a.value) - getCardScore(b.value);
+      ? scoreOf(b) - scoreOf(a)
+      : scoreOf(a) - scoreOf(b);
     if (sDiff !== 0) return sDiff;
-    return getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel);
+    return cardPower(a) - cardPower(b);
   });
   return [...matchCards, ...pool.slice(0, needCount - matchCards.length)];
 }
@@ -633,10 +673,14 @@ function fastFollowPlay(hand, roundPlays, pos, trumpSuit, currentLevel, useClean
 
 function fastLeadPlay(hand, trumpSuit, currentLevel, pos = null, rolloutCtx = null) {
   if (!hand || hand.length === 0) return [];
+  const queries = rolloutCtx && rolloutCtx.cardQueries;
+  const cardPower = queries ? queries.power : c => getCardPower(c, trumpSuit, currentLevel);
+  const mainOf = queries ? queries.main : c => isMainCard(c, trumpSuit, currentLevel);
+  const scoreOf = queries ? queries.score : c => getCardScore(c.value);
   // 残局仅剩 2 张且含唯一 >= 9000 大王时，先出另一张保末墩抠底/保底
   if (hand.length === 2) {
-    const jokers = hand.filter(c => getCardPower(c, trumpSuit, currentLevel) >= 9000);
-    const nonJokers = hand.filter(c => getCardPower(c, trumpSuit, currentLevel) < 9000);
+    const jokers = hand.filter(c => cardPower(c) >= 9000);
+    const nonJokers = hand.filter(c => cardPower(c) < 9000);
     if (jokers.length === 1 && nonJokers.length === 1) {
       return [nonJokers[0]];
     }
@@ -658,37 +702,37 @@ function fastLeadPlay(hand, trumpSuit, currentLevel, pos = null, rolloutCtx = nu
 
   // P0（消融正收益）：残局（hand <= 4）按「先出小保大」原则排序，避免贪心提前出 A/大对
   if (enhanced && hand.length <= 4) {
-    const endSorted = [...hand].sort((a, b) => {
-      const aMain = isMainCard(a, trumpSuit, currentLevel) ? 1 : 0;
-      const bMain = isMainCard(b, trumpSuit, currentLevel) ? 1 : 0;
+    const endBest = stableFirst(hand, (a, b) => {
+      const aMain = mainOf(a) ? 1 : 0;
+      const bMain = mainOf(b) ? 1 : 0;
       if (aMain !== bMain) return aMain - bMain;
       const aVoidRisk = (!aMain && isOppVoidSuit(a.suit)) ? 1 : 0;
       const bVoidRisk = (!bMain && isOppVoidSuit(b.suit)) ? 1 : 0;
       if (aVoidRisk !== bVoidRisk) return aVoidRisk - bVoidRisk;
-      const sDiff = getCardScore(a.value) - getCardScore(b.value);
+      const sDiff = scoreOf(a) - scoreOf(b);
       if (sDiff !== 0) return sDiff;
-      return getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel);
+      return cardPower(a) - cardPower(b);
     });
-    return [endSorted[0]];
+    return [endBest];
   }
 
   // 庄家队主牌较厚且对手未全断主、未过 120 分保底线时，优先用级牌清主
   if (rolloutCtx && pos && rolloutCtx.bankerPosition) {
     const oppsHaveTrump = !knownVoids || oppSeats.some(s => !(knownVoids[s] && knownVoids[s].has('__main__')));
-    const trumps = hand.filter(c => isMainCard(c, trumpSuit, currentLevel));
+    const trumps = hand.filter(c => mainOf(c));
     if (amBanker && oppsHaveTrump && trumps.length >= 10 && simIdleScore < 120 && hand.length > 4) {
       const strongTrump = trumps.find(c => {
-        const p = getCardPower(c, trumpSuit, currentLevel);
+        const p = cardPower(c);
         return p >= 7000 && p < 9000;
       });
       if (strongTrump) return [strongTrump];
     }
   }
 
-  const nonMain = hand.filter(c => !isMainCard(c, trumpSuit, currentLevel));
+  const nonMain = hand.filter(c => !mainOf(c));
   // 喂对家已知断门（且仍有主牌）的 0 分副牌
   if (knownVoids && partnerPos && knownVoids[partnerPos] && !(knownVoids[partnerPos].has('__main__'))) {
-    const feedVoidCard = nonMain.find(c => getCardScore(c.value) === 0 && knownVoids[partnerPos].has(c.suit));
+    const feedVoidCard = nonMain.find(c => scoreOf(c) === 0 && knownVoids[partnerPos].has(c.suit));
     if (feedVoidCard) return [feedVoidCard];
   }
 
@@ -698,8 +742,8 @@ function fastLeadPlay(hand, trumpSuit, currentLevel, pos = null, rolloutCtx = nu
   // P0（消融正收益）：闲家且距 120 差 <= 20 分时，优先领出安全有分副牌抢分（避开对手断门）
   if (enhanced && rolloutCtx && rolloutCtx.bankerPosition && !amBanker && needForBanker > 0 && needForBanker <= 20 && safeNonMain.length > 0) {
     const scoreNonMain = safeNonMain
-      .filter(c => getCardScore(c.value) > 0)
-      .sort((a, b) => getCardPower(b, trumpSuit, currentLevel) - getCardPower(a, trumpSuit, currentLevel));
+      .filter(c => scoreOf(c) > 0)
+      .sort((a, b) => cardPower(b) - cardPower(a));
     if (scoreNonMain.length > 0) return [scoreNonMain[0]];
   }
 
@@ -715,16 +759,16 @@ function fastLeadPlay(hand, trumpSuit, currentLevel, pos = null, rolloutCtx = nu
   const ace = leadPool.find(c => c.value === 'A');
   if (ace) return [ace];
 
-  const sorted = [...hand].sort((a, b) => {
-    const aMain = isMainCard(a, trumpSuit, currentLevel) ? 1 : 0;
-    const bMain = isMainCard(b, trumpSuit, currentLevel) ? 1 : 0;
+  const best = stableFirst(hand, (a, b) => {
+    const aMain = mainOf(a) ? 1 : 0;
+    const bMain = mainOf(b) ? 1 : 0;
     if (aMain !== bMain) return aMain - bMain;
     const aVoidRisk = (!aMain && isOppVoidSuit(a.suit)) ? 1 : 0;
     const bVoidRisk = (!bMain && isOppVoidSuit(b.suit)) ? 1 : 0;
     if (aVoidRisk !== bVoidRisk) return aVoidRisk - bVoidRisk;
-    return getCardScore(a.value) - getCardScore(b.value) || getCardPower(a, trumpSuit, currentLevel) - getCardPower(b, trumpSuit, currentLevel);
+    return scoreOf(a) - scoreOf(b) || cardPower(a) - cardPower(b);
   });
-  return [sorted[0]];
+  return [best];
 }
 
 
@@ -814,6 +858,19 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
     : baseWorlds;
   const maxTricks = isEndgame ? (player.hand || []).length : LOOKAHEAD_TRICKS;
 
+  // One invocation owns all facts; sampled worlds retain these card identities.
+  const facts = new Map();
+  const fact = card => {
+    let row = facts.get(card);
+    if (!row) {
+      const main = isMainCard(card, trumpSuit, currentLevel);
+      row = [getCardPower(card, trumpSuit, currentLevel), main, getCardScore(card.value), main ? '__main__' : card.suit];
+      facts.set(card, row);
+    }
+    return row;
+  };
+  const cardQueries = { power: c => fact(c)[0], main: c => fact(c)[1], score: c => fact(c)[2], bucket: c => fact(c)[3] };
+
   const accum = new Map();
   for (const item of topEvaluated) {
     accum.set(item, { totalValue: 0, trick1Wins: 0, scoreSum: 0, count: 0 });
@@ -846,6 +903,7 @@ function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingAc
 
       // 第一墩：从当前轮次接着模拟
       const rolloutCtx = {
+        cardQueries,
         knownVoids: memory.knownVoids,
         bankerPosition: gs.bankerPosition || null,
         amBankerTeam: situation.amBankerTeam,
