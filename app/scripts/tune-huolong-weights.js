@@ -68,6 +68,8 @@ const STAGE118_HOLDOUT_SEEDS = Object.freeze([20270123, 20270124]);
 const STAGE119_HOLDOUT_SEEDS = Object.freeze([20270125, 20270126]);
 // Stage121 opened once; promoted nnAdvisor=true (overallDelta=+1.89, both seeds positive) and permanently sealed.
 const STAGE121_HOLDOUT_SEEDS = Object.freeze([20270127, 20270128]);
+// Stage122 opened once; promoted nnAdvisorV2=true (overallDelta=+0.36 vs v1) and permanently sealed.
+const STAGE122_HOLDOUT_SEEDS = Object.freeze([20270129, 20270130]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
@@ -84,7 +86,8 @@ const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...STAGE117_HOLDOUT_SEEDS,
   ...STAGE118_HOLDOUT_SEEDS,
   ...STAGE119_HOLDOUT_SEEDS,
-  ...STAGE121_HOLDOUT_SEEDS
+  ...STAGE121_HOLDOUT_SEEDS,
+  ...STAGE122_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -246,10 +249,11 @@ if (!isMainThread) {
   const { FAST_BOTTOM_CONFIG } = require('../games/huolong/ai/fast-bottom-search');
   const { TEMPO_GUARD_CONFIG } = require('../games/huolong/ai/tactics-tempo-guard');
   const { LEAF_VALUE_CONFIG } = require('../games/huolong/ai/rollout-leaf-value');
-  const { NN_ADVISOR_CONFIG } = require('../games/huolong/ai/nn-advisor');
+  const { NN_ADVISOR_CONFIG, NN_ADVISOR_V2_CONFIG } = require('../games/huolong/ai/nn-advisor');
 
   const EVAL_FLAG_MAP = Object.freeze({
     nnAdvisor: 'nnAdvisor',
+    nnAdvisorV2: 'nnAdvisorV2',
     fastEndgameSolver: 'fastEndgameSolver',
     fastRolloutEngine: 'fastRolloutEngine',
     fastRolloutLeafValue: 'fastRolloutLeafValue',
@@ -281,6 +285,7 @@ if (!isMainThread) {
     'app/games/huolong/ai/nn-advisor.js',
     'app/games/huolong/ai/nn-features.js',
     'app/games/huolong/ai/nn-mlp.js',
+    'app/games/huolong/ai/nn-weights-v2.json',
     'app/games/huolong/ai/fast-endgame-solver.js',
     'app/games/huolong/ai/fast-rollout.js',
     'app/games/huolong/ai/rollout-leaf-value.js',
@@ -343,6 +348,7 @@ if (!isMainThread) {
   function buildEvalFlags(overrides = {}) {
     return {
       nnAdvisor: DEFAULT_AI_FLAGS.nnAdvisor === true,
+      nnAdvisorV2: DEFAULT_AI_FLAGS.nnAdvisorV2 === true,
       fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
       fastRolloutEngine: DEFAULT_AI_FLAGS.fastRolloutEngine === true,
       fastRolloutLeafValue: DEFAULT_AI_FLAGS.fastRolloutLeafValue === true,
@@ -1146,6 +1152,7 @@ if (!isMainThread) {
       maxMs: opts.maxMs,
       weightsSnapshot: {
         NN_ADVISOR_CONFIG: { ...NN_ADVISOR_CONFIG },
+        NN_ADVISOR_V2_CONFIG: { ...NN_ADVISOR_V2_CONFIG },
         FAST_ENDGAME_CONFIG: { ...FAST_ENDGAME_CONFIG, liveMaxTimeMs: 'Infinity' },
         ...(flagName === 'fastRolloutEngine' ? { FAST_ROLLOUT_CONFIG: { ...FAST_ROLLOUT_CONFIG } } : {}),
         ...(flagName === 'midEndgameSearch' ? { MID_ENDGAME_CONFIG: { ...MID_ENDGAME_CONFIG } } : {}),

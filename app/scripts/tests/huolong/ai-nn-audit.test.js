@@ -165,7 +165,7 @@ function staticAudit() {
       if (node.kind === 'const') continue;
       // Existing lazy decoded weights cache is not inference scratch state.
       assert.ok(name === 'nn-mlp.js' && node.kind === 'let' && node.declarations.length === 1
-        && node.declarations[0].id.name === 'frozenModelCache'
+        && ['frozenModelCache', 'frozenModelV2Cache'].includes(node.declarations[0].id.name)
         && node.declarations[0].init.type === 'Literal' && node.declarations[0].init.value === null,
       `${name}: mutable module state`);
     }

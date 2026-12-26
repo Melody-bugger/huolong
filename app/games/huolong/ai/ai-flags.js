@@ -2,6 +2,7 @@
 
 const DEFAULT_AI_FLAGS = Object.freeze({
   nnAdvisor: true,
+  nnAdvisorV2: true,
   tactics: true,
   tacticsBottom: true,
   tacticsBottomOptimizer: false,
@@ -30,6 +31,7 @@ fastRolloutLeafValue:false,
 
 const ALL_OFF_AI_FLAGS = Object.freeze({
   nnAdvisor: false,
+  nnAdvisorV2: false,
   enableTactics: false,
   tacticsBottom: false,
   tacticsBottomOptimizer: false,
@@ -99,6 +101,7 @@ function resolveStage90Flags(gs, options) {
   })();
   return {
     nnAdvisor: pick('nnAdvisor', 'nnAdvisor'),
+    nnAdvisorV2: pick('nnAdvisorV2', 'nnAdvisorV2'),
     enableTactics,
     tacticsBottom: pickTacticsSub('tacticsBottom'),
     tacticsBottomOptimizer,

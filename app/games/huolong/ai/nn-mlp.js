@@ -13,6 +13,7 @@ const OUT_DIM = 1;
 const WEIGHTS_PATH = path.join(__dirname, 'nn-weights-v1.json');
 
 let frozenModelCache = null;
+let frozenModelV2Cache = null;
 
 function precomputeStateHidden(model, stateVec, stateHiddenOut) {
   const W1 = model.W1;
@@ -140,6 +141,13 @@ function loadFrozenModel() {
   return frozenModelCache;
 }
 
+function loadFrozenModelV2() {
+  if (frozenModelV2Cache) return frozenModelV2Cache;
+  const obj = JSON.parse(fs.readFileSync(path.join(__dirname, 'nn-weights-v2.json'), 'utf8'));
+  frozenModelV2Cache = deserializeModelFromJson(obj);
+  return frozenModelV2Cache;
+}
+
 module.exports = {
   INPUT_DIM,
   STATE_DIM,
@@ -152,5 +160,6 @@ module.exports = {
   forwardFull,
   quantizeModelToJson,
   deserializeModelFromJson,
-  loadFrozenModel
+  loadFrozenModel,
+  loadFrozenModelV2
 };
