@@ -451,6 +451,7 @@ function buildPureHeuristicFlags(gs, options) {
     endgamePimc: false,
     fastEndgameSolver: false,
     fastRolloutEngine: false,
+    midEndgameSearch: false,
     midPimc: false,
     pointDefense: pick('pointDefense')
   };
