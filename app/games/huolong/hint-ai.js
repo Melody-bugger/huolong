@@ -12,6 +12,7 @@ const aiTempoGuard = require('./ai/tactics-tempo-guard');
 const nnAdvisorMod = require('./ai/nn-advisor');
 const { evaluateDeepSearch } = require('./ai/deep-search-engine');
 const { evaluateDeepSearchV2 } = require('./ai/deep-search-v2');
+const { evaluateSmartSimV3 } = require('./ai/smart-sim-v3');
 const leafValueMod = require('./ai/deep-leaf-value');
 const { solveFastEndgame } = require('./ai/fast-endgame-solver');
 const { solveMidEndgame } = require('./ai/mid-endgame-search');
@@ -84,6 +85,7 @@ function computeVipHint(player, gs, options = {}) {
     deepNnAdvisor: stage90Switches.deepNnAdvisor && stage90AlgoActive,
     deepSearchEngine: stage90Switches.deepSearchEngine && stage90AlgoActive,
     deepSearchV2: stage90Switches.deepSearchV2 && stage90AlgoActive,
+    smartSimV3: stage90Switches.smartSimV3 && stage90AlgoActive,
     deepSearchLeafValue: stage90Switches.deepSearchLeafValue && stage90AlgoActive,
     enableTactics: enableStage90Tactics,
     tacticsBottom: stage90Switches.tacticsBottom && stage90AlgoActive,
@@ -217,11 +219,12 @@ function computeVipHint(player, gs, options = {}) {
     evaluated.sort((a, b) => b.utility - a.utility);
   }
 
-  // 线上/调用方思考预算（VIP 18ms、机器人 8ms、基准可传更大值），供 PIMC 与旧残局逻辑共用
+  // 全员满血统一思考预算（不低于 VIP 档；deepSearchV2/smartSimV3 默认 80ms，deepSearchEngine v1 默认 40ms）
   const maxThinkExplicit = options && options.maxThinkMs !== undefined && options.maxThinkMs !== null && Number.isFinite(Number(options.maxThinkMs));
   const useDeepSearch = !!(stage90AlgoActive && stage90Switches.deepSearchEngine && hand.length >= 4 && evaluated.length >= 2);
   const useDeepSearchV2 = !!(useDeepSearch && stage90Switches.deepSearchV2);
-  const maxThinkBudget = maxThinkExplicit ? Number(options.maxThinkMs) : (useDeepSearchV2 ? Math.max(MAX_THINK_MS, 80) : (useDeepSearch ? Math.max(MAX_THINK_MS, 40) : MAX_THINK_MS));
+  const useSmartSimV3 = !!(useDeepSearchV2 && stage90Switches.smartSimV3);
+  const maxThinkBudget = maxThinkExplicit ? Number(options.maxThinkMs) : ((useSmartSimV3 || useDeepSearchV2) ? Math.max(MAX_THINK_MS, 80) : (useDeepSearch ? Math.max(MAX_THINK_MS, 40) : MAX_THINK_MS));
   const telemetry = (options && options._telemetry) || (gs && gs._telemetry) || null;
 
   // Stage 90/91 残局 PIMC：hand<=8（7~8 手扩深）且 enablePimc 时先尝试新求解器；null 时回退既有残局逻辑
@@ -341,13 +344,24 @@ function computeVipHint(player, gs, options = {}) {
   let pimc;
   let deepSearchStats = null;
   let deepSearchV2Stats = null;
+  let smartSimV3Stats = null;
   let dsRes = null;
   let best = evaluated[0];
   let bestCombined = -Infinity;
 
   if (useDeepSearch) {
     try {
-      if (useDeepSearchV2) {
+      if (useSmartSimV3) {
+        dsRes = evaluateSmartSimV3({
+          gs,
+          mySeat: stage90Seats.mySeat,
+          hand,
+          candidates: evaluated.map(item => item.cand.cards),
+          baseScores: Float64Array.from(evaluated.map(item => item.utility)),
+          belief: stage90Belief,
+          maxThinkMs: maxThinkBudget
+        });
+      } else if (useDeepSearchV2) {
         dsRes = evaluateDeepSearchV2({
           gs,
           mySeat: stage90Seats.mySeat,
@@ -385,7 +399,8 @@ function computeVipHint(player, gs, options = {}) {
 
   if (dsRes) {
     topForRollout = evaluated;
-    if (useDeepSearchV2) deepSearchV2Stats = dsRes.stats;
+    if (useSmartSimV3) smartSimV3Stats = dsRes.stats;
+    else if (useDeepSearchV2) deepSearchV2Stats = dsRes.stats;
     else deepSearchStats = dsRes.stats;
     let bestDsIdx = 0;
     let bestDsScore = dsRes.scores[0];
@@ -396,7 +411,7 @@ function computeVipHint(player, gs, options = {}) {
       }
     }
     best = evaluated[bestDsIdx];
-    const usedStats = deepSearchV2Stats || deepSearchStats;
+    const usedStats = smartSimV3Stats || deepSearchV2Stats || deepSearchStats;
     pimc = { worldsUsed: usedStats.worldsRun || usedStats.stage2WorldsRun || 0, scores: new Map() };
   } else if (stage90PimcResult && stage90PimcResult.chosen && stage90PimcResult.chosen.evalItem) {
     topForRollout = evaluated;
@@ -490,7 +505,8 @@ function computeVipHint(player, gs, options = {}) {
     // V5-B 只读诊断字段：象限标签（不参与任何决策）
     quadrantLabel: dynamicTradeoff ? dynamicTradeoff.quadrantLabel : null,
     ...(deepSearchStats ? { deepSearch: deepSearchStats } : {}),
-    ...(deepSearchV2Stats ? { deepSearchV2: deepSearchV2Stats } : {})
+    ...(deepSearchV2Stats ? { deepSearchV2: deepSearchV2Stats } : {}),
+    ...(smartSimV3Stats ? { smartSimV3: smartSimV3Stats } : {})
   };
 
   const finalCards = best.cand && Array.isArray(best.cand.cards) ? best.cand.cards : [hand[0]];

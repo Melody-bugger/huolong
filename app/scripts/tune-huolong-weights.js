@@ -84,6 +84,8 @@ const STAGE127_HOLDOUT_SEEDS = Object.freeze([20270214, 20270215, 20270216, 2027
 const STAGE128_HOLDOUT_SEEDS = Object.freeze([20270218, 20270219, 20270220, 20270221]);
 // Stage129 opened once; permanently sealed against training and re-evaluation.
 const STAGE129_HOLDOUT_SEEDS = Object.freeze([20270222, 20270223, 20270224, 20270225]);
+// Stage130 opened once; permanently sealed against training and re-evaluation.
+const STAGE130_HOLDOUT_SEEDS = Object.freeze([20270301, 20270302, 20270303, 20270304]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
@@ -108,7 +110,8 @@ const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...STAGE126_HOLDOUT_SEEDS,
   ...STAGE127_HOLDOUT_SEEDS,
   ...STAGE128_HOLDOUT_SEEDS,
-  ...STAGE129_HOLDOUT_SEEDS
+  ...STAGE129_HOLDOUT_SEEDS,
+  ...STAGE130_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -275,6 +278,7 @@ if (!isMainThread) {
   const { DEEP_LEAF_CONFIG } = require('../games/huolong/ai/deep-leaf-value');
   const { DEEP_BOTTOM_CONFIG } = require('../games/huolong/ai/deep-bottom-master');
   const { DEEP_SEARCH_V2_CONFIG } = require('../games/huolong/ai/deep-search-v2');
+  const { SMART_SIM_V3_CONFIG } = require('../games/huolong/ai/smart-sim-v3');
 
   const EVAL_FLAG_MAP = Object.freeze({
     nnAdvisor: 'nnAdvisor',
@@ -285,6 +289,7 @@ if (!isMainThread) {
     deepSearchLeafValue: 'deepSearchLeafValue',
     deepBottomMaster: 'deepBottomMaster',
     deepSearchV2: 'deepSearchV2',
+    smartSimV3: 'smartSimV3',
     fastEndgameSolver: 'fastEndgameSolver',
     fastRolloutEngine: 'fastRolloutEngine',
     fastRolloutLeafValue: 'fastRolloutLeafValue',
@@ -323,6 +328,8 @@ if (!isMainThread) {
     'app/games/huolong/ai/nn-leaf-v1.bin',
     'app/games/huolong/ai/deep-bottom-master.js',
     'app/games/huolong/ai/deep-search-v2.js',
+    'app/games/huolong/ai/smart-world-belief.js',
+    'app/games/huolong/ai/smart-sim-v3.js',
     'app/games/huolong/ai/nn-features.js',
     'app/games/huolong/ai/nn-mlp.js',
     'app/games/huolong/ai/nn-weights-v2.json',
@@ -397,6 +404,7 @@ if (!isMainThread) {
       deepSearchLeafValue: DEFAULT_AI_FLAGS.deepSearchLeafValue === true,
       deepBottomMaster: DEFAULT_AI_FLAGS.deepBottomMaster === true,
       deepSearchV2: DEFAULT_AI_FLAGS.deepSearchV2 === true,
+      smartSimV3: DEFAULT_AI_FLAGS.smartSimV3 === true,
       fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
       fastRolloutEngine: DEFAULT_AI_FLAGS.fastRolloutEngine === true,
       fastRolloutLeafValue: DEFAULT_AI_FLAGS.fastRolloutLeafValue === true,
@@ -1216,6 +1224,7 @@ if (!isMainThread) {
         ...(flagName === 'deepSearchLeafValue' ? { DEEP_LEAF_CONFIG: { ...DEEP_LEAF_CONFIG } } : {}),
         ...(flagName === 'deepBottomMaster' ? { DEEP_BOTTOM_CONFIG: { ...DEEP_BOTTOM_CONFIG } } : {}),
         ...(flagName === 'deepSearchV2' ? { DEEP_SEARCH_V2_CONFIG: { ...DEEP_SEARCH_V2_CONFIG } } : {}),
+        ...(flagName === 'smartSimV3' ? { SMART_SIM_V3_CONFIG: { ...SMART_SIM_V3_CONFIG } } : {}),
         evaluationClock: opts.evaluateFlag === 'fastEndgameSolver' ? 'fixed legacy Date.now; real hrtime timing; solver node budgets' : 'wall',
         lockedParams: { ...params },
         MULTI_FOLLOW_FIX_WEIGHTS: { ...MULTI_FOLLOW_FIX_WEIGHTS },

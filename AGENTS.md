@@ -66,6 +66,8 @@
 - **2026-12-23**：验收通过后攉龙大王直接提交并 push `anti`，同时合并 `main` 并 `git push origin main`（**无需再询问 owner**），最后切回 `anti` 并汇报。
 - **2026-12-25**：固定 4 角色分工调整（原「前端/后端」切分作废）：**项目经理（攉龙大王）**（统筹拆波次、盯验收、合并回传报告，不直接改业务代码）、**技术经理**（把关规则/防作弊/引擎红线、消融数据裁决、跑门禁与 Git 推送）、**AI 出牌优化**（独占 `app/games/huolong/ai*`、`hint-ai.js`、`bot.js`、`value-net.js`、`value-model.json`、`benchmark-huolong-ai.js` 及攉龙 AI 专项单测）、**代码开发**（独占 `app/public/`、`app/pokers/`、复盘/打印/提示组件、巨型文件拆分、通用测试与构建脚本；轻量服务端/数据库胶水 `app/server.js`、`app/shared/db.js`、`app/games/huolong/replay-store.js` 由代码开发按契约维护、技术经理复核）。架构定位：**前端主导、轻量 Node/引擎胶水**。保留红线：纯引擎胜率铁律（KataGo/Rafpi/Pikafish）、三引擎坐标系与 `_queue` 串行、过期回包校验、闲家隔离底牌、Git 推送纪律。出 plan / 验收汇报规范：计算与出牌逻辑写透判定条件/边界/权重/易错点，最终按合并模板输出回传报告。
 
+- **2026-12-26（全员满血出牌铁律，永久生效）**：攉龙 AI 底层仅维护一套满血出牌引擎；所有游戏场景（普通 AI 机器人、托管代打、VIP 出牌提示、基准评测）必须统一使用满血 DEFAULT_AI_FLAGS 与同等充裕的思考时间预算（不低于 VIP 档标准），严禁对机器人档单独降级 AI 开关或人为收紧 maxThinkMs 削弱棋力。
+
 ## 七、多 Bot 协作与调度铁律（阶段 80 固化）
 
 1. **配额池隔离与并发上限**：`qwen-code` 禁止传 `--model`；同一 API 配额池最大并发 ≤ 2（`opencode` 走 `volcengine/...`，`qwen-code` 走百炼）。遇 `TPM`/`429`/`rate limit` 一律标「设施限流」，退避 60s 重试，严禁计入返工台账。

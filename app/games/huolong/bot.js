@@ -254,8 +254,13 @@ function getHintCards(player, gs, options = {}) {
       : (gs.aiFlags && gs.aiFlags.deepSearchV2 !== undefined
         ? gs.aiFlags.deepSearchV2
         : (vipOptions.deepSearchV2 !== undefined ? vipOptions.deepSearchV2 : gs.deepSearchV2));
+    const sv3Flag = vipOptions.aiFlags && vipOptions.aiFlags.smartSimV3 !== undefined
+      ? vipOptions.aiFlags.smartSimV3
+      : (gs.aiFlags && gs.aiFlags.smartSimV3 !== undefined
+        ? gs.aiFlags.smartSimV3
+        : (vipOptions.smartSimV3 !== undefined ? vipOptions.smartSimV3 : gs.smartSimV3));
     if (dsFlag && !(vipOptions.maxThinkMs !== undefined && vipOptions.maxThinkMs !== null && Number.isFinite(Number(vipOptions.maxThinkMs)))) {
-      vipOptions.maxThinkMs = dsV2Flag ? 80 : 40;
+      vipOptions.maxThinkMs = (sv3Flag || dsV2Flag) ? 80 : 40;
     }
     const vipRes = computeVipHint(player, gs, vipOptions);
     rawIds = vipRes.cardIds;
@@ -482,6 +487,7 @@ function buildPureHeuristicFlags(gs, options) {
     deepSearchLeafValue: false,
     deepBottomMaster: false,
     deepSearchV2: false,
+    smartSimV3: false,
     tactics: pick('tactics'),
     tacticsBottom: pick('tacticsBottom'),
     tacticsBottomOptimizer: (base.tacticsBottomOptimizer !== undefined || base.tacticsBottomCombo !== undefined)
