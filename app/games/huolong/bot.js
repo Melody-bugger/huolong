@@ -11,10 +11,38 @@ const { computeVipHint } = require('./hint-ai');
 const aiTactics = require('./ai-tactics');
 const aiWorkerPool = require('./ai-worker-pool');
 const { DEFAULT_AI_FLAGS } = require('./ai/card-utils');
+const deepBottomMod = require('./ai/deep-bottom-master');
 const { validateLead } = require('./rules');
 
 function getAutoBuryCards(player, gs) {
   const aiFlags = gs && gs.aiFlags ? gs.aiFlags : null;
+  const deepBottomOn = !!(aiFlags && aiFlags.deepBottomMaster !== undefined
+    ? aiFlags.deepBottomMaster
+    : (gs && gs.deepBottomMaster !== undefined ? gs.deepBottomMaster : DEFAULT_AI_FLAGS.deepBottomMaster));
+  const finishBury = (baselineIds) => {
+    if (!deepBottomOn || !gs || !player || !Array.isArray(player.hand) || player.hand.length !== 45) return baselineIds;
+    const byId = new Map();
+    for (const c of player.hand) if (c && c.id && !byId.has(c.id)) byId.set(c.id, c);
+    const baselineCards = Array.isArray(baselineIds) ? baselineIds.map(id => byId.get(id)).filter(Boolean) : null;
+    try {
+      const opt = {
+        trumpSuit: gs.trumpSuit,
+        trumpRank: gs.trumpRank !== undefined && gs.trumpRank !== null ? gs.trumpRank : gs.currentLevel,
+        bottomCount: 6,
+        baselineCards: baselineCards && baselineCards.length === 6 ? baselineCards : undefined
+      };
+      if (gs.deepBottomMaxThinkMs !== undefined && gs.deepBottomMaxThinkMs !== null && Number.isFinite(Number(gs.deepBottomMaxThinkMs))) {
+        opt.maxThinkMs = Number(gs.deepBottomMaxThinkMs);
+      }
+      const res = deepBottomMod.chooseDeepBottom(player.hand, opt);
+      if (res && Array.isArray(res.cardIds) && res.cardIds.length === 6 && new Set(res.cardIds).size === 6 && res.cardIds.every(id => byId.has(id))) {
+        return res.cardIds;
+      }
+    } catch (_e) {
+      // 回退基线埋底结果
+    }
+    return baselineIds;
+  };
   const tacticsOn = aiFlags && aiFlags.tacticsBottom !== undefined
     ? !!aiFlags.tacticsBottom
     : (aiFlags && aiFlags.tactics !== undefined
@@ -45,7 +73,7 @@ function getAutoBuryCards(player, gs) {
       });
       if (res && Array.isArray(res.cards) && res.cards.length === 6) {
         const ids = res.cards.map(c => c && c.id).filter(Boolean);
-        if (ids.length === 6 && new Set(ids).size === 6) return ids;
+        if (ids.length === 6 && new Set(ids).size === 6) return finishBury(ids);
       }
     } catch (_e) {
       // 回退既有埋底逻辑
@@ -133,7 +161,7 @@ function getAutoBuryCards(player, gs) {
     }
   }
 
-  return pickedIds.slice(0, 6);
+  return finishBury(pickedIds.slice(0, 6));
 }
 
 function getAutoPlayCards(player, gs) {
@@ -445,6 +473,7 @@ function buildPureHeuristicFlags(gs, options) {
     deepNnAdvisor: false,
     deepSearchEngine: false,
     deepSearchLeafValue: false,
+    deepBottomMaster: false,
     tactics: pick('tactics'),
     tacticsBottom: pick('tacticsBottom'),
     tacticsBottomOptimizer: (base.tacticsBottomOptimizer !== undefined || base.tacticsBottomCombo !== undefined)
