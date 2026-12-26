@@ -763,6 +763,7 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
   let legDeal = cloneDealForLeg(deal);
   const state = createDealState(legDeal);
   const timing = [];
+  const ctrlTiming = [];
   const tRef = hintOpts && hintOpts._telemetry ? hintOpts._telemetry : null;
   const collectTrace = !!(hintOpts && hintOpts.collectTrace === true);
   let traceBidSummary = 'none';
@@ -896,6 +897,7 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
     });
     const elapsedMs = Number(process.hrtime.bigint() - t0) / 1e6;
     if (isNew) timing.push(elapsedMs);
+    else ctrlTiming.push(elapsedMs);
     if (collectTrace && isNew && res && res.throwFailed === true) traceThrowFailures++;
     const played = selectPlayedCards(state.hands[pos], res);
     if (collectTrace) {
@@ -966,7 +968,8 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
     bankerPayoff: fin.bankerPayoff,
     idlePayoff: fin.idlePayoff,
     trumpSuit: legDeal.trumpSuit,
-    timing
+    timing,
+    ctrlTiming
   };
   if (collectTrace) {
     const bottomPoints = (legDeal.bottomCards || []).reduce((s, c) => s + getCardScore(c.value), 0);

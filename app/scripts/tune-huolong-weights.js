@@ -56,6 +56,8 @@ const STAGE111_HOLDOUT_SEEDS = Object.freeze([20270111, 20270112]);
 const STAGE112_HOLDOUT_SEEDS = Object.freeze([20270113, 20270114]);
 // Stage114 opened once; permanently sealed after its per-seed gate miss (20270116: -0.59 < -0.50).
 const STAGE114_HOLDOUT_SEEDS = Object.freeze([20270115, 20270116]);
+// Stage115 opened once; promoted fastRolloutEngine=true (Condition A) and permanently sealed.
+const STAGE115_HOLDOUT_SEEDS = Object.freeze([20270117, 20270118]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
@@ -66,7 +68,8 @@ const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...STAGE108_HOLDOUT_SEEDS,
   ...STAGE111_HOLDOUT_SEEDS,
   ...STAGE112_HOLDOUT_SEEDS,
-  ...STAGE114_HOLDOUT_SEEDS
+  ...STAGE114_HOLDOUT_SEEDS,
+  ...STAGE115_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -251,6 +254,8 @@ if (!isMainThread) {
 
   const KEY_SOURCE_FILES = Object.freeze([
     'app/games/huolong/ai/fast-endgame-solver.js',
+    'app/games/huolong/ai/fast-rollout.js',
+    'app/games/huolong/ai/follow-strategy.js',
     'app/games/huolong/ai/fast-kernel.js',
     'app/games/huolong/ai/multi-follow-fix.js',
     'app/games/huolong/ai/bottom-guard.js',
@@ -601,9 +606,11 @@ if (!isMainThread) {
       await Promise.all(childPromises);
       const sortedResults = validateAndSortPairResults(childResults, opts.pairs);
       const seedRaw = [];
+    const seedCtrlTimes = [];
       for (const wr of sortedResults) {
         seedDiffs.push(wr.diff);
         seedTimes.push(...wr.timing);
+        if (Array.isArray(wr.ctrlTiming)) seedCtrlTimes.push(...wr.ctrlTiming);
         seedRaw.push({
           pairIdx: wr.pairIdx,
           diff: wr.diff,
@@ -620,6 +627,8 @@ if (!isMainThread) {
         });
       }
       const seedSummary = buildEvalSummary(params, seedDiffs, seedTimes, 0, seedTelemetry);
+      const sortedCtrlTimes = [...seedCtrlTimes].sort((a, b) => a - b);
+      const ctrlP99Ms = sortedCtrlTimes.length ? Number(quantileSorted(sortedCtrlTimes, 0.99).toFixed(3)) : null;
       perSeed.push({
         seed,
         pairs: seedSummary.pairs,
@@ -629,6 +638,7 @@ if (!isMainThread) {
         t: seedSummary.t,
         meanMs: seedSummary.meanMs,
         p99Ms: seedSummary.p99Ms,
+        ctrlP99Ms,
         fastEndgameTelemetry: seedSummary.fastEndgameTelemetry,
         stage112Telemetry: seedSummary.stage112Telemetry,
         decisions: seedSummary.decisions
@@ -1059,12 +1069,15 @@ if (!isMainThread) {
         meanMs: s.meanMs,
         p95Ms: Number(quantileSorted(sortedSeed, 0.95).toFixed(4)),
         treatmentP99Ms: p99,
+        ctrlP99Ms: s.ctrlP99Ms ?? null,
         fastEndgameTelemetry: s.fastEndgameTelemetry,
         decisions: s.decisions
       };
     });
     const evalOutcome = computeGenericFlagVerdict({ overallDelta: direct.summary.d, perSeed }, seeds,
       flagName === 'fastEndgameSolver' ? { overallDeltaMin: 0.20, perSeedDeltaMin: -0.50, p99MsMax: 5.5 } : GENERIC_FLAG_THRESHOLDS);
+    const ctrlP99Vals = perSeed.map(s => s.ctrlP99Ms).filter(v => Number.isFinite(v));
+    const maxCtrlP99Ms = ctrlP99Vals.length ? Math.max(...ctrlP99Vals) : null;
     const finishedAt = new Date().toISOString();
     const totalWallSec = Number(((Date.now() - t0) / 1000).toFixed(3));
     const output = {
@@ -1072,6 +1085,7 @@ if (!isMainThread) {
       flag: flagName,
       stage112Phase: opts.stage112Phase || null,
       evalFlagKey: evalKey,
+      maxCtrlP99Ms,
       runStatus: 'completed',
       nodeVersion: process.version,
       platformInfo: {
@@ -1118,9 +1132,9 @@ if (!isMainThread) {
       fs.writeFileSync(quota.ledgerPath, JSON.stringify(quota.ledger, null, 2));
     }
     const tag = isRecordOnly ? '[EVAL_FLAG][RECORD_ONLY]' : '[EVAL_FLAG]';
-    console.log(`${tag} flag=${flagName} overallDelta=${direct.summary.d} SE=${direct.summary.SE} t=${direct.summary.t} maxTreatP99=${evalOutcome.maxTreatmentP99Ms} wallSec=${totalWallSec}s node=${output.nodeVersion} gitHead=${output.gitHead}`);
+    console.log(`${tag} flag=${flagName} overallDelta=${direct.summary.d} SE=${direct.summary.SE} t=${direct.summary.t} maxTreatP99=${evalOutcome.maxTreatmentP99Ms} maxCtrlP99=${maxCtrlP99Ms} wallSec=${totalWallSec}s node=${output.nodeVersion} gitHead=${output.gitHead}`);
     for (const s of perSeed) {
-      console.log(`${tag} seed=${s.seed} delta=${s.delta} SE=${s.SE} t=${s.t} meanMs=${s.meanMs} p95Ms=${s.p95Ms} p99Ms=${s.treatmentP99Ms} decisions=${s.decisions}`);
+      console.log(`${tag} seed=${s.seed} delta=${s.delta} SE=${s.SE} t=${s.t} meanMs=${s.meanMs} p95Ms=${s.p95Ms} p99Ms=${s.treatmentP99Ms} ctrlP99=${s.ctrlP99Ms} decisions=${s.decisions}`);
     }
     if (isRecordOnly) {
       console.log(`${tag} 命中已开封/保留种子 ${hitReserved.join(',')}，仅作记录，不输出晋级判定${savedTo ? ` savedTo=${savedTo}` : ''}`);

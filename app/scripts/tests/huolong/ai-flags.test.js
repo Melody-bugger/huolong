@@ -47,7 +47,10 @@ function findMidPimcPosition() {
       const flagsOn = { tactics: true, bid: true, bayesian: true, equivTt: true, endgamePimc: false, midPimc: true };
       const probe = bot.getHintCards(player, gs, { ...baseOpts, aiFlags: flagsOn });
       if (probe.analysis && probe.analysis.pimcMode === 'mid') {
-        return { pos, handLen: hand.length, acts: acts.length, gs, player, baseOpts, flagsOn, steps };
+        const offProbe = bot.getHintCards(player, gs, { ...baseOpts, aiFlags: { ...flagsOn, midPimc: false } });
+        if (JSON.stringify(probe.cardIds) !== JSON.stringify(offProbe.cardIds)) {
+          return { pos, handLen: hand.length, acts: acts.length, gs, player, baseOpts, flagsOn, steps };
+        }
       }
     }
     const act = acts[Math.floor(rnd() * acts.length)];

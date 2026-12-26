@@ -66,7 +66,7 @@ const DEFAULT_AI_FLAGS = Object.freeze({
   equivTt: true,
   endgamePimc: false,
   fastEndgameSolver: true,
-  fastRolloutEngine: false,
+  fastRolloutEngine: true,
   midPimc: false,
   pointDefense: false
 });

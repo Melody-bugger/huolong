@@ -28,7 +28,8 @@ try {
       finalIdleScoreB: legB.finalIdleScore,
       trumpSuitA: legA.trumpSuit,
       trumpSuitB: legB.trumpSuit,
-      timing: [...legA.timing, ...legB.timing]
+      timing: [...legA.timing, ...legB.timing],
+      ctrlTiming: [...legA.ctrlTiming, ...legB.ctrlTiming]
     });
   }
   parentPort.postMessage({ ok: true, results, telemetry });

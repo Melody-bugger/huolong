@@ -2,7 +2,8 @@
 
 const assert = require('assert');
 const { createDeck } = require('../../../games/huolong/rules');
-const { runFastKernelRollout, FAST_ROLLOUT_CONFIG } = require('../../../games/huolong/ai/fast-rollout');
+const fk = require('../../../games/huolong/ai/fast-kernel');
+const { runFastKernelRollout, computeShrunkScore, pickFastRolloutMove, FAST_ROLLOUT_CONFIG } = require('../../../games/huolong/ai/fast-rollout');
 
 function cardKey(c) {
   if (c.jokerType === 'big' || c.value === 'BJ') return 'BJ';
@@ -38,14 +39,11 @@ function buildTacticalState() {
   const dumpPair = take(pool, 'club:10', 2);
   const myHand = [...ruffPair, ...dumpPair];
 
-  // 将剩余牌中 146 张放进 playedHistory（使未见池精确等于 2*2 + 2*2 + 2*2 + 6? -> 改为严格 4 张剩余：对家/两家已出完本墩，手牌剩 2 张，底牌 6 张）
+  // 将剩余牌中 140 张放进 playedCards，精确匹配 3*2+6=12 未见牌
   const remaining = [];
   for (const arr of pool.values()) {
     for (const c of arr) remaining.push(c);
   }
-  // total deck = 162; lead(2)+f1(2)+f2(2)+myHand(4)=10; remaining=152
-  // 我们需要 otherNeedSum: seat 0=2, seat 2=2, seat 3=2 => 6, plus bottom=6 => unseen=12
-  // 因此 playedCards 放 152 - 12 = 140 张
   const playedCards = remaining.slice(0, 140);
 
   const player = { position: 'right', hand: myHand };
@@ -111,15 +109,29 @@ function testDeterminismThreeRuns() {
   }
 }
 
+function testVarianceShrinkAndLastTrickGuard() {
+  // 同等均分优势 +10：稳定赢 > 高噪声震荡；末墩 0 桌分必反超保/抠底
+  const W = 12, stable = computeShrunkScore(0, 10 * W, 100 * W, W, FAST_ROLLOUT_CONFIG);
+  let noisySq = 0;
+  for (let i = 0; i < W; i++) { const v = i % 2 === 0 ? 50 : -30; noisySq += v * v; }
+  const noisy = computeShrunkScore(0, 10 * W, noisySq, W, FAST_ROLLOUT_CONFIG);
+  assert.ok(stable > noisy, `expected stable (${stable}) > noisy (${noisy})`);
+  const meta = fk.createKernelMeta('heart', '5'), hand = new Uint8Array(54);
+  hand[1 * 13 + 4] = 1; hand[3 * 13 + 1] = 1; // trump heart 6 vs off-suit club 3
+  const pick = pickFastRolloutMove(hand, new Int32Array([fk.encodeMove1(1), 0, 0, 0]), 1, 1, 0, 1, meta, new Int32Array(32));
+  assert.strictEqual(pick, fk.encodeMove1(1 * 13 + 4), 'must win last trick with 0 pts');
+}
+
 function run(test) {
   test('fast-rollout tactical ruff preference', testTacticalRuffPreference);
   test('fast-rollout non-conserved returns null', testNonConservedReturnsNull);
   test('fast-rollout determinism across 3 runs', testDeterminismThreeRuns);
+  test('fast-rollout variance shrink and last-trick bottom guard', testVarianceShrinkAndLastTrickGuard);
 }
 
 if (require.main === module) {
   run((_name, fn) => fn());
-  console.log('ai-fast-rollout-core: 3/3 passed');
+  console.log('ai-fast-rollout-core: 4/4 passed');
 }
 
 module.exports = { run };

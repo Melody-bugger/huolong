@@ -22,11 +22,6 @@ function makeCheatProxy(label) {
   });
 }
 
-function makeCard(suit, rank, deckIdx, jokerType) {
-  const id = jokerType ? `${jokerType}_${deckIdx}` : `${suit}_${rank}_${deckIdx}`;
-  return jokerType ? { id, jokerType } : { id, suit, rank };
-}
-
 function verifyMoveLegal(hand, cards, roundPlays, trumpSuit, currentLevel) {
   assert.ok(Array.isArray(cards) && cards.length > 0, 'move must be non-empty');
   const handIds = new Set(hand.map(c => c.id));
@@ -40,21 +35,17 @@ function verifyMoveLegal(hand, cards, roundPlays, trumpSuit, currentLevel) {
 
 function run(runTest) {
 
-  runTest('fastRolloutEngine defaults to false and is exposed in DEFAULT_AI_FLAGS / hint-ai', () => {
-    assert.strictEqual(DEFAULT_AI_FLAGS.fastRolloutEngine, false);
-    assert.strictEqual(hintAi.DEFAULT_AI_FLAGS.fastRolloutEngine, false);
+  runTest('fastRolloutEngine defaults to true (Stage115 promoted) and is exposed in DEFAULT_AI_FLAGS / hint-ai', () => {
+    assert.strictEqual(DEFAULT_AI_FLAGS.fastRolloutEngine, true);
+    assert.strictEqual(hintAi.DEFAULT_AI_FLAGS.fastRolloutEngine, true);
     assert.strictEqual(sim.ALL_OFF_AI_FLAGS.fastRolloutEngine, false);
   });
 
   runTest('Audit 1: anti-cheat Proxy blocks other seats hands and non-banker bottom', () => {
-    const myHand = [
-      makeCard('spade', 'A', 1), makeCard('spade', 'A', 2),
-      makeCard('spade', 'K', 1), makeCard('spade', 'Q', 1),
-      makeCard('heart', '10', 1), makeCard('heart', 'K', 1),
-      makeCard('diamond', '5', 1), makeCard('diamond', '7', 1),
-      makeCard('club', '8', 1), makeCard('club', '9', 1),
-      makeCard('spade', '2', 1), makeCard('heart', '2', 1)
-    ];
+    const deal = sim.generateDuplexDeal(0, 20261224);
+    const myHand = deal.hands.bottom.slice();
+    const leadCard = deal.hands.left[0];
+    const leftRest = deal.hands.left.slice(1);
     const handsProxy = new Proxy({}, {
       get(_t, prop) {
         if (String(prop) === 'bottom' || String(prop) === '2') return myHand;
@@ -63,35 +54,32 @@ function run(runTest) {
       ownKeys() { throw new Error('CHEAT:ownKeys(gs.hands)'); }
     });
     const gs = {
-      trumpSuit: 'heart',
-      currentLevel: '2',
-      bankerPosition: 'top',
-      bankerSeat: 0,
-      mySeat: 2,
-      roundPlays: [{ position: 'left', seat: 1, cards: [makeCard('spade', 'J', 1)] }],
+      trumpSuit: deal.trumpSuit, currentLevel: deal.currentLevel,
+      bankerPosition: 'top', bankerSeat: 0, mySeat: 2,
+      roundPlays: [{ position: 'left', seat: 1, cards: [leadCard] }],
       playedHistory: [],
-      seatHandCounts: { top: 12, left: 11, bottom: 12, right: 12 },
+      seatHandCounts: { top: deal.hands.top.length, left: leftRest.length, bottom: myHand.length, right: deal.hands.right.length },
       hands: handsProxy,
       bottom: makeCheatProxy('gs.bottom'),
       visibleBottomCards: makeCheatProxy('gs.visibleBottomCards'),
       bottomCards: makeCheatProxy('gs.bottomCards')
     };
-    const player = { position: 'bottom', hand: myHand };
-    const origNow = Date.now;
-    Date.now = () => 0;
+    const origNow = Date.now, origRun = fastRollout.runFastKernelRollout;
+    let fastRolloutHits = 0; Date.now = () => 0;
+    fastRollout.runFastKernelRollout = function (...args) {
+      const r = origRun.apply(this, args);
+      if (r) fastRolloutHits++;
+      return r;
+    };
     try {
-      const res = hintAi.computeVipHint(player, gs, {
-        algoVersion: 'v5',
-        worldCount: 8,
-        maxThinkMs: 500,
+      const res = hintAi.computeVipHint({ position: 'bottom', hand: myHand }, gs, {
+        algoVersion: 'v5', worldCount: 8, maxThinkMs: 500,
         aiFlags: { ...sim.buildProductionEvalFlags(), fastRolloutEngine: true }
       });
+      assert.ok(fastRolloutHits > 0, `expected fastRolloutHits > 0, got ${fastRolloutHits}`);
       assert.ok(res && Array.isArray(res.cardIds) && res.cardIds.length === 1);
-      const played = res.cardIds.map(id => myHand.find(c => c.id === id));
-      verifyMoveLegal(myHand, played, gs.roundPlays, gs.trumpSuit, gs.currentLevel);
-    } finally {
-      Date.now = origNow;
-    }
+      verifyMoveLegal(myHand, res.cardIds.map(id => myHand.find(c => c.id === id)), gs.roundPlays, gs.trumpSuit, gs.currentLevel);
+    } finally { fastRollout.runFastKernelRollout = origRun; Date.now = origNow; }
   });
 
   runTest('Audit 2: >=100 real decisions under fastRolloutEngine:true pass rules.js', () => {
@@ -134,18 +122,18 @@ function run(runTest) {
     } finally { Date.now = origNow; }
   });
 
-  runTest('Audit 3: fastRolloutEngine:false matches default v5 identically across 2 full duplex deals', () => {
+  runTest('Audit 3: explicit fastRolloutEngine:true matches default v5 identically across 2 full duplex deals', () => {
     const origNow = Date.now;
     Date.now = () => 0;
     try {
       const defCfg = { newAlgo: 'v5', baseAlgo: 'v4', newFlags: sim.buildProductionEvalFlags(), baseFlags: sim.ALL_OFF_AI_FLAGS };
-      const offCfg = { newAlgo: 'v5', baseAlgo: 'v4', newFlags: { ...sim.buildProductionEvalFlags(), fastRolloutEngine: false }, baseFlags: sim.ALL_OFF_AI_FLAGS };
+      const onCfg = { newAlgo: 'v5', baseAlgo: 'v4', newFlags: { ...sim.buildProductionEvalFlags(), fastRolloutEngine: true }, baseFlags: sim.ALL_OFF_AI_FLAGS };
       for (let pairIdx = 0; pairIdx < 2; pairIdx++) {
         const deal = sim.generateDuplexDeal(pairIdx, 20261224);
         const a1 = sim.playDuplexLeg(deal, s => s % 2 === 0, defCfg, { worldCount: 8, maxThinkMs: 500 });
         const b1 = sim.playDuplexLeg(deal, s => s % 2 === 1, defCfg, { worldCount: 8, maxThinkMs: 500 });
-        const a2 = sim.playDuplexLeg(deal, s => s % 2 === 0, offCfg, { worldCount: 8, maxThinkMs: 500 });
-        const b2 = sim.playDuplexLeg(deal, s => s % 2 === 1, offCfg, { worldCount: 8, maxThinkMs: 500 });
+        const a2 = sim.playDuplexLeg(deal, s => s % 2 === 0, onCfg, { worldCount: 8, maxThinkMs: 500 });
+        const b2 = sim.playDuplexLeg(deal, s => s % 2 === 1, onCfg, { worldCount: 8, maxThinkMs: 500 });
         assert.strictEqual(a1.bankerPayoff + b1.idlePayoff, a2.bankerPayoff + b2.idlePayoff, `pairDiff mismatch at ${pairIdx}`);
       }
     } finally {
