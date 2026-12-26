@@ -88,6 +88,8 @@ const STAGE129_HOLDOUT_SEEDS = Object.freeze([20270222, 20270223, 20270224, 2027
 const STAGE130_HOLDOUT_SEEDS = Object.freeze([20270301, 20270302, 20270303, 20270304]);
 // Stage131 opened once; permanently sealed against training and re-evaluation.
 const STAGE131_HOLDOUT_SEEDS = Object.freeze([20270305, 20270306, 20270307, 20270308]);
+// Stage132 opened once; permanently sealed against training and re-evaluation.
+const STAGE132_HOLDOUT_SEEDS = Object.freeze([20270309, 20270310, 20270311, 20270312]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
@@ -114,7 +116,8 @@ const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...STAGE128_HOLDOUT_SEEDS,
   ...STAGE129_HOLDOUT_SEEDS,
   ...STAGE130_HOLDOUT_SEEDS,
-  ...STAGE131_HOLDOUT_SEEDS
+  ...STAGE131_HOLDOUT_SEEDS,
+  ...STAGE132_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,

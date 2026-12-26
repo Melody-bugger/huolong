@@ -1,7 +1,4 @@
-/**
- * Stage 105: 攉龙 AI 开发集失分归因分析器（v5 生产 DEFAULT_AI_FLAGS vs v4 ALL_OFF_AI_FLAGS）
- * 严格禁用一切已开封/保留留出种子，仅允许在开发集上运行；诊断 JSON 必须输出到仓库外（如 os.tmpdir()）。
- */
+// Dev-only loss analysis; reserved seeds blocked; JSON stays outside the repo.
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -331,7 +328,9 @@ if (!isMainThread) {
   const STAGE129_HOLDOUT_SEEDS = Object.freeze([20270222, 20270223, 20270224, 20270225]);
   const STAGE130_HOLDOUT_SEEDS = Object.freeze([20270301, 20270302, 20270303, 20270304]);
   const STAGE131_HOLDOUT_SEEDS = Object.freeze([20270305, 20270306, 20270307, 20270308]);
-  const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([...new Set([...TUNER_RESERVED_HOLDOUT_SEEDS, ...STAGE124_HOLDOUT_SEEDS, ...STAGE125_HOLDOUT_SEEDS, ...STAGE126_HOLDOUT_SEEDS, ...STAGE127_HOLDOUT_SEEDS, ...STAGE128_HOLDOUT_SEEDS, ...STAGE129_HOLDOUT_SEEDS, ...STAGE130_HOLDOUT_SEEDS, ...STAGE131_HOLDOUT_SEEDS])]);
+  // Stage132 opened once; permanently sealed against training and re-evaluation.
+  const STAGE132_HOLDOUT_SEEDS = Object.freeze([20270309, 20270310, 20270311, 20270312]);
+  const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([...new Set([...TUNER_RESERVED_HOLDOUT_SEEDS, ...STAGE124_HOLDOUT_SEEDS, ...STAGE125_HOLDOUT_SEEDS, ...STAGE126_HOLDOUT_SEEDS, ...STAGE127_HOLDOUT_SEEDS, ...STAGE128_HOLDOUT_SEEDS, ...STAGE129_HOLDOUT_SEEDS, ...STAGE130_HOLDOUT_SEEDS, ...STAGE131_HOLDOUT_SEEDS, ...STAGE132_HOLDOUT_SEEDS])]);
 
   function parseArgs(argv = process.argv.slice(2)) {
     const cfg = {

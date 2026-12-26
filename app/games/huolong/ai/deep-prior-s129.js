@@ -9,13 +9,15 @@ const PRIOR_S129_BIN_PATH = path.join(__dirname, 'nn-prior-s129.bin');
 const DEEP_PRIOR_S129_CONFIG = Object.freeze({
   minHandCards: 4,
   maxHandCards: 39,
-  nnWeight: 0.90,
+  nnWeight: 1.00,
   leadScale: 1.25,
-  followScale: 0.85,
-  maxDeltaClip: 24.0,
+  followScale: 0.95,
+  maxDeltaClip: 26.0,
   minSpreadThreshold: 0.05,
   blendV2FollowWeight: 0.0,
-  outputUnitScale: 100.0
+  outputUnitScale: 100.0,
+  screenPriorTopK: 2,
+  protectPriorTop1: true
 });
 
 function cardsOf(c) {
@@ -53,12 +55,14 @@ function scoreDeepPriorRawQ(gs, mySeat, hand, candidates, belief, meta, config =
   return out;
 }
 
-function scoreDeepPriorS129(gs, mySeat, hand, candidates, belief, meta, config = DEEP_PRIOR_S129_CONFIG) {
+function evaluateDeepPriorS129(gs, mySeat, hand, candidates, belief, meta, config = DEEP_PRIOR_S129_CONFIG) {
   const cfg = config === DEEP_PRIOR_S129_CONFIG ? config : { ...DEEP_PRIOR_S129_CONFIG, ...config };
   const n = Array.isArray(candidates) ? candidates.length : 0;
   const deltas = new Float64Array(n);
-  if (n <= 1 || !Array.isArray(hand)) return deltas;
-  if (hand.length < cfg.minHandCards || hand.length > cfg.maxHandCards) return deltas;
+  const rawPriorScores = new Float64Array(n);
+  const result = { deltas, rawPriorScores };
+  if (n <= 1 || !Array.isArray(hand)) return result;
+  if (hand.length < cfg.minHandCards || hand.length > cfg.maxHandCards) return result;
   const raw = scoreDeepPriorRawQ(gs, mySeat, hand, candidates, belief, meta, cfg);
   let mean = 0;
   let minV = raw[0];
@@ -69,8 +73,9 @@ function scoreDeepPriorS129(gs, mySeat, hand, candidates, belief, meta, config =
     if (raw[i] > maxV) maxV = raw[i];
   }
   mean /= n;
+  for (let i = 0; i < n; i++) rawPriorScores[i] = raw[i] - mean;
   const spread = maxV - minV;
-  if (!(spread >= cfg.minSpreadThreshold)) return deltas;
+  if (!(spread >= cfg.minSpreadThreshold)) return result;
   const cur = Array.isArray(gs.currentTrick)
     ? gs.currentTrick
     : ((gs.currentTrick && gs.currentTrick.plays) || gs.roundPlays || []);
@@ -84,12 +89,17 @@ function scoreDeepPriorS129(gs, mySeat, hand, candidates, belief, meta, config =
   }
   postMean /= n;
   for (let i = 0; i < n; i++) deltas[i] -= postMean;
-  return deltas;
+  return result;
+}
+
+function scoreDeepPriorS129(...args) {
+  return evaluateDeepPriorS129(...args).deltas;
 }
 
 module.exports = {
   PRIOR_S129_BIN_PATH,
   DEEP_PRIOR_S129_CONFIG,
   scoreDeepPriorRawQ,
+  evaluateDeepPriorS129,
   scoreDeepPriorS129
 };

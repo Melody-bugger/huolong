@@ -1,4 +1,4 @@
-"""Stage 131 Wave 1A: Distill Stage 129 full-39 champion into nn-prior-s129.bin on RX 7900 GRE."""
+"""Stage 132: memory-mapped full-39 distillation on RX 7900 GRE."""
 import sys
 sys.dont_write_bytecode = True
 
@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import json
 import math
+import subprocess
 import time
 from pathlib import Path
 
@@ -18,7 +19,7 @@ SPEC = importlib.util.spec_from_file_location('stage124_net', Path(__file__).wit
 BASE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BASE)
 
-DATA_ROOT = Path('E:/huolong-ml-data/stage131').resolve()
+DATA_ROOT = Path('E:/huolong-ml-data').resolve()
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = ROOT / 'app/games/huolong/ai/nn-prior-s129.bin'
 
@@ -26,7 +27,7 @@ DEFAULT_OUT = ROOT / 'app/games/huolong/ai/nn-prior-s129.bin'
 class PriorS129Net(BASE.DeepDMCNet):
     def __init__(self):
         super().__init__()
-        self.drop = nn.Dropout(0.08)
+        self.drop = nn.Dropout(0.06)
 
     def forward(self, states, actions=None):
         flat = actions is None
@@ -43,28 +44,36 @@ class PriorS129Net(BASE.DeepDMCNet):
 
 
 class Dataset:
-    def __init__(self, directory: Path):
-        p = directory.resolve()
-        if DATA_ROOT not in p.parents:
-            raise ValueError(f'Dataset must be under {DATA_ROOT}: {p}')
-        m = json.loads((p / 'manifest.json').read_text(encoding='utf-8'))
-        if m['width'] != 1403 or m['analyticWeight'] != 0 or len(set(m['reservedSeeds'])) < 64:
-            raise ValueError('Invalid manifest schema/teacher/64-seed guard')
-        if set(m['seeds']).intersection(m['blockedSeeds']):
-            raise ValueError('Seed leak detected')
-        self.maps, self.offsets, self.manifest = [], [0], m
-        total = 0
-        for shard in m['shards']:
-            f = p / f"shard_{shard['id']}.f32"
-            if f.stat().st_size != shard['samples'] * 5612:
-                raise ValueError(f'Incomplete shard: {f}')
-            if shard['samples'] > 0:
-                mm = np.memmap(f, mode='r', dtype='<f4', shape=(shard['samples'], 1403))
-                self.maps.append(mm)
-                self.offsets.append(self.offsets[-1] + len(mm))
-                total += len(mm)
-        if total != m['samples']:
-            raise ValueError('Sample count mismatch')
+    def __init__(self, directories):
+        self.maps, self.offsets, seeds = [], [0], []
+        for directory in directories:
+            p = Path(directory).resolve()
+            allowed = [DATA_ROOT / s for s in ('stage131/train', 'stage131/val', 'stage132/train_ext')]
+            if p not in allowed:
+                raise ValueError(f'Unauthorized dataset: {p}')
+            m = json.loads((p / 'manifest.json').read_text(encoding='utf-8'))
+            if (m['width'] != 1403 or m['analyticWeight'] != 0 or m['worlds'] != 32 or
+                    len(set(m['reservedSeeds'])) < 64 or
+                    m['rolloutPolicy'] != 'uniform random legal moves full-39 1x bottom'):
+                raise ValueError('Invalid manifest schema/teacher/seed guard')
+            expected = ([20260999] if p.name == 'val' else
+                        list(range(20261001, 20261029)) if p.name == 'train_ext' else list(range(20260901, 20260929)))
+            if m['seeds'] != expected or set(m['seeds']).intersection(m['blockedSeeds'] + seeds):
+                raise ValueError('Seed leak or wrong dataset seeds')
+            seeds.extend(m['seeds'])
+            total = 0
+            for shard in m['shards']:
+                f = p / f"shard_{shard['id']}.f32"
+                if f.stat().st_size != shard['samples'] * 5612:
+                    raise ValueError(f'Incomplete shard: {f}')
+                if shard['samples'] > 0:
+                    mm = np.memmap(f, mode='r', dtype='<f4', shape=(shard['samples'], 1403))
+                    self.maps.append(mm)
+                    self.offsets.append(self.offsets[-1] + len(mm))
+                    total += len(mm)
+            if total != m['samples']:
+                raise ValueError('Sample count mismatch')
+        self.seeds = seeds
         self.n = self.offsets[-1]
 
     def batch(self, ids):
@@ -185,12 +194,14 @@ def evaluate(net, ds, device):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--train-dir', required=True)
+    ap.add_argument('--data-dirs', required=True)
     ap.add_argument('--val-dir', required=True)
-    ap.add_argument('--epochs', type=int, default=24)
-    ap.add_argument('--batch-size', type=int, default=256)
+    ap.add_argument('--epochs', type=int, default=48)
+    ap.add_argument('--batch-size', type=int, default=512)
     ap.add_argument('--out', default=str(DEFAULT_OUT))
     args = ap.parse_args()
+    if args.epochs != 48 or args.batch_size != 512:
+        raise ValueError('Stage 132 requires 48 epochs and batch_states=512')
 
     out = Path(args.out).resolve()
     if out != DEFAULT_OUT.resolve():
@@ -205,17 +216,22 @@ def main():
 
     torch.manual_seed(20260900)
     np_rng = np.random.default_rng(20260900)
-    train_ds = Dataset(Path(args.train_dir))
-    val_ds = Dataset(Path(args.val_dir))
-    train_seeds = list(train_ds.manifest['seeds'])
-    val_seeds = list(val_ds.manifest['seeds'])
-    if val_seeds != [20260999] or set(train_seeds).intersection(val_seeds):
-        raise ValueError('Validation seed isolation failed')
+    train_ds = Dataset(args.data_dirs.split(','))
+    val_ds = Dataset([args.val_dir])
+    train_seeds, val_seeds = train_ds.seeds, val_ds.seeds
+    reserved = json.loads(subprocess.check_output(['node', '-e',
+        "console.log(JSON.stringify(require('./app/scripts/tune-huolong-weights').ALL_RESERVED_HOLDOUT_SEEDS))"], cwd=ROOT))
+    blocked = set(reserved + [20261224, 20261225, 20280101, 20280102, 20280103, 20280104] + list(range(20270309, 20270313)))
+    all_seeds = train_seeds + val_seeds
+    if (val_seeds != [20260999] or set(train_seeds) != set(range(20260901, 20260929)) | set(range(20261001, 20261029)) or
+            len(all_seeds) != 57 or len(set(all_seeds)) != 57 or len(set(reserved)) < 68 or
+            any(s in blocked or 20260101 <= s <= 20260814 for s in all_seeds)):
+        raise ValueError('Full 57-seed isolation failed')
 
     net = PriorS129Net().to(device)
     params = sum(p.numel() for p in net.parameters())
-    opt = torch.optim.AdamW(net.parameters(), lr=1.2e-3, weight_decay=4e-4, foreach=False)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
+    opt = torch.optim.AdamW(net.parameters(), lr=1.5e-3, weight_decay=3e-4, foreach=False)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=46, eta_min=2e-5)
     start = time.monotonic()
     best_score = -float('inf')
     best_epoch = 0
@@ -229,6 +245,10 @@ def main():
     }), flush=True)
 
     for ep in range(1, args.epochs + 1):
+        if ep <= 2:
+            for group in opt.param_groups:
+                group['lr'] = 3e-4 + (ep - 1) * 1.2e-3
+        lr = opt.param_groups[0]['lr']
         t0 = time.monotonic()
         net.train()
         order = np_rng.permutation(train_ds.n)
@@ -245,15 +265,18 @@ def main():
             if not math.isfinite(lv):
                 raise ValueError('Non-finite loss')
             total_loss += lv * len(a)
-        sched.step()
+        if ep >= 3:
+            sched.step()
         metrics = evaluate(net, val_ds, device)
         if metrics['compositeScore'] > best_score:
             best_score = metrics['compositeScore']
             best_epoch = ep
             best_state = {k: v.detach().cpu().clone() for k, v in net.state_dict().items()}
         print(json.dumps({
-            'epoch': ep, 'loss': total_loss / train_ds.n, 'seconds': time.monotonic() - t0, **metrics
+            'epoch': ep, 'lr': lr, 'loss': total_loss / train_ds.n, 'seconds': time.monotonic() - t0, **metrics
         }), flush=True)
+        if ep >= 28 and ep - best_epoch >= 10:
+            break
 
     cpu_net = PriorS129Net()
     cpu_net.load_state_dict(best_state)
@@ -261,13 +284,14 @@ def main():
     final_metrics = evaluate(cpu_net, val_ds, torch.device('cpu'))
     blob = BASE.export_model(cpu_net, out)
     meta = dict(
-        modelVersion='prior-s129-v1', version=1,
+        modelVersion='prior-s129-v2', version=2,
         architecture='DeepDMCNet-224-256-res2-128-bilinear-128-1',
         parameters=params, backend='DirectML', device=names[dml_idx],
         torch=torch.__version__, trainSeeds=train_seeds, valSeeds=val_seeds,
         trainSamples=train_ds.n, valSamples=val_ds.n,
-        epochs=args.epochs, bestEpoch=best_epoch, trainSeconds=time.monotonic() - start,
-        dropout=0.08, analyticWeight=0, crnWorlds=32, fullGameDirect=True,
+        epochs=args.epochs, actualEpochs=ep, bestEpoch=best_epoch, trainSeconds=time.monotonic() - start,
+        batchStates=bs, warmupEpochs=2, cosineEpochs=46, minLr=2e-5, earlyStopMinEpoch=28, patience=10,
+        dropout=0.06, weightDecay=3e-4, analyticWeight=0, crnWorlds=32, fullGameDirect=True,
         paritySamples=BASE.parity_inputs(cpu_net), binSha256=blob['binarySha256'],
         **blob, **final_metrics
     )

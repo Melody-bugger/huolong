@@ -176,11 +176,16 @@ function evaluateDeepSearchV2(ctx) {
   const base = Float64Array.from(ctx.baseScores || new Float64Array(n));
   if (base.length !== n || base.some(v => !Number.isFinite(v))) throw Error('Invalid base scores');
   const scores = new Float64Array(base);
+  const prior = ctx.priorScores == null ? null : Array.from(ctx.priorScores);
+  if (prior && (prior.length !== n || prior.some(v => !Number.isFinite(v)))) throw Error('Invalid prior scores');
+  const po = { screenPriorTopK: 2, protectPriorTop1: true, ...(ctx.priorOptions || {}) };
+  if (prior && (!Number.isInteger(po.screenPriorTopK) || po.screenPriorTopK < 0 || po.screenPriorTopK > 2 || typeof po.protectPriorTop1 !== 'boolean')) throw Error('Invalid prior options');
+  const priorOrder = prior && Array.from({ length: n }, (_, i) => i).sort((a, b) => prior[b] - prior[a] || a - b);
   const anchorW = ctx.hand.length > 24 ? cfg.earlyBaseWeight : (ctx.hand.length > 12 ? cfg.midBaseWeight : cfg.lateBaseWeight);
   const stats = {
     earlyExit: false, stage2Ran: false, stage2WorldsRun: 0,
     overtimeRan: false, overtimeWorldsRun: 0, overtimeFlipped: false,
-    isFullGameDirect: true, eliteCount: 0, anchorW
+    isFullGameDirect: true, eliteCount: 0, anchorW, priorProtectedInElite: false
   };
   if (n <= 1 || ctx.hand.length < cfg.minHandCards) { stats.earlyExit = true; return { scores, stats }; }
 
@@ -199,6 +204,14 @@ function evaluateDeepSearchV2(ctx) {
   const bestBase = ordered[0];
   const screen = ordered.slice(0, Math.max(1, cfg.maxScreenCands));
   if (!screen.includes(bestBase)) screen[screen.length - 1] = bestBase;
+  if (prior && n > screen.length) {
+    const keep = priorOrder.slice(0, Math.min(po.screenPriorTopK, screen.length - 1));
+    for (const i of keep) if (!screen.includes(i)) {
+      let k = screen.length - 1;
+      while (k >= 0 && (keep.includes(screen[k]) || screen[k] === bestBase)) k--;
+      if (k >= 0) screen[k] = i;
+    }
+  }
   const q1 = new Float64Array(screen.length);
   for (let w = 0; w < cfg.stage1Worlds; w++) {
     const world = sampler.sample(w, 1);
@@ -217,8 +230,13 @@ function evaluateDeepSearchV2(ctx) {
   }
 
   // Stage 2: phase=2 Elite-5 x 48 full 39-trick exact 1x bottom capture
-  const elites = ranked.slice(0, Math.min(4, Math.max(0, cfg.eliteK - 1)));
+  const protect = prior && po.protectPriorTop1 && screened.has(priorOrder[0]) && cfg.eliteK >= 3;
+  const elites = ranked.slice(0, Math.min(protect ? 3 : 4, Math.max(0, cfg.eliteK - 1)));
   if (!elites.includes(bestBase)) elites.push(bestBase);
+  if (protect && !elites.includes(priorOrder[0]) && elites.length < cfg.eliteK) {
+    elites.push(priorOrder[0]);
+    stats.priorProtectedInElite = !ranked.slice(0, 4).includes(priorOrder[0]);
+  }
   for (const i of ranked) if (elites.length < cfg.eliteK && !elites.includes(i)) elites.push(i);
   const E = elites.length, q2 = new Float64Array(E), rolloutTricks = ctx.hand.length;
   const s2Budget = Math.min(cfg.stage2SoftBudgetMs, Math.max(0, maxThink - (Date.now() - start))), s2Start = Date.now();

@@ -208,8 +208,10 @@ function computeVipHint(player, gs, options = {}) {
       if (td !== 0) item.utility += td;
     }
   }
+  let priorScoresByCandidate = null;
   if (stage90Switches.enableTactics && stage90Switches.deepPriorS129 && stage90AlgoActive && hand.length >= 4 && evaluated.length >= 2) {
-    const priorDeltas = deepPriorMod.scoreDeepPriorS129(gs, stage90Seats.mySeat, hand, evaluated, stage90Belief);
+    const { deltas: priorDeltas, rawPriorScores } = deepPriorMod.evaluateDeepPriorS129(gs, stage90Seats.mySeat, hand, evaluated, stage90Belief);
+    priorScoresByCandidate = new Map(evaluated.map((item, i) => [item, rawPriorScores[i]]));
     const isLeadPrior = !Array.isArray(gs.roundPlays) || gs.roundPlays.length === 0;
     const rawBlendW = Number(deepPriorMod.DEEP_PRIOR_S129_CONFIG.blendV2FollowWeight);
     const blendW = (!isLeadPrior && Number.isFinite(rawBlendW) && rawBlendW > 0) ? Math.min(1, rawBlendW) : 0;
@@ -383,6 +385,8 @@ function computeVipHint(player, gs, options = {}) {
           hand,
           candidates: evaluated.map(item => item.cand.cards),
           baseScores: Float64Array.from(evaluated.map(item => item.utility)),
+          priorScores: priorScoresByCandidate ? Float64Array.from(evaluated.map(item => priorScoresByCandidate.get(item))) : null,
+          priorOptions: priorScoresByCandidate ? deepPriorMod.DEEP_PRIOR_S129_CONFIG : null,
           belief: stage90Belief,
           maxThinkMs: maxThinkBudget
         });

@@ -9,24 +9,25 @@ const TRAIN_SEEDS = Object.freeze(Array.from({ length: 28 }, (_, i) => 20260901 
 const EXTRA_BLOCKED = Object.freeze([
   20261224, 20261225,
   20280101, 20280102, 20280103, 20280104,
-  20270305, 20270306, 20270307, 20270308
+  20270309, 20270310, 20270311, 20270312
 ]);
 
 function checkSeedGuard(seeds, reserved) {
-  if (!Array.isArray(reserved) || new Set(reserved).size < 64) throw Error('Incomplete 64-seed registry');
+  if (!Array.isArray(reserved) || new Set(reserved).size < 64) throw Error('Seed registry');
   const blocked = new Set([...reserved, ...EXTRA_BLOCKED]);
-  if (!seeds.length || new Set(seeds).size !== seeds.length) throw Error('Seeds must be non-empty and unique');
-  for (const s of seeds) if (!Number.isInteger(s) || blocked.has(s) || (s >= 20260101 && s <= 20260814)) throw Error('Forbidden seed: ' + s);
-  if (seeds.includes(20260999) && seeds.length !== 1) throw Error('Validation seed 20260999 must run alone');
+  if (!seeds.length || new Set(seeds).size !== seeds.length) throw Error('Bad seeds');
+  for (const s of seeds) if (!Number.isInteger(s) || blocked.has(s) || (s >= 20260101 && s <= 20260814)) throw Error('Seed: ' + s);
+  if (seeds.includes(20260999) && seeds.length !== 1) throw Error('Val seed isolation');
 }
 
 function parseArgs(argv) {
   const a = {};
-  for (let i = 0; i < argv.length; i += 2) { if (!argv[i].startsWith('--') || argv[i + 1] == null) throw Error('Expected --key value'); a[argv[i].slice(2)] = argv[i + 1]; }
+  for (let i = 0; i < argv.length; i += 2) { if (!argv[i].startsWith('--') || argv[i + 1] == null) throw Error('Bad args'); a[argv[i].slice(2)] = argv[i + 1]; }
   const cfg = { seeds: (a.seeds || '').split(',').filter(Boolean).map(Number), pairs: Number(a.pairs), epsilon: Number(a.epsilon ?? 0), worlds: Number(a.worlds ?? 32), workers: Number(a.workers ?? 14), outDir: path.resolve(a['out-dir'] || '.') };
   if (!Number.isInteger(cfg.pairs) || cfg.pairs < 1 || !(cfg.epsilon >= 0 && cfg.epsilon <= 1) || cfg.worlds !== 32 || !Number.isInteger(cfg.workers) || cfg.workers < 1 || cfg.workers > 14) throw Error('Invalid options');
-  if (!cfg.outDir.toLowerCase().startsWith(DATA_ROOT.toLowerCase() + path.sep)) throw Error('Output must reside under ' + DATA_ROOT);
-  if (cfg.seeds.includes(20260999) && cfg.epsilon !== 0) throw Error('Validation seed requires epsilon=0');
+  const ext = cfg.outDir === path.resolve('E:/huolong-ml-data/stage132/train_ext');
+  if (ext ? cfg.seeds.some(s => s < 20261001 || s > 20261028) : !cfg.outDir.toLowerCase().startsWith(DATA_ROOT.toLowerCase() + path.sep)) throw Error('Invalid data path/seeds');
+  if (cfg.seeds.includes(20260999) && cfg.epsilon !== 0) throw Error('Val epsilon');
   return cfg;
 }
 
@@ -155,7 +156,7 @@ function settleAuth(deal, st, sim) {
   let event = null;
   const room = { players: sim.SEAT_TURN_ORDER.map((position, i) => ({ position, name: 'P' + i, isBot: true, hand: [] })), persistent: { scores: [0, 0], teamLevels: ['3', '3'] }, gameState: { trumpSuit: deal.trumpSuit, currentLevel: deal.currentLevel, bottomCards: deal.bottomCards, bankerIndex: 0, idleScore: st.idleScore, currentTurn: sim.SEAT_TURN_ORDER.indexOf(st.lastWinnerPos) } };
   createSettlementHandlers({ GAME: 'huolong', userStore: {}, broadcastToRoom: (_id, msg) => { event = msg; }, broadcastRoomList() {}, mapPlayersForClient: () => [], clearPlayTurnTimer() {}, schedulePlayTurnTimer() {}, executeAutoPlay() {} }).endGame(room, 'stage131-prior');
-  if (!event || event.type !== 'gameEnd' || event.idleScore !== sim.finalizeDeal(deal, st).finalIdleScore) throw Error('Authoritative settlement mismatch');
+  if (!event || event.type !== 'gameEnd' || event.idleScore !== sim.finalizeDeal(deal, st).finalIdleScore) throw Error('Settlement mismatch');
   return event.idleScore;
 }
 
@@ -181,7 +182,7 @@ function collectWorker(cfg, jobs, id) {
           const gs = sim.buildAlignedDecisionGs(deal, st, pos, seat, flags);
           gs.currentLevel = deal.currentLevel; gs.roundPlays = st.roundPlays;
           gs.visibleBottomCards = seat === 0 ? deal.bottomCards : null;
-          Object.defineProperty(gs, 'hands', { get() { throw Error('Hidden hand read'); } });
+          Object.defineProperty(gs, 'hands', { get() { throw Error('Hidden hand'); } });
           Object.defineProperty(gs, 'bottom', { get() { if (seat !== 0) throw Error('Hidden bottom read'); return deal.bottomCards; } });
           const player = { position: pos, seat, hand }, memory = buildPublicMemory(player, gs);
           const ctx = feat.encodeDeepState(gs, seat, hand, memory, m, state);
@@ -239,7 +240,7 @@ async function main() {
     let result = null;
     w.on('message', r => { result = r; console.log(JSON.stringify(r)); });
     w.on('error', reject);
-    w.on('exit', code => (code || !result) ? reject(Error('Worker failed ' + id)) : resolve(result));
+    w.on('exit', code => (code || !result) ? reject(Error('Worker ' + id)) : resolve(result));
   })));
   const manifest = {
     ...cfg, reservedSeeds: [...reserved], blockedSeeds: [...reserved, ...EXTRA_BLOCKED],
