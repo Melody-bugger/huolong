@@ -87,7 +87,7 @@ function createPublicSampler(ctx, config = DEEP_SEARCH_CONFIG) {
     if (remainingSlots.some(v => v !== 0)) throw Error('Incomplete world');
     return { hands, bottom, repairs, worldIdx };
   }
-  return { sample, meta: m, publicContext: c, current, leader, profile, need, fingerprint, total };
+  return { sample, meta: m, publicContext: c, current, leader, profile, need, fingerprint, total, baseDefPts: Number.isFinite(gs.idleScore) ? gs.idleScore : 0 };
 }
 function createRolloutScratch() { return { hands: Array.from({ length: 4 }, () => new Uint8Array(54)), lens: new Int16Array(4), moves: new Int32Array(4), buffer: new Int32Array(256), terminal: false, bottomBonus: 0 }; }
 // leafEvaluator sees sampled hands only and returns points in mySeat's signed perspective.
@@ -116,8 +116,8 @@ function scoreSampledWorld(sampler, world, candidate, tricks, scratch, leafEvalu
   if (scratch.terminal) { scratch.bottomBonus = fk.computeBottomBonus(moves[(winner - lastLeader) & 3], world.bottom, (winner & 1) !== dec, m); defPts += scratch.bottomBonus; }
   let value = isDef ? defPts : -defPts;
   if (!scratch.terminal && leafEvaluator) {
-    const extra = leafEvaluator({ hands, bottom: world.bottom, winner, remainingCards: lens, mySeat: c.mySeat, dealerSeat: c.dealerSeat, meta: m, tricks: tc });
-    if (!Number.isFinite(extra)) throw Error('Invalid leaf evaluation'); value += extra;
+    const extra = leafEvaluator({ hands, bottom: world.bottom, declarerSeat: c.dealerSeat, leaderSeat: winner, curDefPts: (sampler.baseDefPts || 0) + defPts, trumpSuit: m.trumpSuit, trumpRank: m.levelRank, cardsLeft: lens[winner], meta: m });
+    if (!Number.isFinite(extra)) throw Error('Invalid leaf evaluation'); value = isDef ? defPts + extra : -(defPts + extra);
   }
   return value;
 }
@@ -143,7 +143,7 @@ function evaluateDeepSearch(ctx) {
   const q1 = new Float64Array(screen.length);
   for (let w = 0; w < cfg.stage1Worlds; w++) {
     const world = sampler.sample(w);
-    for (let k = 0; k < screen.length; k++) q1[k] += scoreSampledWorld(sampler, world, codes[screen[k]], cfg.stage1Tricks, scratch, ctx.leafEvaluator || null);
+    for (let k = 0; k < screen.length; k++) q1[k] += scoreSampledWorld(sampler, world, codes[screen[k]], cfg.stage1Tricks, scratch, null);
   }
   let mean = 0; for (const v of q1) mean += v / (cfg.stage1Worlds * screen.length);
   for (let k = 0; k < screen.length; k++) scores[screen[k]] = base[screen[k]] + q1[k] / cfg.stage1Worlds - mean;
@@ -155,14 +155,15 @@ function evaluateDeepSearch(ctx) {
   const elites = ranked.slice(0, Math.min(3, Math.max(0, cfg.eliteK - 1)));
   if (!elites.includes(bestBase)) elites.push(bestBase);
   for (const i of ranked) if (elites.length < cfg.eliteK && !elites.includes(i)) elites.push(i);
-  const q2 = new Float64Array(elites.length), tricks = direct ? ctx.hand.length : cfg.midTricks;
+  const midTricks = ctx.leafEvaluator && cfg.leafMidTricksOverride > 0 ? cfg.leafMidTricksOverride : cfg.midTricks;
+  const q2 = new Float64Array(elites.length), tricks = direct ? ctx.hand.length : midTricks, stage2Leaf = direct ? null : (ctx.leafEvaluator || null);
   const maxThink = ctx.maxThinkMs ?? cfg.stage2SoftBudgetMs;
   const budget = Math.min(cfg.stage2SoftBudgetMs, Math.max(0, maxThink - (Date.now() - start))), stage2Start = Date.now();
   let worlds = 0;
   for (let w = 0; w < cfg.stage2Worlds; w++) {
     const world = sampler.sample(w);
     for (let e = 0; e < elites.length; e++) {
-      q2[e] += scoreSampledWorld(sampler, world, codes[elites[e]], tricks, scratch, ctx.leafEvaluator || null);
+      q2[e] += scoreSampledWorld(sampler, world, codes[elites[e]], tricks, scratch, stage2Leaf);
       if (scratch.terminal) stats.stage2TerminalPaths++; if (scratch.bottomBonus) stats.stage2BottomPaths++;
     }
     worlds++;

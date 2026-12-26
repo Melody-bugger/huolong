@@ -11,6 +11,7 @@ const aiMultiFollowFix = require('./ai/multi-follow-fix');
 const aiTempoGuard = require('./ai/tactics-tempo-guard');
 const nnAdvisorMod = require('./ai/nn-advisor');
 const { evaluateDeepSearch } = require('./ai/deep-search-engine');
+const leafValueMod = require('./ai/deep-leaf-value');
 const { solveFastEndgame } = require('./ai/fast-endgame-solver');
 const { solveMidEndgame } = require('./ai/mid-endgame-search');
 const { validateLead } = require('./rules');
@@ -81,6 +82,7 @@ function computeVipHint(player, gs, options = {}) {
     nnAdvisorV3: stage90Switches.nnAdvisorV3 && stage90AlgoActive,
     deepNnAdvisor: stage90Switches.deepNnAdvisor && stage90AlgoActive,
     deepSearchEngine: stage90Switches.deepSearchEngine && stage90AlgoActive,
+    deepSearchLeafValue: stage90Switches.deepSearchLeafValue && stage90AlgoActive,
     enableTactics: enableStage90Tactics,
     tacticsBottom: stage90Switches.tacticsBottom && stage90AlgoActive,
     tacticsBottomOptimizer: stage90Switches.tacticsBottomOptimizer && stage90AlgoActive,
@@ -341,6 +343,11 @@ function computeVipHint(player, gs, options = {}) {
 
   if (useDeepSearch) {
     try {
+      const useLeaf = !!stage90Switches.deepSearchLeafValue;
+      const leafEvaluator = useLeaf ? leafValueMod.createLeafEvaluator(leafValueMod.DEEP_LEAF_CONFIG) : null;
+      const dsConfig = (useLeaf && leafValueMod.DEEP_LEAF_CONFIG.leafMidTricksOverride > 0)
+        ? { midTricks: leafValueMod.DEEP_LEAF_CONFIG.leafMidTricksOverride }
+        : undefined;
       dsRes = evaluateDeepSearch({
         gs,
         mySeat: stage90Seats.mySeat,
@@ -348,7 +355,9 @@ function computeVipHint(player, gs, options = {}) {
         candidates: evaluated.map(item => item.cand.cards),
         baseScores: Float64Array.from(evaluated.map(item => item.utility)),
         belief: stage90Belief,
-        maxThinkMs: maxThinkBudget
+        maxThinkMs: maxThinkBudget,
+        leafEvaluator,
+        ...(dsConfig ? { config: dsConfig } : {})
       });
     } catch (err) {
       if (!err || !/Public remaining count mismatch|Invalid public|Infeasible public|Invalid candidate/.test(err.message || '')) {
