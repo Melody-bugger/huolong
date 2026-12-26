@@ -430,6 +430,72 @@ async function main() {
       check(`${item.label}对局页 /${item.game}/game.html 在 375×812 无水平溢出`,
         !gameLayout.overflowX,
         `scrollWidth=${gameLayout.scrollWidth}/${gameLayout.innerWidth}`);
+
+      if (item.game === 'huolong') {
+        // 满手牌、对手牌背和真实控制按钮，覆盖地址栏收缩、旋转和平板断点。
+        await evalJs(`(() => {
+          gameState.myHand = Array.from({ length: 39 }, (_, i) => ({
+            id: 'viewport-' + i, suit: ['spade', 'heart', 'club'][Math.floor(i / 13)],
+            value: ['2','3','4','5','6','7','8','9','10','J','Q','K','A'][i % 13]
+          }));
+          renderHand();
+          ['top','left','right'].forEach(slot => renderOpponentCards(slot, 39));
+          document.getElementById('exitGameBtn').style.display = '';
+          document.getElementById('cardCounterBtn').style.display = '';
+          document.getElementById('lastRoundBtn').style.display = '';
+        })()`);
+        const sizes = [[375,667], [390,844], [844,390], [768,1024], [820,1180],
+          [1024,768], [1199,820], [820,540], [540,390], [1200,820]];
+        for (const [width, height] of sizes) {
+          await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
+          await new Promise(r => setTimeout(r, 120));
+          const state = await evalJs(`(() => {
+            const rect = selector => document.querySelector(selector).getBoundingClientRect();
+            const table = rect('.game-table'), top = rect('.top-area');
+            const center = rect('.center-row'), bottom = rect('.bottom-area');
+            const buttons = [...document.querySelectorAll('.game-controls button, .sound-toggle-btn, .game-settings-btn, .card-counter-btn')]
+              .filter(b => b.getClientRects().length && getComputedStyle(b).visibility !== 'hidden');
+            const visible = b => {
+              const r = b.getBoundingClientRect();
+              return r.top >= 0 && r.bottom <= visualViewport.height + 1 && r.left >= 0 && r.right <= innerWidth + 1;
+            };
+            const hit = b => {
+              const r = b.getBoundingClientRect();
+              return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+            };
+            return {
+              viewport: Math.floor(visualViewport.height), cssHeight: parseFloat(document.documentElement.style.getPropertyValue('--app-dvh')),
+              top: top.top, bottom: bottom.bottom, tableHeight: table.height, centerHeight: center.height,
+              adjacent: top.bottom <= center.top + 1 && center.bottom <= bottom.top + 1,
+              overflow: document.documentElement.scrollWidth > innerWidth + 1,
+              buttons: buttons.length, visible: buttons.every(visible), hit: buttons.every(hit),
+              targets: buttons.every(b => { const r = b.getBoundingClientRect(); return r.width >= 36 && r.height >= 36; }),
+              meta: document.querySelector('meta[name="viewport"]').content.includes('viewport-fit=cover'),
+              decoration: getComputedStyle(document.querySelector('.play-zone'), '::before').pointerEvents
+            };
+          })()`);
+          const label = `攉龙 ${width}×${height}`;
+          check(`${label} 可视高度同步且牌桌无顶底裁切`, state.cssHeight === state.viewport &&
+            Math.abs(state.tableHeight - state.viewport) <= 1 && state.top >= 0 && state.bottom <= state.viewport + 1,
+          JSON.stringify(state));
+          check(`${label} 满手牌中区可收缩且无水平溢出`, state.centerHeight > 0 && state.adjacent && !state.overflow);
+          check(`${label} 顶底按钮可命中且热区至少36px`, state.buttons >= 8 && state.visible && state.hit && state.targets,
+            JSON.stringify(state));
+          check(`${label} 安全区声明与装饰层不拦截点击`, state.meta && state.decoration === 'none');
+        }
+        // 验证各事件确实重新读取视口，而不是仅首次写入。
+        const events = await evalJs(`(() => {
+          const results = [];
+          for (const [target, name] of [[visualViewport,'resize'], [visualViewport,'scroll'], [window,'resize'], [window,'orientationchange']]) {
+            document.documentElement.style.setProperty('--app-dvh', '1px');
+            target.dispatchEvent(new Event(name));
+            results.push(parseInt(document.documentElement.style.getPropertyValue('--app-dvh'), 10) === Math.floor(visualViewport.height));
+          }
+          return results;
+        })()`);
+        check('攉龙可视视口与窗口四种事件均刷新高度', events.length === 4 && events.every(Boolean));
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
+      }
     }
 
     // 3. 棋谱复盘页

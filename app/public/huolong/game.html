@@ -2,16 +2,16 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover">
   <title>攉龙 - 游戏中</title>
   <link rel="stylesheet" href="css/style.css">
   <link rel="stylesheet" href="css/game-table.css">
   <style>
     .game-table {
-      width: 100%; max-width: 100%; min-height: 100vh; min-height: 100dvh;
+      width: 100%; max-width: 100%;
       overflow-x: hidden;
-      display: grid;
-      grid-template-rows: 80px 1fr auto;
+      display: flex;
+      flex-direction: column;
     }
 
     /* 顶部对家区 */
@@ -873,15 +873,8 @@
       font-size: 12px;
     }
 
-    /* 小屏幕：手牌支持多行展示，减少遮挡，同时允许整体轻微滚动 */
+    /* 小屏幕：手牌支持多行展示 */
     @media (max-width: 768px) {
-      .page-game {
-        overflow-y: auto;
-      }
-      .game-table {
-        grid-template-rows: auto 1fr auto;
-        min-height: 100dvh;
-      }
       .sound-toggle-btn,
       .game-settings-btn,
       .card-counter-btn {
@@ -1311,6 +1304,63 @@
     .exit-option-title { font-size: 14px; font-weight: 700; color: var(--gold-light, #f0d47e); }
     .exit-option-btn.is-danger .exit-option-title { color: #f87171; }
     .exit-option-desc { font-size: 12px; color: var(--text-dim, #94a3b8); line-height: 1.4; }
+
+    /* 可视视口是高度的唯一约束；安全区包含在 border-box 中。 */
+    html, body.page-game, .page-game .game-table {
+      box-sizing: border-box;
+      height: 100vh; height: 100dvh; height: var(--app-dvh, 100dvh);
+      max-height: 100vh; max-height: 100dvh; max-height: var(--app-dvh, 100dvh);
+      min-height: 0;
+      overflow: hidden;
+    }
+    .game-table > * { box-sizing: border-box; min-width: 0; }
+    .top-area, .bottom-area { flex: 0 0 auto; }
+    .top-area {
+      padding-top: calc(8px + env(safe-area-inset-top, 0px));
+      padding-left: max(6px, env(safe-area-inset-left, 0px));
+      padding-right: max(6px, env(safe-area-inset-right, 0px));
+    }
+    .center-row { flex: 1 1 auto; min-height: 0; overflow: hidden; position: relative; z-index: 0; }
+    .play-zone { min-width: 0; min-height: 0; overflow: hidden; }
+    .bottom-area {
+      position: relative; z-index: 2;
+      padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+      padding-left: max(6px, env(safe-area-inset-left, 0px));
+      padding-right: max(6px, env(safe-area-inset-right, 0px));
+    }
+    .page-game button { min-width: 36px; min-height: 36px; box-sizing: border-box; }
+    .game-controls { position: relative; z-index: 20; flex: 0 0 auto; }
+    .hand-container { z-index: 0; }
+    .game-table::before, .game-table::after,
+    .top-area::before, .top-area::after, .bottom-area::before, .bottom-area::after,
+    .play-zone::before, .play-zone::after { pointer-events: none; }
+    .sound-toggle-btn, .game-settings-btn, .card-counter-btn {
+      top: calc(6px + env(safe-area-inset-top, 0px));
+    }
+    .sound-toggle-btn { left: max(6px, env(safe-area-inset-left, 0px)); }
+    .game-settings-btn { left: calc(80px + env(safe-area-inset-left, 0px)); }
+    .card-counter-btn { right: max(6px, env(safe-area-inset-right, 0px)); }
+    @media (max-width: 1199px) {
+      .top-area { padding-top: calc(44px + env(safe-area-inset-top, 0px)); }
+      .center-row { grid-template-columns: 80px minmax(0, 1fr) 80px; }
+    }
+    @media (max-width: 820px) {
+      .center-row { grid-template-columns: 64px minmax(0, 1fr) 64px; }
+      .game-controls { flex-wrap: wrap; justify-content: center; gap: 6px; }
+    }
+    @media (max-height: 540px) {
+      .top-area { gap: 2px; padding-bottom: 2px; }
+      .top-cards .card-back { width: 24px; height: 32px; }
+      .bottom-area { min-height: 0; gap: 2px; padding-top: 2px; }
+      .hand-container { height: auto; min-height: 58px; flex-wrap: nowrap; }
+      .hand-container .card { height: 58px; width: 40px; }
+      .hand-container .card,
+      .hand-container .card:hover,
+      .hand-container .card.selected { margin: 0 -16px; }
+      .game-controls { margin-top: 0; gap: 4px; }
+      .game-center-panel { gap: 2px; }
+      .side-area { padding-top: 2px; padding-bottom: 2px; gap: 2px; }
+    }
   </style>
 </head>
 <body class="page-game">

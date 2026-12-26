@@ -48,32 +48,7 @@ const STAGE90_LEAD_TACTICS_WEIGHT = 0.25;
 
 // Stage 98 Wave 2 锁定默认开关（6 组 400 副真消融 + 3 种子 600 副终验；保留正收益且 p99Ms<=6.5ms 子开关）
 
-const DEFAULT_AI_FLAGS = Object.freeze({
-  tactics: true,
-  tacticsBottom: true,
-  tacticsBottomOptimizer: false,
-  tacticsBottomSafeGuard: false,
-  tacticsMultiFollowFix: true,
-  tacticsBid: true,
-  tacticsLeadThrow: false,
-  tacticsSmartLead: false,
-  tacticsSafeLead: false,
-  tacticsFollowRuff: true,
-  tacticsTempoGuard: false,
-  tacticsThreshold: false,
-  tacticsEndgameHeur: false,
-  bid: true,
-  bayesian: true,
-  equivTt: true,
-  endgamePimc: false,
-  fastEndgameSolver: true,
-  fastRolloutEngine: true,
-fastRolloutLeafValue:false,
-  fastBottomSearch: false,
-  midEndgameSearch: false,
-  midPimc: false,
-  pointDefense: false
-});
+const { DEFAULT_AI_FLAGS, ALL_OFF_AI_FLAGS, resolveStage90Flags } = require('./ai-flags');
 
 /**
  * V5 核心可调权重（默认值与 V5 硬编码完全一致，零行为漂移）。
@@ -515,89 +490,6 @@ function extractHistoryTricks(playedHistory) {
     }
   }
   return tricks;
-}
-
-
-function resolveStage90Flags(gs, options) {
-  // Stage 92 aiFlags 共享契约：{ tactics, bid, bayesian, equivTt, endgamePimc, midPimc }
-  // 优先级：aiFlags > 旧 options/gs enable* 开关 > DEFAULT_AI_FLAGS
-  const aiFlags = (options && options.aiFlags) || (gs && gs.aiFlags) || null;
-  // 审计修复②：领出侧旧 V2 递刀(+8)/V3 清主(+12) 与新 evaluateLeadTactics 概念重叠的消融开关；
-  // 默认 true 保持现状（不改默认行为）；s90 战术开启时可显式传 false 归零旧重叠项
-  const optL = options && options.legacyLeadBonus !== undefined ? options.legacyLeadBonus : undefined;
-  const gsL = gs && gs.legacyLeadBonus !== undefined ? gs.legacyLeadBonus : undefined;
-  const pick = (aiKey, legacyKey) => {
-    if (aiFlags && aiFlags[aiKey] !== undefined) return !!aiFlags[aiKey];
-    const o = options && options[legacyKey] !== undefined ? options[legacyKey] : undefined;
-    const g = gs && gs[legacyKey] !== undefined ? gs[legacyKey] : undefined;
-    if (o !== undefined) return !!o;
-    if (g !== undefined) return !!g;
-    return !!DEFAULT_AI_FLAGS[aiKey];
-  };
-  const enableTactics = pick('tactics', 'enableTactics');
-  const pickTacticsSub = (subKey) => {
-    if (aiFlags && aiFlags[subKey] !== undefined) return !!aiFlags[subKey];
-    return !!DEFAULT_AI_FLAGS[subKey];
-  };
-  const tacticsBottomOptimizer = (() => {
-    const hasAi = aiFlags && (aiFlags.tacticsBottomOptimizer !== undefined || aiFlags.tacticsBottomCombo !== undefined);
-    if (hasAi) return !!(aiFlags.tacticsBottomOptimizer || aiFlags.tacticsBottomCombo);
-    const hasOpt = options && (options.tacticsBottomOptimizer !== undefined || options.tacticsBottomCombo !== undefined);
-    if (hasOpt) return !!(options.tacticsBottomOptimizer || options.tacticsBottomCombo);
-    const hasGs = gs && (gs.tacticsBottomOptimizer !== undefined || gs.tacticsBottomCombo !== undefined);
-    if (hasGs) return !!(gs.tacticsBottomOptimizer || gs.tacticsBottomCombo);
-    return !!DEFAULT_AI_FLAGS.tacticsBottomOptimizer;
-  })();
-  const enableBid = pick('bid', 'enableBid');
-  const pointDefense = (() => {
-    if (aiFlags && aiFlags.pointDefense !== undefined) return !!aiFlags.pointDefense;
-    const o = options && options.pointDefense !== undefined
-      ? options.pointDefense
-      : (options && options.enablePointDefense !== undefined ? options.enablePointDefense : undefined);
-    const g = gs && gs.pointDefense !== undefined
-      ? gs.pointDefense
-      : (gs && gs.enablePointDefense !== undefined ? gs.enablePointDefense : undefined);
-    if (o !== undefined) return !!o;
-    if (g !== undefined) return !!g;
-    return !!DEFAULT_AI_FLAGS.pointDefense;
-  })();
-  return {
-    enableTactics,
-    tacticsBottom: pickTacticsSub('tacticsBottom'),
-    tacticsBottomOptimizer,
-    tacticsBottomSafeGuard: (() => {
-      if (aiFlags && aiFlags.tacticsBottomSafeGuard !== undefined) return !!aiFlags.tacticsBottomSafeGuard;
-      if (options && options.tacticsBottomSafeGuard !== undefined) return !!options.tacticsBottomSafeGuard;
-      if (gs && gs.tacticsBottomSafeGuard !== undefined) return !!gs.tacticsBottomSafeGuard;
-      return !!DEFAULT_AI_FLAGS.tacticsBottomSafeGuard;
-    })(),
-    tacticsMultiFollowFix: (() => {
-      if (aiFlags && aiFlags.tacticsMultiFollowFix !== undefined) return !!aiFlags.tacticsMultiFollowFix;
-      if (options && options.tacticsMultiFollowFix !== undefined) return !!options.tacticsMultiFollowFix;
-      if (gs && gs.tacticsMultiFollowFix !== undefined) return !!gs.tacticsMultiFollowFix;
-      return !!DEFAULT_AI_FLAGS.tacticsMultiFollowFix;
-    })(),
-    tacticsBid: pickTacticsSub('tacticsBid'),
-    tacticsLeadThrow: pickTacticsSub('tacticsLeadThrow'),
-    tacticsSmartLead: pickTacticsSub('tacticsSmartLead'),
-    tacticsSafeLead: pickTacticsSub('tacticsSafeLead'),
-    tacticsFollowRuff: pickTacticsSub('tacticsFollowRuff'),
-    tacticsTempoGuard: pickTacticsSub('tacticsTempoGuard'),
-    tacticsThreshold: pickTacticsSub('tacticsThreshold'),
-    tacticsEndgameHeur: pickTacticsSub('tacticsEndgameHeur'),
-    enablePimc: pick('endgamePimc', 'enablePimc'),
-    fastEndgameSolver: pick('fastEndgameSolver', 'enableFastEndgameSolver'),
-    fastRolloutEngine: pick('fastRolloutEngine', 'enableFastRolloutEngine'),
-  fastRolloutLeafValue:pick('fastRolloutLeafValue'),
-    fastBottomSearch: pick('fastBottomSearch'),
-    midEndgameSearch: pick('midEndgameSearch'),
-    legacyLeadBonus: optL !== undefined ? !!optL : (gsL !== undefined ? !!gsL : true),
-    enableBayesian: pick('bayesian', 'enableBayesian'),
-    enableEquivTt: pick('equivTt', 'enableEquivTt'),
-    enableMidPimc: pick('midPimc', 'enableMidPimc'),
-    pointDefense,
-    enableBid
-  };
 }
 
 
@@ -1193,6 +1085,7 @@ function mergeBeliefIntoMemory(memory, belief) {
 module.exports = {
   ALGO_REGISTRY,
   DEFAULT_AI_FLAGS,
+  ALL_OFF_AI_FLAGS,
   DEFAULT_V5_WEIGHTS,
   LAST_TRICK_BOTTOM_MULT,
   LOOKAHEAD_TRICKS,

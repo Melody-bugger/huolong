@@ -2,6 +2,19 @@ const SITE_TOKEN_KEY = 'site_token';
 const SITE_TOKEN_PERSIST_KEY = 'site_token_persist';
 const SITE_USER_PERSIST_KEY = 'site_user_persist';
 
+// 浏览器地址栏、软键盘与旋转均可能改变实际可见高度。
+function syncAppViewportHeight() {
+  const height = Math.floor(window.visualViewport ? window.visualViewport.height : window.innerHeight);
+  if (height > 0) document.documentElement.style.setProperty('--app-dvh', `${height}px`);
+}
+syncAppViewportHeight();
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncAppViewportHeight, { passive: true });
+  window.visualViewport.addEventListener('scroll', syncAppViewportHeight, { passive: true });
+}
+window.addEventListener('resize', syncAppViewportHeight, { passive: true });
+window.addEventListener('orientationchange', syncAppViewportHeight, { passive: true });
+
 let _siteNotifTimer = null;
 function showNotification(msg, type = 'info', duration = 3000) {
   const el = document.getElementById('notification');
