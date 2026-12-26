@@ -1,8 +1,5 @@
-// 1A.0: runPimcRollout(topEvaluated,player,gs,memory,situation,remainingActors,options={})
-// Return: {worldsUsed, scores:Map<item,{totalValue,trick1Wins,scoreSum,count}>}, my-team positive, mean-centered in hint-ai.
-// Dedup: playedHistory vs roundPlays disjoint; card.id dedup prevents double count; never reads other seats' hands.
 'use strict';
-const fk = require('./fast-kernel');
+const fk=require('./fast-kernel');
 const POS = Object.freeze(['top', 'left', 'bottom', 'right']);
 const SUIT_MAP = Object.freeze({ spade: 0, heart: 1, diamond: 2, club: 3, TRUMP: 4, __main__: 4 });
 const FAST_ROLLOUT_CONFIG = Object.freeze({
@@ -142,89 +139,49 @@ if (cost < bc) { bc = cost; bw = m; ruff = rr; }
 }
 return (bw && (isLast || ruff || curPts >= 10 || (!isT[bw & 63] && effS[bw & 63] === leadSuit && maxPow(bw, pw) < 13) || (isT[bw & 63] && leadSuit === 4 && maxPow(bw, pw) < 7000))) ? bw : bd;
 }
-function runFastKernelRollout(topEvaluated, player, gs, belief, options) {
-if (!Array.isArray(topEvaluated) || !topEvaluated.length || !player || !gs) return null;
-const hand = player.hand;
-if (!Array.isArray(hand) || !hand.length) return null;
-const sp = getSeatPair(player, gs);
-if (sp < 0) return null;
-const mySeat = sp >>> 2, dealerSeat = sp & 3, decSide = dealerSeat & 1, mySide = mySeat & 1, myIsDef = mySide !== decSide;
-const current = parseTrick(gs);
-if (!current || current.length > 3) return null;
-const curLen = current.length, curLeader = curLen ? current[0].seat : mySeat;
-if (((curLeader + curLen) & 3) !== mySeat) return null;
-const leadLen = curLen ? current[0].cards.length : 0;
-for (let i = 0; i < curLen; i++) if (current[i].seat !== ((curLeader + i) & 3) || current[i].cards.length !== leadLen) return null;
-const rank = gs.currentLevel != null ? gs.currentLevel : gs.trumpRank;
-const meta = fk.createKernelMeta(gs.trumpSuit, rank);
-const K = topEvaluated.length, opt = options || null;
-const cfg = FAST_ROLLOUT_CONFIG;
-const worlds = opt && Number.isInteger(opt.worlds) && opt.worlds > 0 ? opt.worlds : cfg.worlds;
-const maxTricks = opt && Number.isInteger(opt.maxRolloutTricks) && opt.maxRolloutTricks > 0 ? opt.maxRolloutTricks : cfg.maxRolloutTricks;
-const myCounts = new Uint8Array(54), unseenCounts = new Int16Array(54), unseenList = new Uint8Array(162);
-const wHands = [new Uint8Array(54), new Uint8Array(54), new Uint8Array(54), new Uint8Array(54)];
-const sHands = [new Uint8Array(54), new Uint8Array(54), new Uint8Array(54), new Uint8Array(54)];
-const wBottom = new Uint8Array(54), trickMoves = new Int32Array(4), curCodes = new Int32Array(3);
-const moveBuf = new Int32Array(256), voidMask = new Uint8Array(20);
-const needLen = new Int16Array(4), remNeed = new Int16Array(4), remCards = new Int16Array(4);
-const candMoves = new Int32Array(K), wCand = new Float64Array(K);
-const sumRel = new Float64Array(K), sumRelSq = new Float64Array(K);
-const scoreSums = new Float64Array(K), t1Wins = new Int32Array(K);
-for (let i = 0; i < K; i++) {
-const it = topEvaluated[i];
-const code = fk.cardsToMoveCode(it && it.cand ? it.cand.cards : (it ? it.cards : null));
-if (!code) return null;
-candMoves[i] = code;
-}
-unseenCounts.fill(3);
-const seenIds = new Map();
-let valid = true;
-const consume = (card, dedup) => {
-const id = fk.cardToId(card);
-if (id < 0 || id >= 54) { valid = false; return; }
-if (dedup && card.id !== undefined) {
-if (seenIds.has(card.id)) { if (seenIds.get(card.id) !== id) valid = false; return; }
-seenIds.set(card.id, id);
-}
-if (--unseenCounts[id] < 0) valid = false;
-};
-const hist = Array.isArray(gs.playedHistory) ? gs.playedHistory : (Array.isArray(gs.trickHistory) ? gs.trickHistory : null);
-if (hist) for (const e of hist) {
-if (!e) continue;
-if (Array.isArray(e.plays)) for (const p of e.plays) { if (p && Array.isArray(p.cards)) for (const c of p.cards) consume(c, true); }
-else if (Array.isArray(e.cards)) for (const c of e.cards) consume(c, true);
-} else if (Array.isArray(gs.playedCards)) for (const c of gs.playedCards) consume(c, true);
-for (let i = 0; i < curLen; i++) {
-for (const c of current[i].cards) consume(c, true);
-if (!(curCodes[i] = fk.cardsToMoveCode(current[i].cards))) return null;
-}
-for (const c of hand) { const id = fk.cardToId(c); if (id < 0 || id >= 54) return null; myCounts[id]++; consume(c, false); }
-let needBottom = 6;
-if (mySeat === dealerSeat) {
-const b = [gs.bottom, gs.visibleBottomCards, gs.bottomCards].find(a => Array.isArray(a) && a.length === 6);
-if (b) { for (const c of b) { const id = fk.cardToId(c); if (id < 0 || id >= 54) return null; wBottom[id]++; consume(c, false); } needBottom = 0; }
-}
-if (!valid) return null;
-let otherSum = 0;
-for (let s = 0; s < 4; s++) {
-if (s === mySeat) { needLen[s] = 0; continue; }
-let cnt = -1;
-if (gs.seatHandCounts && Number.isInteger(Number(gs.seatHandCounts[POS[s]]))) cnt = Number(gs.seatHandCounts[POS[s]]);
-else if (gs.handCounts) {
-const raw = Array.isArray(gs.handCounts) ? gs.handCounts[s] : gs.handCounts[POS[s]];
-if (raw !== undefined && Number.isInteger(Number(raw))) cnt = Number(raw);
-}
-if (cnt < 0) { cnt = hand.length; for (let i = 0; i < curLen; i++) if (current[i].seat === s) cnt -= leadLen; }
-if (cnt < 0) return null;
-needLen[s] = cnt; otherSum += cnt;
-}
-let unseenTotal = 0;
-for (let id = 0; id < 54; id++) {
-const c = unseenCounts[id];
-if (c < 0) return null;
-for (let k = 0; k < c; k++) unseenList[unseenTotal++] = id;
-}
-if (unseenTotal !== otherSum + needBottom) return null;
+function runFastKernelRollout(topEvaluated,player,gs,belief,options){
+if(!Array.isArray(topEvaluated)||!topEvaluated.length||!player||!gs)return null;
+const hand=player.hand;
+if(!Array.isArray(hand)||!hand.length)return null;
+const sp=getSeatPair(player,gs);
+if(sp<0)return null;
+const mySeat=sp>>>2,dealerSeat=sp&3,decSide=dealerSeat&1,mySide=mySeat&1,myIsDef=mySide!==decSide;
+const current=parseTrick(gs);
+if(!current||current.length>3)return null;
+const curLen=current.length,curLeader=curLen?current[0].seat:mySeat;
+if(((curLeader+curLen)&3)!==mySeat)return null;
+const leadLen=curLen?current[0].cards.length:0;
+for(let i=0;i<curLen;i++)if(current[i].seat!==((curLeader+i)&3)||current[i].cards.length!==leadLen)return null;
+const rank=gs.currentLevel!=null?gs.currentLevel:gs.trumpRank;
+const meta=fk.createKernelMeta(gs.trumpSuit,rank);
+const K=topEvaluated.length,opt=options||null,cfg=FAST_ROLLOUT_CONFIG;
+const useLv=!!(opt&&(opt.fastRolloutLeafValue||(opt.aiFlags&&opt.aiFlags.fastRolloutLeafValue)||(gs&&gs.aiFlags&&gs.aiFlags.fastRolloutLeafValue)));
+const lv=useLv?require('./rollout-leaf-value'):null,cPts=useLv?(meta.points||meta.cardPoints):null;
+const worlds=opt&&Number.isInteger(opt.worlds)&&opt.worlds>0?opt.worlds:cfg.worlds;
+const maxTricks=opt&&Number.isInteger(opt.maxRolloutTricks)&&opt.maxRolloutTricks>0?opt.maxRolloutTricks:cfg.maxRolloutTricks;
+const myCounts=new Uint8Array(54),unseenCounts=new Int16Array(54),unseenList=new Uint8Array(162);
+const wHands=[new Uint8Array(54),new Uint8Array(54),new Uint8Array(54),new Uint8Array(54)];
+const sHands=[new Uint8Array(54),new Uint8Array(54),new Uint8Array(54),new Uint8Array(54)];
+const wBottom=new Uint8Array(54),trickMoves=new Int32Array(4),curCodes=new Int32Array(3);
+const moveBuf=new Int32Array(256),voidMask=new Uint8Array(20);
+const needLen=new Int16Array(4),remNeed=new Int16Array(4),remCards=new Int16Array(4);
+const candMoves=new Int32Array(K),wCand=new Float64Array(K),sumRel=new Float64Array(K),sumRelSq=new Float64Array(K),scoreSums=new Float64Array(K),t1Wins=new Int32Array(K);
+for(let i=0;i<K;i++){const it=topEvaluated[i],code=fk.cardsToMoveCode(it&&it.cand?it.cand.cards:(it?it.cards:null));if(!code)return null;candMoves[i]=code;}
+unseenCounts.fill(3);const seenIds=new Map();let valid=true;
+const consume=(card,dedup)=>{const id=fk.cardToId(card);if(id<0||id>=54){valid=false;return;}if(dedup&&card.id!==undefined){if(seenIds.has(card.id)){if(seenIds.get(card.id)!==id)valid=false;return;}seenIds.set(card.id,id);}if(--unseenCounts[id]<0)valid=false;};
+const hist=Array.isArray(gs.playedHistory)?gs.playedHistory:(Array.isArray(gs.trickHistory)?gs.trickHistory:null);
+if(hist)for(const e of hist){if(!e)continue;if(Array.isArray(e.plays))for(const p of e.plays){if(p&&Array.isArray(p.cards))for(const c of p.cards)consume(c,true);}else if(Array.isArray(e.cards))for(const c of e.cards)consume(c,true);}
+else if(Array.isArray(gs.playedCards))for(const c of gs.playedCards)consume(c,true);
+for(let i=0;i<curLen;i++){for(const c of current[i].cards)consume(c,true);if(!(curCodes[i]=fk.cardsToMoveCode(current[i].cards)))return null;}
+for(const c of hand){const id=fk.cardToId(c);if(id<0||id>=54)return null;myCounts[id]++;consume(c,false);}
+let needBottom=6;
+if(mySeat===dealerSeat){const b=[gs.bottom,gs.visibleBottomCards,gs.bottomCards].find(a=>Array.isArray(a)&&a.length===6);if(b){for(const c of b){const id=fk.cardToId(c);if(id<0||id>=54)return null;wBottom[id]++;consume(c,false);}needBottom=0;}}
+if(!valid)return null;
+let otherSum=0;
+for(let s=0;s<4;s++){if(s===mySeat){needLen[s]=0;continue;}let cnt=-1;if(gs.seatHandCounts&&Number.isInteger(Number(gs.seatHandCounts[POS[s]])))cnt=Number(gs.seatHandCounts[POS[s]]);else if(gs.handCounts){const raw=Array.isArray(gs.handCounts)?gs.handCounts[s]:gs.handCounts[POS[s]];if(raw!==undefined&&Number.isInteger(Number(raw)))cnt=Number(raw);}if(cnt<0){cnt=hand.length;for(let i=0;i<curLen;i++)if(current[i].seat===s)cnt-=leadLen;}if(cnt<0)return null;needLen[s]=cnt;otherSum+=cnt;}
+let unseenTotal=0;
+for(let id=0;id<54;id++){const c=unseenCounts[id];if(c<0)return null;for(let k=0;k<c;k++)unseenList[unseenTotal++]=id;}
+if(unseenTotal!==otherSum+needBottom)return null;
 fillVoids(belief, voidMask);
 let seed = fnv(fnv(fnv(fnv(2166136261, mySeat), dealerSeat), curLen), unseenTotal);
 for (let id = 0; id < 54; id++) if (myCounts[id]) seed = fnv(fnv(seed, id), myCounts[id]);
@@ -264,7 +221,8 @@ if (!placed) { wBottom[cid]++; remB--; }
 } else if (remB > 0) { wBottom[cid]++; remB--; }
 else for (let s = 0; s < 4; s++) if (remNeed[s] > 0) { wHands[s][cid]++; remNeed[s]--; break; }
 }
-let wSum = 0;
+let wSum = 0,startRem=0;
+if(useLv){for(let i=0;i<curLen;i++)startRem+=fk.movePoints(curCodes[i]);for(let id=0;id<54;id++){const p=cPts[id];if(p)startRem+=p*(wHands[0][id]+wHands[1][id]+wHands[2][id]+wHands[3][id]+wBottom[id]);}}
 for (let ci = 0; ci < K; ci++) {
 const cm = candMoves[ci];
 for (let s = 0; s < 4; s++) { sHands[s].set(wHands[s]); remCards[s] = s === mySeat ? hand.length : needLen[s]; }
@@ -302,21 +260,14 @@ winMove = trickMoves[(winner - lead) & 3]; tc++;
 if (remCards[mySeat] === 0) { defPts += fk.computeBottomBonus(winMove, wBottom, winDef, meta); reached = true; break; }
 }
 const gain = myIsDef ? defPts : -defPts;
-let raw = gain;
-if (!reached) {
-let md = 0, td = 0, ad = 0;
-for (let s = 0; s < 4; s++) {
-const sg = ((s & 1) === mySide) ? 1 : -1, h = sHands[s];
-for (let id = 0; id < 54; id++) {
-const cnt = h[id];
-if (!cnt) continue;
-if (isTrump[id]) { if (power[id] >= 7000) md += sg * cnt; else td += sg * cnt; }
-else if ((id % 13) === 12) ad += sg * cnt;
+let raw=gain;
+if(useLv){const td=defPts+(reached?0:lv.predictFutureDefPts(sHands,wBottom,winner,remCards[winner],decSide,meta)),adv=td-0.5*startRem;raw=myIsDef?adv:-adv;}
+else if(!reached){
+let md=0,td=0,ad=0;
+for(let s=0;s<4;s++){const sg=((s&1)===mySide)?1:-1,h=sHands[s];for(let id=0;id<54;id++){const cnt=h[id];if(!cnt)continue;if(isTrump[id]){if(power[id]>=7000)md+=sg*cnt;else td+=sg*cnt;}else if((id%13)===12)ad+=sg*cnt;}}
+raw+=md*rMW+td*rTW+ad*rAW;
 }
-}
-raw += md * rMW + td * rTW + ad * rAW;
-}
-if (raw > clip) raw = clip; else if (raw < -clip) raw = -clip;
+if(raw>clip)raw=clip;else if(raw<-clip)raw=-clip;
 wCand[ci] = raw; wSum += raw; scoreSums[ci] += gain;
 if (t1Won) t1Wins[ci]++;
 }
@@ -324,10 +275,10 @@ const wMean = wSum / K;
 gMeanSum += wMean;
 for (let ci = 0; ci < K; ci++) { const rel = wCand[ci] - wMean; sumRel[ci] += rel; sumRelSq[ci] += rel * rel; }
 }
-const gMean = gMeanSum / worlds, scores = new Map();
-for (let i = 0; i < K; i++) {
-const avg = computeShrunkScore(gMean, sumRel[i], sumRelSq[i], worlds, cfg);
-scores.set(topEvaluated[i], { totalValue: avg * worlds, trick1Wins: t1Wins[i], scoreSum: scoreSums[i], count: worlds });
+const gMean=gMeanSum/worlds,scores=new Map(),oCfg=useLv?{...cfg,outputScale:lv.LEAF_VALUE_CONFIG.leafOutputScale}:cfg;
+for(let i=0;i<K;i++){
+const avg=computeShrunkScore(gMean,sumRel[i],sumRelSq[i],worlds,oCfg);
+scores.set(topEvaluated[i],{totalValue:avg*worlds,trick1Wins:t1Wins[i],scoreSum:scoreSums[i],count:worlds});
 }
 return { worldsUsed: worlds, scores };
 }

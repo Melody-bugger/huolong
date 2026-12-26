@@ -64,6 +64,8 @@ const STAGE116_HOLDOUT_SEEDS = Object.freeze([20270119, 20270120]);
 const STAGE117_HOLDOUT_SEEDS = Object.freeze([20270121, 20270122]);
 // Stage118 opened once; tacticsTempoGuard kept false (overallDelta=-1.235) and permanently sealed.
 const STAGE118_HOLDOUT_SEEDS = Object.freeze([20270123, 20270124]);
+// Stage119 opened once; fastRolloutLeafValue kept false (overallDelta=-0.89) and permanently sealed.
+const STAGE119_HOLDOUT_SEEDS = Object.freeze([20270125, 20270126]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
@@ -78,7 +80,8 @@ const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...STAGE115_HOLDOUT_SEEDS,
   ...STAGE116_HOLDOUT_SEEDS,
   ...STAGE117_HOLDOUT_SEEDS,
-  ...STAGE118_HOLDOUT_SEEDS
+  ...STAGE118_HOLDOUT_SEEDS,
+  ...STAGE119_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -239,10 +242,12 @@ if (!isMainThread) {
   const { MID_ENDGAME_CONFIG } = require('../games/huolong/ai/mid-endgame-search');
   const { FAST_BOTTOM_CONFIG } = require('../games/huolong/ai/fast-bottom-search');
   const { TEMPO_GUARD_CONFIG } = require('../games/huolong/ai/tactics-tempo-guard');
+  const { LEAF_VALUE_CONFIG } = require('../games/huolong/ai/rollout-leaf-value');
 
   const EVAL_FLAG_MAP = Object.freeze({
     fastEndgameSolver: 'fastEndgameSolver',
     fastRolloutEngine: 'fastRolloutEngine',
+    fastRolloutLeafValue: 'fastRolloutLeafValue',
     fastBottomSearch: 'fastBottomSearch',
     midEndgameSearch: 'midEndgameSearch',
     tacticsTempoGuard: 'tacticsTempoGuard',
@@ -270,6 +275,7 @@ if (!isMainThread) {
   const KEY_SOURCE_FILES = Object.freeze([
     'app/games/huolong/ai/fast-endgame-solver.js',
     'app/games/huolong/ai/fast-rollout.js',
+    'app/games/huolong/ai/rollout-leaf-value.js',
     'app/games/huolong/ai/fast-bottom-search.js',
     'app/games/huolong/ai/mid-endgame-search.js',
     'app/games/huolong/ai/tactics-tempo-guard.js',
@@ -330,6 +336,7 @@ if (!isMainThread) {
     return {
       fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
       fastRolloutEngine: DEFAULT_AI_FLAGS.fastRolloutEngine === true,
+      fastRolloutLeafValue: DEFAULT_AI_FLAGS.fastRolloutLeafValue === true,
       fastBottomSearch: DEFAULT_AI_FLAGS.fastBottomSearch === true,
       midEndgameSearch: DEFAULT_AI_FLAGS.midEndgameSearch === true,
       enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
@@ -1134,6 +1141,7 @@ if (!isMainThread) {
         ...(flagName === 'midEndgameSearch' ? { MID_ENDGAME_CONFIG: { ...MID_ENDGAME_CONFIG } } : {}),
         ...(flagName === 'fastBottomSearch' ? { FAST_BOTTOM_CONFIG: { ...FAST_BOTTOM_CONFIG } } : {}),
         ...(flagName === 'tacticsTempoGuard' ? { TEMPO_GUARD_CONFIG: { ...TEMPO_GUARD_CONFIG } } : {}),
+        ...(flagName === 'fastRolloutLeafValue' ? { LEAF_VALUE_CONFIG: { ...LEAF_VALUE_CONFIG } } : {}),
         evaluationClock: opts.evaluateFlag === 'fastEndgameSolver' ? 'fixed legacy Date.now; real hrtime timing; solver node budgets' : 'wall',
         lockedParams: { ...params },
         MULTI_FOLLOW_FIX_WEIGHTS: { ...MULTI_FOLLOW_FIX_WEIGHTS },

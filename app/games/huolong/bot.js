@@ -454,6 +454,7 @@ function buildPureHeuristicFlags(gs, options) {
     endgamePimc: false,
     fastEndgameSolver: false,
     fastRolloutEngine: false,
+    fastRolloutLeafValue: false,
     fastBottomSearch: false,
     midEndgameSearch: false,
     midPimc: false,
