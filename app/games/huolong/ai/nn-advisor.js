@@ -26,6 +26,17 @@ const NN_ADVISOR_V2_CONFIG = Object.freeze({
   outputUnitScale: 20.0
 });
 
+const NN_ADVISOR_V3_CONFIG = Object.freeze({
+  minHandCards: 4,
+  maxHandCards: 39,
+  nnWeight: 0.8,
+  maxDeltaClip: 14.0,
+  minSpreadThreshold: 0.05,
+  leadScale: 0.5,
+  followScale: 1.0,
+  outputUnitScale: 20.0
+});
+
 function extractCards(item) {
   if (Array.isArray(item)) return item;
   if (item && Array.isArray(item.cards)) return item.cards;
@@ -36,9 +47,17 @@ function extractCards(item) {
 function scoreCandidatesRawQ(gs, mySeat, hand, candidates, belief, meta, opts) {
   if (!gs || !Array.isArray(hand) || !Array.isArray(candidates) || !candidates.length) return null;
   const m = meta || fk.createKernelMeta(gs.trumpSuit, gs.currentLevel != null ? gs.currentLevel : gs.trumpRank);
-  const useV2 = !!(opts && opts.useV2 === true);
-  const model = useV2 ? nnMlp.loadFrozenModelV2() : nnMlp.loadFrozenModel();
-  const outputScale = useV2 ? NN_ADVISOR_V2_CONFIG.outputUnitScale : 100.0;
+  const useV3 = !!(opts && opts.useV3 === true);
+  const useV2 = !useV3 && !!(opts && opts.useV2 === true);
+  let model;
+  if (useV3) {
+    const cur = Array.isArray(gs.currentTrick) ? gs.currentTrick : (Array.isArray(gs.roundPlays) ? gs.roundPlays : []);
+    const v3 = nnMlp.loadFrozenModelV3();
+    model = cur.length === 0 ? v3.lead : v3.follow;
+  } else {
+    model = useV2 ? nnMlp.loadFrozenModelV2() : nnMlp.loadFrozenModel();
+  }
+  const outputScale = useV3 ? NN_ADVISOR_V3_CONFIG.outputUnitScale : (useV2 ? NN_ADVISOR_V2_CONFIG.outputUnitScale : 100.0);
   const stateVec = new Float32Array(nnFeatures.NN_STATE_DIM);
   const actionVec = new Float32Array(nnFeatures.NN_ACTION_DIM);
   const stateHidden = new Float32Array(nnMlp.H1_DIM);
@@ -59,13 +78,14 @@ function scoreCandidatesRawQ(gs, mySeat, hand, candidates, belief, meta, opts) {
 }
 
 function computeNnAdvisorDeltas(gs, mySeat, hand, candidates, belief, meta, flags) {
-  const useV2 = !!(flags && flags.nnAdvisorV2);
-  const C = useV2 ? NN_ADVISOR_V2_CONFIG : NN_ADVISOR_CONFIG;
-  if (!flags || !flags.tactics || !(flags.nnAdvisor || useV2)) return null;
+  const useV3 = !!(flags && flags.nnAdvisorV3);
+  const useV2 = !useV3 && !!(flags && flags.nnAdvisorV2);
+  const C = useV3 ? NN_ADVISOR_V3_CONFIG : (useV2 ? NN_ADVISOR_V2_CONFIG : NN_ADVISOR_CONFIG);
+  if (!flags || !flags.tactics || !(flags.nnAdvisor || useV2 || useV3)) return null;
   if (!gs || !Array.isArray(hand) || !Array.isArray(candidates) || candidates.length < 2) return null;
   if (hand.length < C.minHandCards || hand.length > C.maxHandCards) return null;
   try {
-    const rawQ = scoreCandidatesRawQ(gs, mySeat, hand, candidates, belief, meta, useV2 ? { useV2: true } : undefined);
+    const rawQ = scoreCandidatesRawQ(gs, mySeat, hand, candidates, belief, meta, useV3 ? { useV3: true } : (useV2 ? { useV2: true } : undefined));
     if (!rawQ) return null;
     const n = rawQ.length;
     let sum = 0;
@@ -98,6 +118,7 @@ function computeNnAdvisorDeltas(gs, mySeat, hand, candidates, belief, meta, flag
 module.exports = {
   NN_ADVISOR_CONFIG,
   NN_ADVISOR_V2_CONFIG,
+  NN_ADVISOR_V3_CONFIG,
   scoreCandidatesRawQ,
   computeNnAdvisorDeltas
 };

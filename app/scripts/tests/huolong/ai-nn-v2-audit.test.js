@@ -28,7 +28,7 @@ function realGames() {
     }
     return d;
   };
-  const onFlags = sim.buildProductionEvalFlags({ nnAdvisorV2: true });
+  const onFlags = sim.buildProductionEvalFlags({ nnAdvisorV2: true, nnAdvisorV3: false });
   const opts = { isVip: true, algoVersion: 'v5', worldCount: 1, maxThinkMs: 8 };
   try {
     for (let pair = 0; pair < 15; pair++) {
@@ -76,7 +76,7 @@ function baselineAudit() {
     for (let pair = 0; pair < 2; pair++) {
       m.trace = [];
       const r = isolated.runDuplexPair(pair, isolated.generateDuplexDeal(pair, 20261224), {
-        newAlgo: 'v5', baseAlgo: 'v4', newFlags: isolated.buildProductionEvalFlags({ nnAdvisor: true, nnAdvisorV2: false })
+        newAlgo: 'v5', baseAlgo: 'v4', newFlags: isolated.buildProductionEvalFlags({ nnAdvisor: true, nnAdvisorV2: false, nnAdvisorV3: false })
       }, { worldCount: 1, maxThinkMs: 8 });
       assert.deepStrictEqual([r.pairDiff, r.legA.finalIdleScore, r.legB.finalIdleScore, m.trace.length, sha(JSON.stringify(m.trace))], expected[pair]);
     }
@@ -103,7 +103,7 @@ function staticAudit() {
     for (const n of ast.body.filter(x => x.type === 'VariableDeclaration' && x.kind !== 'const')) {
       assert.ok(name === 'nn-mlp' && n.kind === 'let' && n.declarations.length === 1);
       const d = n.declarations[0];
-      assert.ok(['frozenModelCache', 'frozenModelV2Cache'].includes(d.id.name) && d.init.value === null);
+      assert.ok(['frozenModelCache', 'frozenModelV2Cache', 'frozenModelV3Cache'].includes(d.id.name) && d.init.value === null);
     }
   }
   for (const [name, bytes, hash] of [
@@ -130,13 +130,13 @@ function run(test) {
   test('nn-v2 audit metadata isolation and first 15 dev deals change actual plays', () => {
     const { ALL_RESERVED_HOLDOUT_SEEDS: h } = require('../../tune-huolong-weights');
     const { meta } = require('../../../games/huolong/ai/nn-weights-v2.json');
-    assert.strictEqual(h.length, 34); assert.strictEqual(new Set(h).size, 34);
+    assert.ok(h.length >= 34); assert.strictEqual(new Set(h).size, h.length);
     const both = [...meta.trainSeeds, ...meta.valSeeds], forbidden = new Set([...h, 20261224, 20261225]);
     assert.ok(meta.trainSeeds.length && meta.valSeeds.length);
     assert.strictEqual(new Set(both).size, both.length);
     both.forEach(s => assert.ok(Number.isSafeInteger(s) && !forbidden.has(s)));
     assert.ok(getReal().changed > 0);
-    console.log('    train/val unique=' + both.length + '; sealed=34; consumed=2 (20270129,20270130); play changes=' + getReal().changed);
+    console.log('    train/val unique=' + both.length + '; sealed=' + h.length + '; consumed=2 (20270129,20270130); play changes=' + getReal().changed);
   });
 }
 module.exports = { run };

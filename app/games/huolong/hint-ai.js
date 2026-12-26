@@ -77,6 +77,7 @@ function computeVipHint(player, gs, options = {}) {
   const stage90Eval = {
     nnAdvisor: stage90Switches.nnAdvisor && stage90AlgoActive,
     nnAdvisorV2: stage90Switches.nnAdvisorV2 && stage90AlgoActive,
+    nnAdvisorV3: stage90Switches.nnAdvisorV3 && stage90AlgoActive,
     enableTactics: enableStage90Tactics,
     tacticsBottom: stage90Switches.tacticsBottom && stage90AlgoActive,
     tacticsBottomOptimizer: stage90Switches.tacticsBottomOptimizer && stage90AlgoActive,
@@ -196,8 +197,8 @@ function computeVipHint(player, gs, options = {}) {
       if (td !== 0) item.utility += td;
     }
   }
-  if (stage90Switches.enableTactics && (stage90Switches.nnAdvisor || stage90Switches.nnAdvisorV2) && stage90AlgoActive && hand.length >= 4 && evaluated.length >= 2) {
-    const deltas = nnAdvisorMod.computeNnAdvisorDeltas(gs, stage90Seats.mySeat, hand, evaluated, stage90Belief, null, { tactics: !!stage90Eval.enableTactics, nnAdvisor: !!(stage90Eval.enableTactics && stage90Eval.nnAdvisor), nnAdvisorV2: !!(stage90Eval.enableTactics && stage90Eval.nnAdvisorV2) });
+  if (stage90Switches.enableTactics && (stage90Switches.nnAdvisor || stage90Switches.nnAdvisorV2 || stage90Switches.nnAdvisorV3) && stage90AlgoActive && hand.length >= 4 && evaluated.length >= 2) {
+    const deltas = nnAdvisorMod.computeNnAdvisorDeltas(gs, stage90Seats.mySeat, hand, evaluated, stage90Belief, null, { tactics: !!stage90Eval.enableTactics, nnAdvisor: !!(stage90Eval.enableTactics && stage90Eval.nnAdvisor), nnAdvisorV2: !!(stage90Eval.enableTactics && stage90Eval.nnAdvisorV2), nnAdvisorV3: !!(stage90Eval.enableTactics && stage90Eval.nnAdvisorV3) });
     if (deltas) {
       for (let i = 0; i < evaluated.length; i++) evaluated[i].utility += deltas[i];
     }

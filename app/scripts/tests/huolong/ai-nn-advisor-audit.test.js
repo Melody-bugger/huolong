@@ -46,7 +46,7 @@ function auditRealGames() {
         const on = getHintCards(player, gs, opts);
         assert.ok(stats.calls - before <= 1, 'advisor called more than once per decision');
         const afterOn = stats.calls;
-        const off = getHintCards(player, gs, { ...opts, aiFlags: { ...gs.aiFlags, nnAdvisor: false, nnAdvisorV2: false } });
+        const off = getHintCards(player, gs, { ...opts, aiFlags: { ...gs.aiFlags, nnAdvisor: false, nnAdvisorV2: false, nnAdvisorV3: false } });
         assert.strictEqual(stats.calls, afterOn, 'off invoked advisor');
         stats.decisions++;
         if (!rules.validatePlay(player.hand, on.cardIds, gs).ok) stats.illegal++;
