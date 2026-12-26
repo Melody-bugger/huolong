@@ -8,6 +8,7 @@ const aiTactics = require('./ai-tactics');
 const aiPimc = require('./ai-pimc');
 const aiPointDefense = require('./ai/point-defense');
 const aiMultiFollowFix = require('./ai/multi-follow-fix');
+const aiTempoGuard = require('./ai/tactics-tempo-guard');
 const { solveFastEndgame } = require('./ai/fast-endgame-solver');
 const { solveMidEndgame } = require('./ai/mid-endgame-search');
 const { validateLead } = require('./rules');
@@ -84,6 +85,7 @@ function computeVipHint(player, gs, options = {}) {
     tacticsSmartLead,
     tacticsSafeLead,
     tacticsFollowRuff,
+    tacticsTempoGuard: stage90Switches.tacticsTempoGuard && stage90AlgoActive,
     tacticsThreshold,
     tacticsEndgameHeur,
     enablePimc: enableStage90Pimc,
@@ -180,6 +182,14 @@ function computeVipHint(player, gs, options = {}) {
         isHighRiskOpponentLead: mffLeadIsTrump || mffLeadCards.length >= 3 || (mffLeadCards.length === 2 && mffMaxRank >= 13)
       });
       if (delta !== 0) item.utility += delta;
+    }
+  }
+  if (stage90Switches.enableTactics && stage90Switches.tacticsTempoGuard && stage90AlgoActive && hand.length >= 7) {
+    const tempoCtx = aiTempoGuard.buildTempoContext(gs, stage90Seats.mySeat, hand, stage90Belief);
+    for (const item of evaluated) {
+      const pc = item.cand && item.cand.cards ? item.cand.cards : [];
+      const td = aiTempoGuard.evaluateTempoGuardDelta(pc, tempoCtx);
+      if (td !== 0) item.utility += td;
     }
   }
   evaluated.sort((a, b) => b.utility - a.utility);

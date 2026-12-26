@@ -62,6 +62,8 @@ const STAGE115_HOLDOUT_SEEDS = Object.freeze([20270117, 20270118]);
 const STAGE116_HOLDOUT_SEEDS = Object.freeze([20270119, 20270120]);
 // Stage117 opened once; fastBottomSearch kept false (overallDelta=-0.985) and permanently sealed.
 const STAGE117_HOLDOUT_SEEDS = Object.freeze([20270121, 20270122]);
+// Stage118 opened once; tacticsTempoGuard kept false (overallDelta=-1.235) and permanently sealed.
+const STAGE118_HOLDOUT_SEEDS = Object.freeze([20270123, 20270124]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
@@ -75,7 +77,8 @@ const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...STAGE114_HOLDOUT_SEEDS,
   ...STAGE115_HOLDOUT_SEEDS,
   ...STAGE116_HOLDOUT_SEEDS,
-  ...STAGE117_HOLDOUT_SEEDS
+  ...STAGE117_HOLDOUT_SEEDS,
+  ...STAGE118_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -235,12 +238,14 @@ if (!isMainThread) {
   const { FAST_ROLLOUT_CONFIG } = require('../games/huolong/ai/fast-rollout');
   const { MID_ENDGAME_CONFIG } = require('../games/huolong/ai/mid-endgame-search');
   const { FAST_BOTTOM_CONFIG } = require('../games/huolong/ai/fast-bottom-search');
+  const { TEMPO_GUARD_CONFIG } = require('../games/huolong/ai/tactics-tempo-guard');
 
   const EVAL_FLAG_MAP = Object.freeze({
     fastEndgameSolver: 'fastEndgameSolver',
     fastRolloutEngine: 'fastRolloutEngine',
     fastBottomSearch: 'fastBottomSearch',
     midEndgameSearch: 'midEndgameSearch',
+    tacticsTempoGuard: 'tacticsTempoGuard',
     tacticsBottomOptimizer: 'tacticsBottomOptimizer',
     tacticsBottomCombo: 'tacticsBottomOptimizer',
     tacticsBottomSafeGuard: 'tacticsBottomSafeGuard',
@@ -267,6 +272,7 @@ if (!isMainThread) {
     'app/games/huolong/ai/fast-rollout.js',
     'app/games/huolong/ai/fast-bottom-search.js',
     'app/games/huolong/ai/mid-endgame-search.js',
+    'app/games/huolong/ai/tactics-tempo-guard.js',
     'app/games/huolong/ai/follow-strategy.js',
     'app/games/huolong/ai/fast-kernel.js',
     'app/games/huolong/ai/multi-follow-fix.js',
@@ -334,6 +340,7 @@ if (!isMainThread) {
       tacticsBid: DEFAULT_AI_FLAGS.tacticsBid !== false,
       enableBid: DEFAULT_AI_FLAGS.bid !== false,
       tacticsFollowRuff: DEFAULT_AI_FLAGS.tacticsFollowRuff !== false,
+      tacticsTempoGuard: DEFAULT_AI_FLAGS.tacticsTempoGuard === true,
       tacticsSmartLead: DEFAULT_AI_FLAGS.tacticsSmartLead !== false,
       tacticsSafeLead: DEFAULT_AI_FLAGS.tacticsSafeLead !== false,
       enableBayesian: DEFAULT_AI_FLAGS.bayesian !== false,
@@ -1126,6 +1133,7 @@ if (!isMainThread) {
         ...(flagName === 'fastRolloutEngine' ? { FAST_ROLLOUT_CONFIG: { ...FAST_ROLLOUT_CONFIG } } : {}),
         ...(flagName === 'midEndgameSearch' ? { MID_ENDGAME_CONFIG: { ...MID_ENDGAME_CONFIG } } : {}),
         ...(flagName === 'fastBottomSearch' ? { FAST_BOTTOM_CONFIG: { ...FAST_BOTTOM_CONFIG } } : {}),
+        ...(flagName === 'tacticsTempoGuard' ? { TEMPO_GUARD_CONFIG: { ...TEMPO_GUARD_CONFIG } } : {}),
         evaluationClock: opts.evaluateFlag === 'fastEndgameSolver' ? 'fixed legacy Date.now; real hrtime timing; solver node budgets' : 'wall',
         lockedParams: { ...params },
         MULTI_FOLLOW_FIX_WEIGHTS: { ...MULTI_FOLLOW_FIX_WEIGHTS },
