@@ -971,12 +971,12 @@ async function main() {
       printMatchupRow(r);
     }
     const onlineDeals = Math.min(32, deals.length);
-    console.log(`\n--- 线上算力对照档位（${onlineDeals} 副牌） ---`);
-    const botOnlineRes = await runAlignedMatchup(onlineDeals, seed, 'v5', 'stage58', prodFlags, ALL_OFF_AI_FLAGS, workerCount, { worldCount: 10, maxThinkMs: 8 });
-    console.log('  [机器人 8ms/10世界]');
+    console.log(`\n--- 全员满血统一算力对照档位（${onlineDeals} 副牌，80ms/18世界，不区分机器人与 VIP） ---`);
+    const botOnlineRes = await runAlignedMatchup(onlineDeals, seed, 'v5', 'stage58', prodFlags, ALL_OFF_AI_FLAGS, workerCount, { worldCount: 18, maxThinkMs: 80 });
+    console.log('  [满血机器人档 80ms/18世界]');
     printMatchupRow(botOnlineRes);
-    const vipOnlineRes = await runAlignedMatchup(onlineDeals, seed, 'v5', 'stage58', prodFlags, ALL_OFF_AI_FLAGS, workerCount, { worldCount: 18, maxThinkMs: 18 });
-    console.log('  [VIP提示 18ms/18世界]');
+    const vipOnlineRes = await runAlignedMatchup(onlineDeals, seed, 'v5', 'stage58', prodFlags, ALL_OFF_AI_FLAGS, workerCount, { worldCount: 18, maxThinkMs: 80 });
+    console.log('  [满血VIP提示档 80ms/18世界]');
     printMatchupRow(vipOnlineRes);
     return { results, botOnlineRes, vipOnlineRes };
   };
@@ -1001,8 +1001,8 @@ async function main() {
         `预期 ${r.algoA} 复式场均净胜分高于 ${r.algoB}，实际为 ${r.avgDiff.toFixed(2)}`
       );
     }
-    assert(devRes.botOnlineRes.avgDiff > 0, `预期线上机器人档位(8ms/10) v5 高于 stage58，实际为 ${devRes.botOnlineRes.avgDiff.toFixed(2)}`);
-    assert(devRes.vipOnlineRes.avgDiff > 0, `预期线上VIP档位(18ms/18) v5 高于 stage58，实际为 ${devRes.vipOnlineRes.avgDiff.toFixed(2)}`);
+    assert(devRes.botOnlineRes.avgDiff > 0, `预期满血机器人档位(80ms/18) v5 高于 stage58，实际为 ${devRes.botOnlineRes.avgDiff.toFixed(2)}`);
+    assert(devRes.vipOnlineRes.avgDiff > 0, `预期满血VIP档位(80ms/18) v5 高于 stage58，实际为 ${devRes.vipOnlineRes.avgDiff.toFixed(2)}`);
     if (legacyMode) {
       console.log('✅ [--legacy] 全部历史版本及线上算力档位复式发牌对比检验通过：V5 > V4 > V4-p1 > V4-p0 > V3 > V2 > V1 > Stage58 > Basic！\n');
     } else {

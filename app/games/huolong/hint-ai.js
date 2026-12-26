@@ -10,6 +10,7 @@ const aiPointDefense = require('./ai/point-defense');
 const aiMultiFollowFix = require('./ai/multi-follow-fix');
 const aiTempoGuard = require('./ai/tactics-tempo-guard');
 const nnAdvisorMod = require('./ai/nn-advisor');
+const deepPriorMod = require('./ai/deep-prior-s129');
 const { evaluateDeepSearch } = require('./ai/deep-search-engine');
 const { evaluateDeepSearchV2 } = require('./ai/deep-search-v2');
 const { evaluateSmartSimV3 } = require('./ai/smart-sim-v3');
@@ -86,6 +87,7 @@ function computeVipHint(player, gs, options = {}) {
     deepSearchEngine: stage90Switches.deepSearchEngine && stage90AlgoActive,
     deepSearchV2: stage90Switches.deepSearchV2 && stage90AlgoActive,
     smartSimV3: stage90Switches.smartSimV3 && stage90AlgoActive,
+    deepPriorS129: stage90Switches.deepPriorS129 && stage90AlgoActive,
     deepSearchLeafValue: stage90Switches.deepSearchLeafValue && stage90AlgoActive,
     enableTactics: enableStage90Tactics,
     tacticsBottom: stage90Switches.tacticsBottom && stage90AlgoActive,
@@ -206,7 +208,20 @@ function computeVipHint(player, gs, options = {}) {
       if (td !== 0) item.utility += td;
     }
   }
-  if (stage90Switches.enableTactics && (stage90Switches.nnAdvisor || stage90Switches.nnAdvisorV2 || stage90Switches.nnAdvisorV3 || stage90Switches.deepNnAdvisor) && stage90AlgoActive && hand.length >= 4 && evaluated.length >= 2) {
+  if (stage90Switches.enableTactics && stage90Switches.deepPriorS129 && stage90AlgoActive && hand.length >= 4 && evaluated.length >= 2) {
+    const priorDeltas = deepPriorMod.scoreDeepPriorS129(gs, stage90Seats.mySeat, hand, evaluated, stage90Belief);
+    const isLeadPrior = !Array.isArray(gs.roundPlays) || gs.roundPlays.length === 0;
+    const rawBlendW = Number(deepPriorMod.DEEP_PRIOR_S129_CONFIG.blendV2FollowWeight);
+    const blendW = (!isLeadPrior && Number.isFinite(rawBlendW) && rawBlendW > 0) ? Math.min(1, rawBlendW) : 0;
+    const v2Deltas = blendW > 0
+      ? nnAdvisorMod.computeNnAdvisorDeltas(gs, stage90Seats.mySeat, hand, evaluated, stage90Belief, null, { tactics: !!stage90Eval.enableTactics, nnAdvisor: !!(stage90Eval.enableTactics && stage90Eval.nnAdvisor), nnAdvisorV2: !!(stage90Eval.enableTactics && stage90Eval.nnAdvisorV2), nnAdvisorV3: !!(stage90Eval.enableTactics && stage90Eval.nnAdvisorV3), deepNnAdvisor: !!(stage90Eval.enableTactics && stage90Eval.deepNnAdvisor) })
+      : null;
+    for (let i = 0; i < evaluated.length; i++) {
+      const pd = priorDeltas ? priorDeltas[i] : 0;
+      const vd = v2Deltas ? v2Deltas[i] : 0;
+      evaluated[i].utility += v2Deltas ? ((1 - blendW) * pd + blendW * vd) : pd;
+    }
+  } else if (stage90Switches.enableTactics && (stage90Switches.nnAdvisor || stage90Switches.nnAdvisorV2 || stage90Switches.nnAdvisorV3 || stage90Switches.deepNnAdvisor) && stage90AlgoActive && hand.length >= 4 && evaluated.length >= 2) {
     const deltas = nnAdvisorMod.computeNnAdvisorDeltas(gs, stage90Seats.mySeat, hand, evaluated, stage90Belief, null, { tactics: !!stage90Eval.enableTactics, nnAdvisor: !!(stage90Eval.enableTactics && stage90Eval.nnAdvisor), nnAdvisorV2: !!(stage90Eval.enableTactics && stage90Eval.nnAdvisorV2), nnAdvisorV3: !!(stage90Eval.enableTactics && stage90Eval.nnAdvisorV3), deepNnAdvisor: !!(stage90Eval.enableTactics && stage90Eval.deepNnAdvisor) });
     if (deltas) {
       for (let i = 0; i < evaluated.length; i++) evaluated[i].utility += deltas[i];

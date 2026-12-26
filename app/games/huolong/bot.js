@@ -488,6 +488,7 @@ function buildPureHeuristicFlags(gs, options) {
     deepBottomMaster: false,
     deepSearchV2: false,
     smartSimV3: false,
+    deepPriorS129: false,
     tactics: pick('tactics'),
     tacticsBottom: pick('tacticsBottom'),
     tacticsBottomOptimizer: (base.tacticsBottomOptimizer !== undefined || base.tacticsBottomCombo !== undefined)

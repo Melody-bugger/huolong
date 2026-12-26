@@ -48,6 +48,7 @@ const ALL_OFF_AI_FLAGS = Object.freeze({
   deepBottomMaster: false,
   deepSearchV2: false,
   smartSimV3: false,
+  deepPriorS129: false,
   enableTactics: false,
   tacticsBottom: false,
   tacticsBottomOptimizer: false,
@@ -88,6 +89,7 @@ function buildProductionEvalFlags(overrides = {}) {
     deepBottomMaster: DEFAULT_AI_FLAGS.deepBottomMaster === true,
     deepSearchV2: DEFAULT_AI_FLAGS.deepSearchV2 === true,
     smartSimV3: DEFAULT_AI_FLAGS.smartSimV3 === true,
+    deepPriorS129: DEFAULT_AI_FLAGS.deepPriorS129 === true,
     fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
     fastRolloutEngine: DEFAULT_AI_FLAGS.fastRolloutEngine === true,
     fastRolloutLeafValue: DEFAULT_AI_FLAGS.fastRolloutLeafValue === true,
@@ -353,6 +355,7 @@ function callAlgoHint(algo, player, gs, hintOpts) {
   if (hintOpts.deepBottomMaster !== undefined) opts.deepBottomMaster = hintOpts.deepBottomMaster;
   if (hintOpts.deepSearchV2 !== undefined) opts.deepSearchV2 = hintOpts.deepSearchV2;
   if (hintOpts.smartSimV3 !== undefined) opts.smartSimV3 = hintOpts.smartSimV3;
+  if (hintOpts.deepPriorS129 !== undefined) opts.deepPriorS129 = hintOpts.deepPriorS129;
   if (hintOpts.aiFlags !== undefined) opts.aiFlags = hintOpts.aiFlags;
   if (hintOpts.enablePimc !== undefined) opts.enablePimc = hintOpts.enablePimc;
   if (hintOpts.enableBayesian !== undefined) opts.enableBayesian = hintOpts.enableBayesian;
@@ -719,6 +722,7 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
       deepBottomMaster: flags.deepBottomMaster === true,
       deepSearchV2: flags.deepSearchV2 === true,
       smartSimV3: flags.smartSimV3 === true,
+      deepPriorS129: flags.deepPriorS129 === true,
       fastEndgameSolver: flags.fastEndgameSolver === true,
       fastRolloutEngine: flags.fastRolloutEngine === true,
       fastRolloutLeafValue: flags.fastRolloutLeafValue === true,
@@ -947,6 +951,7 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
       deepBottomMaster: flags.deepBottomMaster,
       deepSearchV2: flags.deepSearchV2,
       smartSimV3: flags.smartSimV3,
+      deepPriorS129: flags.deepPriorS129,
       aiFlags: gs.aiFlags,
       enablePimc: flags.enablePimc,
       enableBayesian: flags.enableBayesian,
