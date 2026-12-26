@@ -53,6 +53,7 @@ const ALL_OFF_AI_FLAGS = Object.freeze({
   tacticsEndgameHeur: false,
   enablePimc: false,
   fastEndgameSolver: false,
+  fastRolloutEngine: false,
   enableBayesian: false,
   enableEquivTt: false,
   enableMidPimc: false,
@@ -66,6 +67,7 @@ const ALL_OFF_AI_FLAGS = Object.freeze({
 function buildProductionEvalFlags(overrides = {}) {
   return {
     fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
+    fastRolloutEngine: DEFAULT_AI_FLAGS.fastRolloutEngine === true,
     enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
     tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
     tacticsBottomOptimizer: DEFAULT_AI_FLAGS.tacticsBottomOptimizer !== false,
@@ -673,6 +675,7 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
     legacyLeadBonus: flags.legacyLeadBonus !== false,
     aiFlags: {
       fastEndgameSolver: flags.fastEndgameSolver === true,
+      fastRolloutEngine: flags.fastRolloutEngine === true,
       tactics: flags.enableTactics !== false,
       tacticsBottom: flags.tacticsBottom !== undefined ? !!flags.tacticsBottom : (flags.enableTactics !== false),
       tacticsBottomOptimizer: (flags.tacticsBottomOptimizer !== undefined || flags.tacticsBottomCombo !== undefined)

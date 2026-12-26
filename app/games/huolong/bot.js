@@ -450,6 +450,7 @@ function buildPureHeuristicFlags(gs, options) {
     equivTt: pick('equivTt'),
     endgamePimc: false,
     fastEndgameSolver: false,
+    fastRolloutEngine: false,
     midPimc: false,
     pointDefense: pick('pointDefense')
   };

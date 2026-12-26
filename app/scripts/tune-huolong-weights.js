@@ -54,6 +54,8 @@ const STAGE108_HOLDOUT_SEEDS = Object.freeze([20270109, 20270110]);
 const STAGE111_HOLDOUT_SEEDS = Object.freeze([20270111, 20270112]);
 // Stage112 completed once; never reopen these evaluation seeds.
 const STAGE112_HOLDOUT_SEEDS = Object.freeze([20270113, 20270114]);
+// Stage114 opened once; permanently sealed after its per-seed gate miss (20270116: -0.59 < -0.50).
+const STAGE114_HOLDOUT_SEEDS = Object.freeze([20270115, 20270116]);
 const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...WAVE1_HOLDOUT_SEEDS,
   ...STAGE101_HOLDOUT_SEEDS,
@@ -63,7 +65,8 @@ const ALL_RESERVED_HOLDOUT_SEEDS = Object.freeze([
   ...STAGE106_HOLDOUT_SEEDS,
   ...STAGE108_HOLDOUT_SEEDS,
   ...STAGE111_HOLDOUT_SEEDS,
-  ...STAGE112_HOLDOUT_SEEDS
+  ...STAGE112_HOLDOUT_SEEDS,
+  ...STAGE114_HOLDOUT_SEEDS
 ]);
 const STAGE102_THRESHOLDS = Object.freeze({
   overallDeltaMin: 0.15,
@@ -220,9 +223,11 @@ if (!isMainThread) {
   const { BOTTOM_GUARD_WEIGHTS } = require('../games/huolong/ai/bottom-guard');
   const { MULTI_FOLLOW_FIX_WEIGHTS } = require('../games/huolong/ai/multi-follow-fix');
   const { FAST_ENDGAME_CONFIG } = require('../games/huolong/ai/fast-endgame-solver');
+  const { FAST_ROLLOUT_CONFIG } = require('../games/huolong/ai/fast-rollout');
 
   const EVAL_FLAG_MAP = Object.freeze({
     fastEndgameSolver: 'fastEndgameSolver',
+    fastRolloutEngine: 'fastRolloutEngine',
     tacticsBottomOptimizer: 'tacticsBottomOptimizer',
     tacticsBottomCombo: 'tacticsBottomOptimizer',
     tacticsBottomSafeGuard: 'tacticsBottomSafeGuard',
@@ -301,6 +306,7 @@ if (!isMainThread) {
   function buildEvalFlags(overrides = {}) {
     return {
       fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
+      fastRolloutEngine: DEFAULT_AI_FLAGS.fastRolloutEngine === true,
       enableTactics: DEFAULT_AI_FLAGS.tactics !== false,
       tacticsBottom: DEFAULT_AI_FLAGS.tacticsBottom !== false,
       tacticsBottomOptimizer: DEFAULT_AI_FLAGS.tacticsBottomOptimizer !== false,
@@ -1088,6 +1094,7 @@ if (!isMainThread) {
       maxMs: opts.maxMs,
       weightsSnapshot: {
         FAST_ENDGAME_CONFIG: { ...FAST_ENDGAME_CONFIG, liveMaxTimeMs: 'Infinity' },
+        ...(flagName === 'fastRolloutEngine' ? { FAST_ROLLOUT_CONFIG: { ...FAST_ROLLOUT_CONFIG } } : {}),
         evaluationClock: opts.evaluateFlag === 'fastEndgameSolver' ? 'fixed legacy Date.now; real hrtime timing; solver node budgets' : 'wall',
         lockedParams: { ...params },
         MULTI_FOLLOW_FIX_WEIGHTS: { ...MULTI_FOLLOW_FIX_WEIGHTS },

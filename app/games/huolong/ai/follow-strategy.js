@@ -10,7 +10,7 @@ const {
   validateLead
 } = require('../rules');
 const { extractStateFeatures, predictValue, loadValueModel } = require('../value-net');
-const { DEFAULT_V5_WEIGHTS, LOOKAHEAD_TRICKS, MAX_THINK_MS, SEAT_TURN_ORDER, WORLD_COUNT, buildRemainingCardTracker, canBeatWinner, clamp, createSeededRng, evaluateTerminalPayoff, extractHistoryTricks, findCurrentRoundWinner, getAlgoFlags, getBucket, getPartnerPos, getRemainingActors, getStage90Seats, groupIdenticalCards, hashPublicState, inferVoidSuits, isCardHighProtect, isPartnerPos, listSameTypeCandidates, pickWeightedIndex, removeCardsFromHand, resolveAlgoVersion } = require('./card-utils.js');
+const { DEFAULT_V5_WEIGHTS, LOOKAHEAD_TRICKS, MAX_THINK_MS, SEAT_TURN_ORDER, WORLD_COUNT, buildRemainingCardTracker, canBeatWinner, clamp, createSeededRng, evaluateTerminalPayoff, extractHistoryTricks, findCurrentRoundWinner, getAlgoFlags, getBucket, getPartnerPos, getRemainingActors, getStage90Seats, groupIdenticalCards, hashPublicState, inferVoidSuits, isCardHighProtect, isPartnerPos, listSameTypeCandidates, pickWeightedIndex, removeCardsFromHand, resolveAlgoVersion, resolveStage90Flags } = require('./card-utils.js');
 
 // Same max and empty-array result as rules; avoid map/spread in rollout comparisons.
 function getPlayPower(cards, trumpSuit, currentLevel) {
@@ -822,6 +822,10 @@ function selectRolloutCandidates(evaluated, player, memory, gs, maxCount) {
  */
 
 function runPimcRollout(topEvaluated, player, gs, memory, situation, remainingActors, options = {}) {
+  if (resolveStage90Flags(gs, options).fastRolloutEngine) {
+    const _r = require('./fast-rollout').runFastKernelRollout(topEvaluated, player, gs, memory, options);
+    if (_r) return _r;
+  }
   if (topEvaluated.length <= 1 || memory.unknownCards.length === 0) {
     return { worldsUsed: 0, scores: new Map() };
   }
