@@ -3,7 +3,7 @@
 const DEFAULT_AI_FLAGS = Object.freeze({
   nnAdvisor: true,
   nnAdvisorV2: true,
-  nnAdvisorV3: true,
+  nnAdvisorV3: false,
   tactics: true,
   tacticsBottom: true,
   tacticsBottomOptimizer: false,

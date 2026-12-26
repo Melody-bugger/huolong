@@ -50,7 +50,7 @@ function baselineAudit(){
   ];
   assert.strictEqual(flags.DEFAULT_AI_FLAGS.nnAdvisor,true);
   assert.strictEqual(flags.DEFAULT_AI_FLAGS.nnAdvisorV2,true);
-  assert.strictEqual(flags.DEFAULT_AI_FLAGS.nnAdvisorV3,true);
+  assert.strictEqual(flags.DEFAULT_AI_FLAGS.nnAdvisorV3,false);
   assert.strictEqual(flags.ALL_OFF_AI_FLAGS.nnAdvisorV3,false);
   assert.strictEqual(flags.resolveStage90Flags({},{nnAdvisorV3:true}).nnAdvisorV3,true);
   const file=path.join(root,'app/scripts/benchmark-sim.js'),m=new Module(file,module);
@@ -59,7 +59,7 @@ function baselineAudit(){
   assert.ok(src.includes('getHintCards: baseGetHintCards'));
   m._compile(src+'\nfunction getHintCards(p,g,o){const r=baseGetHintCards(p,g,o);module.trace.push([p.seat,r.cardIds.slice().sort()]);return r;}',file);
   const iso=m.exports,clock=Date.now,df=iso.buildProductionEvalFlags();
-  assert.strictEqual(df.nnAdvisor,true);assert.strictEqual(df.nnAdvisorV2,true);assert.strictEqual(df.nnAdvisorV3,true);
+  assert.strictEqual(df.nnAdvisor,true);assert.strictEqual(df.nnAdvisorV2,true);assert.strictEqual(df.nnAdvisorV3,false);
   try{
     Date.now=()=>0;
     for(let pair=0;pair<2;pair++){
