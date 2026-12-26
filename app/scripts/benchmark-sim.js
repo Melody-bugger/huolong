@@ -46,6 +46,7 @@ const ALL_OFF_AI_FLAGS = Object.freeze({
   deepSearchEngine: false,
   deepSearchLeafValue: false,
   deepBottomMaster: false,
+  deepSearchV2: false,
   enableTactics: false,
   tacticsBottom: false,
   tacticsBottomOptimizer: false,
@@ -84,6 +85,7 @@ function buildProductionEvalFlags(overrides = {}) {
     deepSearchEngine: DEFAULT_AI_FLAGS.deepSearchEngine === true,
     deepSearchLeafValue: DEFAULT_AI_FLAGS.deepSearchLeafValue === true,
     deepBottomMaster: DEFAULT_AI_FLAGS.deepBottomMaster === true,
+    deepSearchV2: DEFAULT_AI_FLAGS.deepSearchV2 === true,
     fastEndgameSolver: DEFAULT_AI_FLAGS.fastEndgameSolver === true,
     fastRolloutEngine: DEFAULT_AI_FLAGS.fastRolloutEngine === true,
     fastRolloutLeafValue: DEFAULT_AI_FLAGS.fastRolloutLeafValue === true,
@@ -347,6 +349,7 @@ function callAlgoHint(algo, player, gs, hintOpts) {
   if (hintOpts.deepSearchEngine !== undefined) opts.deepSearchEngine = hintOpts.deepSearchEngine;
   if (hintOpts.deepSearchLeafValue !== undefined) opts.deepSearchLeafValue = hintOpts.deepSearchLeafValue;
   if (hintOpts.deepBottomMaster !== undefined) opts.deepBottomMaster = hintOpts.deepBottomMaster;
+  if (hintOpts.deepSearchV2 !== undefined) opts.deepSearchV2 = hintOpts.deepSearchV2;
   if (hintOpts.aiFlags !== undefined) opts.aiFlags = hintOpts.aiFlags;
   if (hintOpts.enablePimc !== undefined) opts.enablePimc = hintOpts.enablePimc;
   if (hintOpts.enableBayesian !== undefined) opts.enableBayesian = hintOpts.enableBayesian;
@@ -711,6 +714,7 @@ function buildAlignedDecisionGs(deal, state, pos, seatIdx, flags) {
       deepSearchEngine: flags.deepSearchEngine === true,
       deepSearchLeafValue: flags.deepSearchLeafValue === true,
       deepBottomMaster: flags.deepBottomMaster === true,
+      deepSearchV2: flags.deepSearchV2 === true,
       fastEndgameSolver: flags.fastEndgameSolver === true,
       fastRolloutEngine: flags.fastRolloutEngine === true,
       fastRolloutLeafValue: flags.fastRolloutLeafValue === true,
@@ -937,6 +941,7 @@ function playDuplexLeg(deal, newAiSeatPredicate, cfg, hintOpts) {
       deepSearchEngine: flags.deepSearchEngine,
       deepSearchLeafValue: flags.deepSearchLeafValue,
       deepBottomMaster: flags.deepBottomMaster,
+      deepSearchV2: flags.deepSearchV2,
       aiFlags: gs.aiFlags,
       enablePimc: flags.enablePimc,
       enableBayesian: flags.enableBayesian,

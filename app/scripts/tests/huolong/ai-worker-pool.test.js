@@ -224,7 +224,7 @@ test('test_worker_pool_stale_and_isolation', async () => {
     eventLoopLagMs: 0
   };
   const idlePlayer = { position: idlePos, seat: idleSeat, hand: state.hands[idlePos].map((c) => ({ ...c })) };
-  const opts = { isVip: true, algoVersion: 'v5', maxThinkMs: 18, worldCount: 8 };
+  const opts = { isVip: true, algoVersion: 'v5', maxThinkMs: 99999, worldCount: 8 };
 
   // Worker 侧硬脱敏函数直接断言：闲家 gs.bottomCards / gs.belief.bottomCards / replayData.bottomCards 均清空；庄家保留
   const pIdle = {

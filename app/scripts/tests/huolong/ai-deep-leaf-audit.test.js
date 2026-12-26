@@ -7,8 +7,8 @@ function realGames(){
   const s={cheat:0,leafCalls:0,midNonzero:0,decisions:0,illegal:0,changed:0,midChanged:0};
   const fail=()=>{s.cheat++;throw Error('CHEAT:hidden data');};
   const trap=new Proxy({},{get:fail,has:fail,ownKeys:fail,getOwnPropertyDescriptor:fail});
-  const onFlags=sim.buildProductionEvalFlags({deepSearchEngine:true,deepSearchLeafValue:true});
-  const offFlags=sim.buildProductionEvalFlags({deepSearchEngine:true,deepSearchLeafValue:false});
+  const onFlags=sim.buildProductionEvalFlags({deepSearchEngine:true,deepSearchLeafValue:true,deepSearchV2:false});
+  const offFlags=sim.buildProductionEvalFlags({deepSearchEngine:true,deepSearchLeafValue:false,deepSearchV2:false});
   const opts={isVip:true,algoVersion:'v5',worldCount:1,maxThinkMs:40};
   const origCreate=leaf.createLeafEvaluator;
   let activeHandLen=0;
@@ -62,10 +62,10 @@ function baselineAudit(){
     for(let pair=0;pair<2;pair++){
       const deal=iso.generateDuplexDeal(pair,20261224);
       m.trace=[];
-      const a=iso.runDuplexPair(pair,deal,{newAlgo:'v5',baseAlgo:'v4',newFlags:iso.buildProductionEvalFlags({deepSearchEngine:true,deepSearchLeafValue:false})},{worldCount:1,maxThinkMs:40});
+      const a=iso.runDuplexPair(pair,deal,{newAlgo:'v5',baseAlgo:'v4',newFlags:iso.buildProductionEvalFlags({deepSearchEngine:true,deepSearchLeafValue:false,deepSearchV2:false})},{worldCount:1,maxThinkMs:40});
       const ha=sha(JSON.stringify(m.trace)),la=m.trace.length;
       m.trace=[];
-      const b=iso.runDuplexPair(pair,deal,{newAlgo:'v5',baseAlgo:'v4',newFlags:iso.buildProductionEvalFlags({deepSearchEngine:true})},{worldCount:1,maxThinkMs:40});
+      const b=iso.runDuplexPair(pair,deal,{newAlgo:'v5',baseAlgo:'v4',newFlags:iso.buildProductionEvalFlags({deepSearchEngine:true,deepSearchV2:false})},{worldCount:1,maxThinkMs:40});
       const hb=sha(JSON.stringify(m.trace)),lb=m.trace.length;
       assert.deepStrictEqual([a.pairDiff,a.legA.finalIdleScore,a.legB.finalIdleScore,la,ha],[b.pairDiff,b.legA.finalIdleScore,b.legB.finalIdleScore,lb,hb]);
     }
@@ -103,14 +103,14 @@ function staticAudit(){
 }
 function run(test){
   let real;const getReal=()=>real||(real=realGames());
-  test('deep-leaf audit CHEAT Proxy midgame nonzero',()=>{
+  test('deep-leaf CHEAT Proxy nonzero',()=>{
     const s=getReal();assert.strictEqual(s.cheat,0);assert.ok(s.leafCalls>0&&s.midNonzero>0);
     console.log('    E2E '+JSON.stringify(s));
   });
-  test('deep-leaf audit >=100 legal decisions',()=>{assert.ok(getReal().decisions>=100);assert.strictEqual(getReal().illegal,0);});
-  test('deep-leaf audit leaf:false matches champion',baselineAudit);
-  test('deep-leaf audit static purity/config/LF/SHA',staticAudit);
-  test('deep-leaf audit seed isolation & changes',()=>{
+  test('deep-leaf >=100 legal decisions',()=>{assert.ok(getReal().decisions>=100);assert.strictEqual(getReal().illegal,0);});
+  test('deep-leaf false matches champion',baselineAudit);
+  test('deep-leaf static purity/LF/SHA',staticAudit);
+  test('deep-leaf seed isolation',()=>{
     const {ALL_RESERVED_HOLDOUT_SEEDS:h}=require('../../tune-huolong-weights');
     assert.ok(h.length>=48);assert.strictEqual(new Set(h).size,h.length);
     const forbidden=new Set([...h,20261224,20261225,20280101,20280102,20280103,20280104,20270214,20270215,20270216,20270217]);

@@ -11,6 +11,7 @@ const aiMultiFollowFix = require('./ai/multi-follow-fix');
 const aiTempoGuard = require('./ai/tactics-tempo-guard');
 const nnAdvisorMod = require('./ai/nn-advisor');
 const { evaluateDeepSearch } = require('./ai/deep-search-engine');
+const { evaluateDeepSearchV2 } = require('./ai/deep-search-v2');
 const leafValueMod = require('./ai/deep-leaf-value');
 const { solveFastEndgame } = require('./ai/fast-endgame-solver');
 const { solveMidEndgame } = require('./ai/mid-endgame-search');
@@ -82,6 +83,7 @@ function computeVipHint(player, gs, options = {}) {
     nnAdvisorV3: stage90Switches.nnAdvisorV3 && stage90AlgoActive,
     deepNnAdvisor: stage90Switches.deepNnAdvisor && stage90AlgoActive,
     deepSearchEngine: stage90Switches.deepSearchEngine && stage90AlgoActive,
+    deepSearchV2: stage90Switches.deepSearchV2 && stage90AlgoActive,
     deepSearchLeafValue: stage90Switches.deepSearchLeafValue && stage90AlgoActive,
     enableTactics: enableStage90Tactics,
     tacticsBottom: stage90Switches.tacticsBottom && stage90AlgoActive,
@@ -218,7 +220,8 @@ function computeVipHint(player, gs, options = {}) {
   // 线上/调用方思考预算（VIP 18ms、机器人 8ms、基准可传更大值），供 PIMC 与旧残局逻辑共用
   const maxThinkExplicit = options && options.maxThinkMs !== undefined && options.maxThinkMs !== null && Number.isFinite(Number(options.maxThinkMs));
   const useDeepSearch = !!(stage90AlgoActive && stage90Switches.deepSearchEngine && hand.length >= 4 && evaluated.length >= 2);
-  const maxThinkBudget = maxThinkExplicit ? Number(options.maxThinkMs) : (useDeepSearch ? Math.max(MAX_THINK_MS, 40) : MAX_THINK_MS);
+  const useDeepSearchV2 = !!(useDeepSearch && stage90Switches.deepSearchV2);
+  const maxThinkBudget = maxThinkExplicit ? Number(options.maxThinkMs) : (useDeepSearchV2 ? Math.max(MAX_THINK_MS, 80) : (useDeepSearch ? Math.max(MAX_THINK_MS, 40) : MAX_THINK_MS));
   const telemetry = (options && options._telemetry) || (gs && gs._telemetry) || null;
 
   // Stage 90/91 残局 PIMC：hand<=8（7~8 手扩深）且 enablePimc 时先尝试新求解器；null 时回退既有残局逻辑
@@ -337,28 +340,41 @@ function computeVipHint(player, gs, options = {}) {
   let topForRollout;
   let pimc;
   let deepSearchStats = null;
+  let deepSearchV2Stats = null;
   let dsRes = null;
   let best = evaluated[0];
   let bestCombined = -Infinity;
 
   if (useDeepSearch) {
     try {
-      const useLeaf = !!stage90Switches.deepSearchLeafValue;
-      const leafEvaluator = useLeaf ? leafValueMod.createLeafEvaluator(leafValueMod.DEEP_LEAF_CONFIG) : null;
-      const dsConfig = (useLeaf && leafValueMod.DEEP_LEAF_CONFIG.leafMidTricksOverride > 0)
-        ? { midTricks: leafValueMod.DEEP_LEAF_CONFIG.leafMidTricksOverride }
-        : undefined;
-      dsRes = evaluateDeepSearch({
-        gs,
-        mySeat: stage90Seats.mySeat,
-        hand,
-        candidates: evaluated.map(item => item.cand.cards),
-        baseScores: Float64Array.from(evaluated.map(item => item.utility)),
-        belief: stage90Belief,
-        maxThinkMs: maxThinkBudget,
-        leafEvaluator,
-        ...(dsConfig ? { config: dsConfig } : {})
-      });
+      if (useDeepSearchV2) {
+        dsRes = evaluateDeepSearchV2({
+          gs,
+          mySeat: stage90Seats.mySeat,
+          hand,
+          candidates: evaluated.map(item => item.cand.cards),
+          baseScores: Float64Array.from(evaluated.map(item => item.utility)),
+          belief: stage90Belief,
+          maxThinkMs: maxThinkBudget
+        });
+      } else {
+        const useLeaf = !!stage90Switches.deepSearchLeafValue;
+        const leafEvaluator = useLeaf ? leafValueMod.createLeafEvaluator(leafValueMod.DEEP_LEAF_CONFIG) : null;
+        const dsConfig = (useLeaf && leafValueMod.DEEP_LEAF_CONFIG.leafMidTricksOverride > 0)
+          ? { midTricks: leafValueMod.DEEP_LEAF_CONFIG.leafMidTricksOverride }
+          : undefined;
+        dsRes = evaluateDeepSearch({
+          gs,
+          mySeat: stage90Seats.mySeat,
+          hand,
+          candidates: evaluated.map(item => item.cand.cards),
+          baseScores: Float64Array.from(evaluated.map(item => item.utility)),
+          belief: stage90Belief,
+          maxThinkMs: maxThinkBudget,
+          leafEvaluator,
+          ...(dsConfig ? { config: dsConfig } : {})
+        });
+      }
     } catch (err) {
       if (!err || !/Public remaining count mismatch|Invalid public|Infeasible public|Invalid candidate/.test(err.message || '')) {
         throw err;
@@ -369,7 +385,8 @@ function computeVipHint(player, gs, options = {}) {
 
   if (dsRes) {
     topForRollout = evaluated;
-    deepSearchStats = dsRes.stats;
+    if (useDeepSearchV2) deepSearchV2Stats = dsRes.stats;
+    else deepSearchStats = dsRes.stats;
     let bestDsIdx = 0;
     let bestDsScore = dsRes.scores[0];
     for (let i = 1; i < dsRes.scores.length; i++) {
@@ -379,7 +396,8 @@ function computeVipHint(player, gs, options = {}) {
       }
     }
     best = evaluated[bestDsIdx];
-    pimc = { worldsUsed: deepSearchStats.worldsRun || 0, scores: new Map() };
+    const usedStats = deepSearchV2Stats || deepSearchStats;
+    pimc = { worldsUsed: usedStats.worldsRun || usedStats.stage2WorldsRun || 0, scores: new Map() };
   } else if (stage90PimcResult && stage90PimcResult.chosen && stage90PimcResult.chosen.evalItem) {
     topForRollout = evaluated;
     best = stage90PimcResult.chosen.evalItem;
@@ -471,7 +489,8 @@ function computeVipHint(player, gs, options = {}) {
     partnerHasScoreProb: Math.round(clamp(0, 100, (best.partnerHasScoreProb || 0) * 100)),
     // V5-B 只读诊断字段：象限标签（不参与任何决策）
     quadrantLabel: dynamicTradeoff ? dynamicTradeoff.quadrantLabel : null,
-    ...(deepSearchStats ? { deepSearch: deepSearchStats } : {})
+    ...(deepSearchStats ? { deepSearch: deepSearchStats } : {}),
+    ...(deepSearchV2Stats ? { deepSearchV2: deepSearchV2Stats } : {})
   };
 
   const finalCards = best.cand && Array.isArray(best.cand.cards) ? best.cand.cards : [hand[0]];

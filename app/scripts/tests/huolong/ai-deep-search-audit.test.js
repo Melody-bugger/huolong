@@ -7,8 +7,8 @@ function realGames(){
   const s={cheat:0,calls:0,leadHits:0,followHits:0,directHits:0,decisions:0,illegal:0,changed:0};
   const fail=()=>{s.cheat++;throw Error('CHEAT:hidden data');};
   const trap=new Proxy({},{get:fail,has:fail,ownKeys:fail,getOwnPropertyDescriptor:fail});
-  const onFlags=sim.buildProductionEvalFlags({nnAdvisorV3:false,deepNnAdvisor:false,deepSearchEngine:true});
-  const offFlags=sim.buildProductionEvalFlags({nnAdvisorV3:false,deepNnAdvisor:false,deepSearchEngine:false});
+  const onFlags=sim.buildProductionEvalFlags({nnAdvisorV3:false,deepNnAdvisor:false,deepSearchEngine:true,deepSearchV2:false});
+  const offFlags=sim.buildProductionEvalFlags({nnAdvisorV3:false,deepNnAdvisor:false,deepSearchEngine:false,deepSearchV2:false});
   const opts={isVip:true,algoVersion:'v5',worldCount:1,maxThinkMs:40};
   for(let pair=0;pair<15;pair++){
     const deal=sim.generateDuplexDeal(pair,20261224),state=sim.createDealState(deal);
@@ -61,7 +61,7 @@ function baselineAudit(){
     Date.now=()=>0;
     for(let pair=0;pair<2;pair++){
       m.trace=[];
-      const nf=iso.buildProductionEvalFlags({nnAdvisor:true,nnAdvisorV2:true,nnAdvisorV3:false,deepNnAdvisor:false,deepSearchEngine:false});
+      const nf=iso.buildProductionEvalFlags({nnAdvisor:true,nnAdvisorV2:true,nnAdvisorV3:false,deepNnAdvisor:false,deepSearchEngine:false,deepSearchV2:false});
       const r=iso.runDuplexPair(pair,iso.generateDuplexDeal(pair,20261224),{newAlgo:'v5',baseAlgo:'v4',newFlags:nf},{worldCount:1,maxThinkMs:8});
       assert.deepStrictEqual([r.pairDiff,r.legA.finalIdleScore,r.legB.finalIdleScore,m.trace.length,sha(JSON.stringify(m.trace))],expected[pair]);
     }
@@ -98,15 +98,15 @@ function staticAudit(){
 }
 function run(test){
   let real;const getReal=()=>real||(real=realGames());
-  test('deep-search audit CHEAT Proxy lead+follow+direct',()=>{
+  test('deep-search CHEAT Proxy lead/follow/direct',()=>{
     const s=getReal();assert.strictEqual(s.cheat,0);
     assert.ok(s.leadHits>0,'lead '+s.leadHits);assert.ok(s.followHits>0,'follow '+s.followHits);assert.ok(s.directHits>0,'direct '+s.directHits);
     console.log('    E2E '+JSON.stringify(s));
   });
-  test('deep-search audit >=100 authoritative legal real on decisions',()=>{assert.ok(getReal().decisions>=100);assert.strictEqual(getReal().illegal,0);});
-  test('deep-search audit deepSearchEngine:false matches Stage125 NN_v2',baselineAudit);
-  test('deep-search audit static purity/config/LF/bytes/old SHA',staticAudit);
-  test('deep-search audit dev deals produce real play changes',()=>{
+  test('deep-search >=100 legal decisions',()=>{assert.ok(getReal().decisions>=100);assert.strictEqual(getReal().illegal,0);});
+  test('deep-search false matches NN_v2',baselineAudit);
+  test('deep-search static purity/LF/SHA',staticAudit);
+  test('deep-search dev real changes',()=>{
     const s=getReal();assert.ok(s.changed>=1,'changed='+s.changed);
     console.log('    changes='+s.changed+'/'+s.decisions);
   });
